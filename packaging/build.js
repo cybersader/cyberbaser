@@ -56,7 +56,7 @@ export const relocationPlugin = {
 // renderer, and the sources the private site's identity check hashes. Tracked
 // and new (not ignored) files only, so local dependency folders never ship.
 export const RESOURCE_PATHS = Object.freeze([
-  'apps/owner-alpha/src', 'apps/owner-alpha/public', 'renderers/quartz-cyberbase',
+  'apps/owner-alpha/src', 'apps/owner-alpha/public', 'renderers/quartz-cyberbase', 'packaging/desktop',
   ...['correction', 'linkcheck', 'ofm', 'projection', 'proposal', 'proposal-queue', 'proposal-review', 'publish', 'trust']
     .map((name) => `packages/${name}/src`),
 ]);

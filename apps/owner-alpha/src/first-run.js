@@ -142,10 +142,15 @@ export async function openSetupState(directory) {
 export function createSetupLinks({ createToken, sameSecret, clock = Date.now, ttlMs = SETUP_LINK_TTL_MS, isComplete = () => false }) {
   let outstanding = null;
   return Object.freeze({
-    issue() {
+    issue(requestId = null) {
       if (isComplete()) fail('setup-complete', 'setup is finished; use the owner sign-in link');
-      outstanding = { token: createToken(), expiresAt: clock() + ttlMs };
-      return outstanding.token;
+      outstanding = { token: createToken(), expiresAt: clock() + ttlMs, requestId };
+      return requestId === null ? outstanding.token : { token: outstanding.token, expiresAt: outstanding.expiresAt };
+    },
+    revoke(requestId) {
+      if (requestId === null || outstanding?.requestId !== requestId) return false;
+      outstanding = null;
+      return true;
     },
     consume(value) {
       const held = outstanding;
@@ -584,7 +589,7 @@ ${handoff}
 </section>`;
 }
 
-function stepBody({ e, state, csrfToken, relay, dev, pairCommand, enrolPort = null, privateDefault = false, readerAddress = null }) {
+function stepBody({ e, state, csrfToken, relay, dev, pairCommand, enrolPort = null, privateDefault = false, readerAddress = null, managed = false }) {
   const showPublic = state.website?.source === 'show-public';
   const step = state.step;
   if (step === 'welcome') {
@@ -667,14 +672,15 @@ ${paired && reachable ? '<details class="setup-more"><summary>Pair another</summ
   return `<h1>Cyberbaser is ready</h1>
 <p class="setup-lede">Changes your agents and visitors suggest will appear in Proposals. Nothing is published until you approve it.</p>
 <dl class="setup-summary">${summary.map(([term, value]) => `<div><dt>${e(term)}</dt><dd>${e(value)}</dd></div>`).join('')}</dl>
-<p class="setup-aside" id="setup-starting" role="status">Starting Cyberbaser…</p>
-<div class="setup-actions" id="setup-ready-actions" hidden><a class="setup-link-button" href="/owner/review">Open Proposals</a><a class="setup-link-button quiet" href="/owner/devices">Devices</a></div>`;
+<p class="setup-aside" id="setup-starting" role="status">${managed ? 'The setup window will close once the server is running.' : 'Starting Cyberbaser…'}</p>
+${managed ? '' : '<div class="setup-actions" id="setup-ready-actions" hidden><a class="setup-link-button" href="/owner/review">Open Proposals</a><a class="setup-link-button quiet" href="/owner/devices">Devices</a></div>'}`;
 }
 
 const SESSION_ENDED = 'Your setup sign-in ended. Ask for a fresh setup link to carry on; your progress is saved.';
+const MANAGED_SESSION_ENDED = 'Your setup sign-in ended. Choose Reconnect in Set up my server. Your progress is saved.';
 
 export function setupPage({ state, csrfToken, relay = null, dev = null, pairCommand = 'cyberbaser pair', tools, enrolPort = null,
-  privateDefault = false, readerAddress = null }) {
+  privateDefault = false, readerAddress = null, managed = false }) {
   const e = tools.escapeHtml;
   const index = SETUP_STEPS.indexOf(state.step);
   const ready = state.step === 'done';
@@ -685,12 +691,12 @@ export function setupPage({ state, csrfToken, relay = null, dev = null, pairComm
   return tools.pageShell({
     title: `${STEP_TITLES[state.step]} · Cyberbaser setup`,
     script: scripts,
-    ...(ready ? { stylesheet: null, inlineStyle: READY_STYLE, inlineScript: READY_SCRIPT } : {}),
+    ...(ready ? { stylesheet: null, inlineStyle: READY_STYLE, ...(!managed ? { inlineScript: READY_SCRIPT } : {}) } : {}),
     bodyClass: 'devices-page forge-page setup-page',
-    body: `<main class="setup-shell" id="setup" data-step="${e(state.step)}"${ready ? '' : ` data-csrf="${e(csrfToken)}" data-notes-phase="${e(state.notes.phase)}" data-session-ended="${e(SESSION_ENDED)}"`}>
+    body: `<main class="setup-shell" id="setup" data-step="${e(state.step)}"${ready ? '' : ` data-csrf="${e(csrfToken)}" data-notes-phase="${e(state.notes.phase)}" data-session-ended="${e(managed ? MANAGED_SESSION_ENDED : SESSION_ENDED)}"`}>
 <header class="setup-top">${back ? actionButton(e, 'back', 'Back', 'setup-back') : '<span class="setup-mark">Cyberbaser</span>'}${progressHtml(state.step)}</header>
 <section class="setup-step" aria-live="polite">
-${stepBody({ e, state, csrfToken, relay, dev, pairCommand, enrolPort, privateDefault, readerAddress })}
+${stepBody({ e, state, csrfToken, relay, dev, pairCommand, enrolPort, privateDefault, readerAddress, managed })}
 ${ready ? '' : '<p class="setup-status" id="setup-status" role="status"></p>'}
 </section>
 </main>`,
@@ -778,9 +784,10 @@ export function createFirstRunHandler({
   // 'private-site': the website step offers the private site first (installer --site private).
   publication = null,
   // Where the private site is served (http://HOST:READERPORT/), shown on the website step.
-  readerAddress = null,
+  readerAddress = null, sessionClock = Date.now, sessionTtlMs = Infinity, managed = false,
 }) {
   const tools = ownerHttpTools();
+  const sessionEnded = managed ? MANAGED_SESSION_ENDED : SESSION_ENDED;
   const { html, json, errorResponse, response, readBoundedJson, sameSecret, exactToken, requestCookie, cookieHeader, staticResponse } = tools;
   const make = createToken ?? tools.token;
   if (listen?.host !== '127.0.0.1' || !Number.isInteger(listen?.port)) throw new TypeError('setup listens on 127.0.0.1 only');
@@ -803,7 +810,10 @@ export function createFirstRunHandler({
     const value = requestCookie(request);
     if (!exactToken(value)) return null;
     let found = null;
-    for (const [sessionToken, record] of sessions) if (sameSecret(value, sessionToken)) found = { sessionToken, ...record };
+    for (const [sessionToken, record] of sessions) {
+      if (sessionClock() >= record.expiresAt) sessions.delete(sessionToken);
+      else if (sameSecret(value, sessionToken)) found = { sessionToken, ...record };
+    }
     return found;
   }
 
@@ -988,7 +998,7 @@ export function createFirstRunHandler({
       const sessionToken = make();
       const csrfToken = make();
       if (!exactToken(sessionToken) || !exactToken(csrfToken) || sessionToken === csrfToken) throw new TypeError('token factory');
-      sessions.set(sessionToken, { csrfToken });
+      sessions.set(sessionToken, { csrfToken, expiresAt: sessionClock() + sessionTtlMs });
       return response(null, 303, { Location: '/setup', 'Set-Cookie': cookieHeader(sessionToken) });
     }
 
@@ -1005,9 +1015,9 @@ export function createFirstRunHandler({
     const readinessProbe = url.pathname === '/' && request.method === 'HEAD';
     if (owner === null) {
       if (['GET', 'HEAD'].includes(request.method) && (url.pathname === '/setup' || handoff)) {
-        return html(request.method === 'HEAD' ? null : noticePage(tools, 'Setup sign-in ended', SESSION_ENDED), 403);
+        return html(request.method === 'HEAD' ? null : noticePage(tools, 'Setup sign-in ended', sessionEnded), 403);
       }
-      return json({ error: { code: 'invalid-session', message: SESSION_ENDED } }, 403, readinessProbe ? { Connection: 'close' } : {});
+      return json({ error: { code: 'invalid-session', message: sessionEnded } }, 403, readinessProbe ? { Connection: 'close' } : {});
     }
     if (readinessProbe) return response(null, 404, { Connection: 'close' });
     const { csrfToken } = owner;
@@ -1030,7 +1040,7 @@ export function createFirstRunHandler({
         ? { 'Content-Security-Policy': `${tools.ownerCsp}; frame-src http://127.0.0.1:${enrolPort}` } : {};
       const done = current.step === 'done';
       const page = html(request.method === 'HEAD' ? null : setupPage({ state: current, csrfToken, relay, dev, pairCommand, tools, enrolPort,
-        privateDefault: publication === 'private-site', readerAddress }), 200,
+        privateDefault: publication === 'private-site', readerAddress, managed }), 200,
       done ? { 'Content-Security-Policy': readyCsp(tools.ownerCsp), Connection: 'close' } : frame);
       if (done && request.method === 'GET' && owner.sessionToken === completingSession) onReadyPage();
       return page;
@@ -1110,7 +1120,7 @@ export async function runFirstRun({
   pairCommand, serve = Bun.serve, createToken, clock, checkout = undefined, mirror = null,
   // The publisher's enrolment page port (port + 2 in the installed layout), or null.
   enrolPort = null,
-  publication = null, readerAddress = null,
+  publication = null, readerAddress = null, managementDirectory = null, sessionTtlMs = 2 * 60 * 60_000,
 }) {
   const state = await openSetupState(stateDirectory);
   const tools = ownerHttpTools();
@@ -1125,20 +1135,35 @@ export async function runFirstRun({
   let finish, ready;
   const completed = new Promise((resolve) => { finish = resolve; });
   const readyPage = new Promise((resolve) => { ready = resolve; });
+  const managed = managementDirectory !== null;
   const handler = createFirstRunHandler({ listen: { host: '127.0.0.1', port }, state, links, relay, notes, starter, reach, pairCommand,
-    createToken, onComplete: finish, onReadyPage: ready, enrolPort, publication, readerAddress });
+    createToken, onComplete: finish, onReadyPage: ready, enrolPort: managed ? null : enrolPort, publication, readerAddress,
+    ...(managed ? { sessionClock: clock, sessionTtlMs, managed } : {}) });
   // A restart while the notes were being copied picks the copy up again.
   const resumed = state.read();
   if (resumed.repository && ['cloning', 'building'].includes(resumed.notes.phase)) notes.start(resumed.repository);
-  const server = serve({ hostname: '127.0.0.1', port, fetch: handler });
-  const origin = `http://127.0.0.1:${server.port ?? port}`;
+  // A managed setup has no TCP listener on the node. Its unchanged callback
+  // address is available only inside the helper's browser namespace.
+  const server = managed ? null : serve({ hostname: '127.0.0.1', port, fetch: handler });
+  const origin = `http://127.0.0.1:${server?.port ?? port}`;
+  let management = null;
+  if (managed) {
+    const { startSetupManagement } = await import('./setup-management.js');
+    management = await startSetupManagement({ directory: managementDirectory, port, setupFetch: handler, links,
+      complete: () => state.read().completedAt !== null });
+  }
   return Object.freeze({
     origin,
     state,
     completed,
     readyPage,
     notes,
-    setupLink: () => `${origin}/setup/start?token=${links.issue()}`,
-    stop: (force) => server.stop?.(force),
+    management,
+    setupLink() {
+      if (management !== null) throw new Error('private-management-required');
+      return `${origin}/setup/start?token=${links.issue()}`;
+    },
+    stopHttp: (force) => server?.stop?.(force),
+    async stop(force) { await Promise.all([server?.stop?.(force), management?.close()]); },
   });
 }

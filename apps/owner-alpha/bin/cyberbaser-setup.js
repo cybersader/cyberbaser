@@ -30,17 +30,19 @@ const writeConfig = async (file, config) => {
   await rename(temporary, file);
 };
 
-async function runNodeAfterSetup({ configFile, session, pendingStarter = null }) {
+async function runNodeAfterSetup({ configFile, session, pendingStarter = null, management = null }) {
   const { runOwnerAlphaServer } = await import('../src/server.js');
   const runtime = await runOwnerAlphaServer({ configFile, adoptSession: session, pendingStarter });
-  if (process.env.CYBERBASER_TEST_SESSION_MARK === '1') {
+  if (management === null && process.env.CYBERBASER_TEST_SESSION_MARK === '1') {
     const { createHash } = await import('node:crypto');
     process.stdout.write(`Owner session from setup: ${createHash('sha256').update(session.sessionToken).digest('hex').slice(0, 8)}\n`);
   }
   process.stdout.write(`Cyberbaser is running: ${runtime.ownerOrigin}/\n`);
   if (runtime.upstream?.current().state === 'unreachable') process.stdout.write('GitHub: cannot reach it now; serving your notes as last copied.\n');
-  const stop = async () => { await runtime.stop(true); process.exit(0); };
-  runtime.recovery.catch(() => { process.stderr.write('Cyberbaser could not resume an earlier job; see Proposals.\n'); });
+  const stop = async () => { await Promise.all([runtime.stop(true), management?.close()]); process.exit(0); };
+  runtime.recovery.then(() => management?.markNormal()).catch(() => {
+    process.stderr.write('Cyberbaser could not resume an earlier job; see Proposals.\n');
+  });
   process.once('SIGTERM', () => { void stop(); });
   process.once('SIGINT', () => { void stop(); });
 }
@@ -52,6 +54,7 @@ if (import.meta.main) {
     process.exit(1);
   }
   const layout = JSON.parse(await readFile(layoutFile, 'utf8'));
+  if (layout.managedSetup === true) process.env.CYBERBASER_SETUP_PRIVATE_READS = '1';
   const irohConfig = irohConfigFromLayout(layout);
   const checkout = layout.checkout ?? path.join(path.resolve(stateDirectory), 'notes');
   let carrier = null;
@@ -70,22 +73,26 @@ if (import.meta.main) {
   };
   // Only a native install with a selected desktop UID offers the embedded page.
   const setup = await runFirstRun({ stateDirectory: path.resolve(stateDirectory), port: Number(portText), publisherSocket, reach,
+    managementDirectory: layout.managedSetup === true ? path.join(path.resolve(stateDirectory), 'management') : null,
     checkout, mirror: layout.mirror ?? null, enrolPort: layout.enrollPort ?? null,
     // Installer --site private: the website step offers the private site first.
     publication: layout.publication === 'private-site' ? 'private-site' : null,
     readerAddress: `http://${layout.listen?.host ?? '127.0.0.1'}:${(layout.listen?.port ?? Number(portText)) + 1}/` });
-  process.stdout.write(`Cyberbaser setup: ${setup.setupLink()}\n`);
-  const console = createInterface({ input: process.stdin, terminal: false });
-  console.on('line', (line) => {
-    if (line.trim() !== 'l') return;
-    try { process.stdout.write(`Cyberbaser setup: ${setup.setupLink()}\n`); }
-    catch { process.stdout.write('Setup is finished.\n'); }
-  });
+  let console;
+  if (setup.management === null) {
+    process.stdout.write(`Cyberbaser setup: ${setup.setupLink()}\n`);
+    console = createInterface({ input: process.stdin, terminal: false });
+    console.on('line', (line) => {
+      if (line.trim() !== 'l') return;
+      try { process.stdout.write(`Cyberbaser setup: ${setup.setupLink()}\n`); }
+      catch { process.stdout.write('Setup is finished.\n'); }
+    });
+  }
   const { state, session } = await setup.completed;
   const { config, workflowDetected } = ownerConfigFromSetup(state, { ...layout, checkout, publisherSocket });
   await writeConfig(layout.configFile, config);
   process.stdout.write(`Setup complete. Node config: ${layout.configFile}${workflowDetected ? '' : ' (no Pages workflow found; live checks will not confirm)'}\n`);
-  console.close();
+  console?.close();
   await carrier?.close().catch(() => {});
   if (flag === '--exit-at-done') {
     setup.stop(true);
@@ -95,9 +102,10 @@ if (import.meta.main) {
   // scripted setup or closed tab must not hold up startup indefinitely.
   await Promise.race([setup.readyPage, new Promise((resolve) => setTimeout(resolve, 5000).unref())]);
   // Drain the ready document rather than cutting its response mid-flight.
-  await setup.stop(false);
+  await setup.stopHttp(false);
   try {
-    await runNodeAfterSetup({ configFile: layout.configFile, session, pendingStarter: state.notes.starterCommit ?? null });
+    await runNodeAfterSetup({ configFile: layout.configFile, session, pendingStarter: state.notes.starterCommit ?? null,
+      management: setup.management });
   } catch (error) {
     // The service restarts and runs the node from the config; the owner signs in with the printed link.
     process.stderr.write(`Cyberbaser could not start after setup${error?.code ? `: ${error.code}` : ''}\n`);

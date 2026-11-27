@@ -35,6 +35,7 @@ Usage: cyberbaser <mode> [arguments]
   intake --config <file>             Run the suggestion intake (the node starts it).
   pair <code or link> [--state <file>]
                                      Pair this machine's agent with an owner node.
+  server setup                       Open setup for a paired server (desktop).
   install                            Install as a background service (asks for the
                                      admin password once).
   uninstall [--purge]                Remove the service; keeps your data unless --purge.
@@ -53,9 +54,11 @@ Creates the accounts "cyberbaser" (node) and "cyberbaser-publisher" (publisher),
 --github-client-id: a GitHub App you registered by hand (device flow). Without it, setup creates your own app on GitHub.
 --reach: phone/agent ingress for first-run setup and the installed node (default: direct).
 --site private: the website is the node's own private site; nothing is deployed to the web.
+--managed-setup: experimental native fixture mode for a new install; setup invitations use private management only.
 --renderer: the site's own renderer, copied into the node's state and owned by the node account.`,
   uninstall: 'Usage: cyberbaser uninstall [--purge] [--yes] [--dry-run]\nStops and removes the services and program files. Keeps your data and accounts unless --purge.',
   status: 'Usage: cyberbaser status\nShows what is installed, which services run, and the local address.',
+  server: 'Usage: cyberbaser server setup\nOpens setup for a server added by the trusted installer.',
 };
 
 // Used by the installed services and container entrypoint, not listed in help.
@@ -144,6 +147,33 @@ export async function main(argv) {
     return;
   }
   if (!INTERNAL.includes(mode) && (args.includes('--help') || args.includes('-h'))) { out(HELP[mode]); return; }
+  if (mode === 'server') {
+    const [action, ...values] = args;
+    try {
+      if (action === 'setup' && values.length === 0) {
+        const { desktopServerSetup } = await import('./setup-desktop.js');
+        const worker = [...(isCompiled() ? [process.execPath] : [process.execPath, path.join(import.meta.dir, 'cli.js')]),
+          'server', 'browser-worker'];
+        await desktopServerSetup({ worker });
+      } else if (action === 'browser-worker' && values.length === 3) {
+        const { runBrowserWorker } = await import('./setup-browser.js');
+        await runBrowserWorker({ directory: values[0], port: Number(values[1]), chromium: values[2] });
+      } else if (['hold', 'stream', 'admin', 'provision'].includes(action) && values.length === 0 && isCompiled()) {
+        const { LAYOUT } = await import('./platform/linux-systemd.js');
+        const { connectManagementSocket, provisionSetupIdentity, runSetupConnector } = await import('../../apps/owner-alpha/src/setup-management.js');
+        const directory = path.join(LAYOUT.setup, 'management');
+        if (accountProblem('node') !== null || process.getuid() === 0) throw new Error('wrong-node-account');
+        if (action === 'provision') out(JSON.stringify(await provisionSetupIdentity(directory)));
+        else if (action === 'hold') {
+          const stream = await connectManagementSocket(directory, 'service');
+          stream.destroy();
+          out('cyberbaser-setup-v1');
+          for await (const chunk of process.stdin) { if (chunk.length) throw new Error('invalid-hold-input'); }
+        } else await runSetupConnector(directory, action === 'stream' ? 'service' : 'admin');
+      } else throw new Error('unsupported-server-action');
+    } catch { process.stderr.write('Cyberbaser server action could not complete.\n'); process.exitCode = 1; }
+    return;
+  }
   if (mode === 'validate-reach') {
     try {
       if (args.length !== 1) throw new Error('Expected one reach setting.');

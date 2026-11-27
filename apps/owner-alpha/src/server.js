@@ -3064,14 +3064,17 @@ if (import.meta.main) {
   const configFile = process.argv[2] ? path.resolve(process.argv[2]) : undefined;
   const readyFile = process.env.OWNER_ALPHA_READY_FILE;
   let runtime;
+  let setupManagement;
   let disposeConsole;
   let stopping = false;
+  const managedSetup = process.argv[3] === '--managed-setup';
+  if (managedSetup) process.env.CYBERBASER_SETUP_PRIVATE_READS = '1';
 
   const stop = async (exitCode) => {
     if (stopping) return;
     stopping = true;
     disposeConsole?.();
-    await runtime?.stop(true);
+    await Promise.all([runtime?.stop(true), setupManagement?.close()]);
     try {
       await removeOwnerAlphaReadyMarker(readyFile);
     } finally {
@@ -3090,6 +3093,13 @@ if (import.meta.main) {
     const { rendererLauncher } = await import('./renderer-isolation.js');
     await rendererLauncher();
     runtime = await runOwnerAlphaServer({ configFile });
+    if (managedSetup) {
+      const port = Number(process.argv[5]);
+      if (runtime.ownerOrigin !== `http://127.0.0.1:${port}` || !path.isAbsolute(process.argv[4] ?? '')) throw new Error('wrong-managed-origin');
+      const { startSetupManagement } = await import('./setup-management.js');
+      setupManagement = await startSetupManagement({ directory: process.argv[4], port, complete: () => true,
+        setupFetch: () => new Response(null, { status: 404 }), links: { revoke: () => false } });
+    }
     if (runtime.upstream?.current().state === 'unreachable') console.log('GitHub: cannot reach it now; serving your notes as last copied.');
     // The sign-in link is printed before job recovery finishes: a job waiting
     // on a deployment check can take 15 minutes offline. Owner acts that would
@@ -3106,8 +3116,8 @@ if (import.meta.main) {
         ? 'Suggestions: no forge watched'
         : `Suggestions: watching ${runtime.suggestions.forge} for pull requests`);
     }
-    console.log(`Owner alpha bootstrap: ${formatBootstrapUrl(runtime.ownerOrigin, runtime.bootstrapToken)}`);
-    if (typeof runtime.issueBootstrap === 'function' && process.stdin.readable) {
+    if (!managedSetup) console.log(`Owner alpha bootstrap: ${formatBootstrapUrl(runtime.ownerOrigin, runtime.bootstrapToken)}`);
+    if (!managedSetup && typeof runtime.issueBootstrap === 'function' && process.stdin.readable) {
       console.log("Enter 'b' for a one-time sign-in link for another device.");
       disposeConsole = startBootstrapConsole({
         input: process.stdin,
@@ -3117,6 +3127,7 @@ if (import.meta.main) {
       });
     }
     runtime.recovery.then(async () => {
+      setupManagement?.markNormal();
       if (readyFile) await writeOwnerAlphaReadyMarker(readyFile);
     }, () => {
       console.error('Owner alpha: an earlier publish could not be finished. Owner actions stay paused; restart to try again.');

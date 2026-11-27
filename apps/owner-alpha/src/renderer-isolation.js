@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 const installed = fileURLToPath(new URL('../../../libexec/render-offline', import.meta.url));
 const restrictedBin = fileURLToPath(new URL('../../../renderers/quartz-cyberbase/restricted-bin', import.meta.url));
 const development = fileURLToPath(new URL('../../../packaging/dist/render-offline', import.meta.url));
+const application = fileURLToPath(new URL('../../../', import.meta.url));
 
 // Trusted deployment switch, never derived from a note or persisted owner config.
 async function requireExecutable(file) {
@@ -39,9 +40,10 @@ export async function withIsolatedRenderer({ workspace, output, outputWriteRoot 
   await mkdir(output, { recursive: true, mode: 0o700 });
   const scratch = await mkdtemp(path.join(workspace, '.render-tmp-'));
   try {
-    return await run([workspace, outputWriteRoot, '--'], {
+    const privateReads = process.env.CYBERBASER_SETUP_PRIVATE_READS === '1';
+    return await run([workspace, outputWriteRoot, ...(privateReads ? ['--private-reads', application] : []), '--'], {
       ...env, PATH: `${restrictedBin}:${env.PATH ?? '/usr/bin:/bin'}`,
-      ...(containerRendererIsolation() ? { HOME: scratch } : {}),
+      ...(containerRendererIsolation() || privateReads ? { HOME: scratch } : {}),
       TMPDIR: scratch, TMP: scratch, TEMP: scratch, XDG_CACHE_HOME: scratch,
       CYBERBASER_RENDER_BUN: process.execPath,
       CYBERBASER_RESTRICTED_RENDER: '1',

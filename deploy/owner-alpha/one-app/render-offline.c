@@ -100,7 +100,7 @@ static long landlock_abi(void) {
     return syscall(SYS_landlock_create_ruleset, NULL, 0U, LANDLOCK_CREATE_RULESET_VERSION);
 }
 
-static int restrict_renderer(const char *workspace, const char *output) {
+static int restrict_renderer(const char *workspace, const char *output, const char *application) {
     // v3 covers truncate; v6 adds cross-domain signal and abstract socket
     // scoping. Landlock also denies ptrace across the boundary (including
     // procfs task-memory access), independently of the Yama setting.
@@ -109,27 +109,35 @@ static int restrict_renderer(const char *workspace, const char *output) {
         | LANDLOCK_ACCESS_FS_REMOVE_FILE | LANDLOCK_ACCESS_FS_MAKE_DIR | LANDLOCK_ACCESS_FS_MAKE_REG
         | LANDLOCK_ACCESS_FS_MAKE_FIFO | LANDLOCK_ACCESS_FS_MAKE_SYM | LANDLOCK_ACCESS_FS_REFER
         | LANDLOCK_ACCESS_FS_TRUNCATE;
+    // A managed setup install holds a signing key outside every renderer
+    // workspace. Same-UID mode bits are not a read boundary for the renderer.
+    const uint64_t read_tree = application ? LANDLOCK_ACCESS_FS_EXECUTE | LANDLOCK_ACCESS_FS_READ_FILE | LANDLOCK_ACCESS_FS_READ_DIR : 0;
     const struct {
         uint64_t handled_access_fs;
         uint64_t handled_access_net;
         uint64_t scoped;
     } attr = {
-        .handled_access_fs = write_tree | LANDLOCK_ACCESS_FS_MAKE_CHAR | LANDLOCK_ACCESS_FS_MAKE_BLOCK
+        .handled_access_fs = write_tree | read_tree | LANDLOCK_ACCESS_FS_MAKE_CHAR | LANDLOCK_ACCESS_FS_MAKE_BLOCK
             | LANDLOCK_ACCESS_FS_MAKE_SOCK | LANDLOCK_ACCESS_FS_IOCTL_DEV,
         .scoped = LANDLOCK_SCOPE_SIGNAL | LANDLOCK_SCOPE_ABSTRACT_UNIX_SOCKET,
     };
     int ruleset = syscall(SYS_landlock_create_ruleset, &attr, sizeof(attr), 0U);
     if (ruleset < 0) return -1;
     int result = -1;
-    if (writable_tree(ruleset, workspace, write_tree) == 0 && writable_tree(ruleset, output, write_tree) == 0
+    if (writable_tree(ruleset, workspace, write_tree | read_tree) == 0 && writable_tree(ruleset, output, write_tree | read_tree) == 0
         && allow_null_sink(ruleset) == 0) {
-        result = syscall(SYS_landlock_restrict_self, ruleset, 0U);
+        if (!application || (writable_tree(ruleset, "/usr", read_tree) == 0
+                && writable_tree(ruleset, "/etc", read_tree) == 0
+                && writable_tree(ruleset, "/dev", read_tree) == 0
+                && writable_tree(ruleset, "/proc", read_tree) == 0
+                && writable_tree(ruleset, application, read_tree) == 0))
+            result = syscall(SYS_landlock_restrict_self, ruleset, 0U);
     }
     close(ruleset);
     return result;
 }
 
-static int render(char **command, const char *workspace, const char *output) {
+static int render(char **command, const char *workspace, const char *output, const char *application) {
     for (int fd = 0; fd < 3; fd++) {
         struct stat st;
         if (fstat(fd, &st) != 0) {
@@ -144,7 +152,7 @@ static int render(char **command, const char *workspace, const char *output) {
         }
     }
     if (syscall(SYS_close_range, 3U, ~0U, 0U) != 0) return 125;
-    if (prctl(PR_SET_NO_NEW_PRIVS, 1L, 0L, 0L, 0L) != 0 || restrict_renderer(workspace, output) != 0) {
+    if (prctl(PR_SET_NO_NEW_PRIVS, 1L, 0L, 0L, 0L) != 0 || restrict_renderer(workspace, output, application) != 0) {
         fputs("Could not enforce renderer Landlock isolation (ABI 6 and default-profile syscall access required).\n", stderr);
         return 125;
     }
@@ -266,8 +274,11 @@ int main(int argc, char **argv) {
         return abi >= 6 ? 0 : 125;
     }
     // Only the trusted node supplies the disposable workspace and output.
-    const int command = 4;
-    if (argc <= command || strcmp(argv[command - 1], "--") != 0 || argv[command][0] != '/') return 125;
+    const int private_reads = argc > 5 && strcmp(argv[3], "--private-reads") == 0;
+    const int command = private_reads ? 6 : 4;
+    const char *application = private_reads ? argv[4] : NULL;
+    if (argc <= command || strcmp(argv[command - 1], "--") != 0 || argv[command][0] != '/'
+        || (application && (application[0] != '/' || application[1] == '\0'))) return 125;
 
     // Refuse a procfs mounted for a different PID namespace. Cleanup must
     // never signal PID numbers interpreted in another namespace.
@@ -292,7 +303,7 @@ int main(int argc, char **argv) {
     if (leader == 0) {
         if (setpgid(0, 0) || prctl(PR_SET_PDEATHSIG, (long)SIGKILL, 0L, 0L, 0L)
             || getppid() != supervisor) _exit(125);
-        _exit(render(argv + command, argv[1], argv[2]));
+        _exit(render(argv + command, argv[1], argv[2], application));
     }
     alarm(RENDER_TIMEOUT_SECONDS);
     siginfo_t info = {0};
