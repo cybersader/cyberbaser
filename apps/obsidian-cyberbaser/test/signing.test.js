@@ -16,6 +16,8 @@ import { createJobApprovals } from '../../owner-alpha/src/core/job-approvals.js'
 import { describePublish, gitIn, publishIntent as intentForGit } from '../../owner-alpha/src/signed-publish.js';
 import { DEFAULT_RING_POLICY } from '../../../packages/signed-intent/src/ring.js';
 import { signRingEntry } from '../src/core/ring-bootstrap.js';
+import { MIN_PIN_ITERATIONS, openDeviceKey } from '../src/core/pin-key.js';
+import { createPinUnlockProvider } from '../src/core/pin-unlock.js';
 import { createOwnerCommands } from '../../owner-alpha/src/core/commands.js';
 import { openDeviceStore } from '../../owner-alpha/src/core/device-store.js';
 import * as nodePairing from '../../owner-alpha/src/core/pairing.js';
@@ -506,12 +508,23 @@ test('installed ring: bootstrap, compare four words, approve exact Git bytes wit
   pairing.attachNode({ nodeId, ticket: carrier.ticket });
   cleanup.push(() => carrier.close());
 
+  const fixturePin = '01234567';
   const make = (ringScope) => {
     const unlocks = [];
     const ringStore = memoryBackend();
+    let pin = fixturePin;
+    const unlockProvider = createPinUnlockProvider({ calibrate: () => MIN_PIN_ITERATIONS, prompt: async ({ kind, purpose }) => {
+      if (kind === 'change') {
+        const current = pin;
+        pin = 'new PIN fixture passphrase';
+        return { current, next: pin };
+      }
+      unlocks.push(purpose);
+      return pin;
+    } });
     const options = { client: createNodeClient({ carrier: nodeBindingsCarrier() }), store: createDeviceStore(memoryBackend(), ringScope),
-      ringStore, ringScope, tapGate: testGate(), unlock: async (purpose) => { unlocks.push(purpose); return true; } };
-    return { unlocks, ringStore, options, device: createController(options) };
+      ringStore, ringScope, tapGate: testGate(), unlockProvider };
+    return { unlocks, ringStore, options, device: createController(options), pin: () => pin };
   };
   const phone = make('vault:ring-phone');
   const tablet = make('vault:ring-tablet');
@@ -521,7 +534,10 @@ test('installed ring: bootstrap, compare four words, approve exact Git bytes wit
   const { publicHandoff: { history, fingerprint }, recoveryKit } = first;
   expect(phone.unlocks).toEqual(['create your Cyberbaser key ring']);
   expect(history[0].body.policy).toEqual({ ...DEFAULT_RING_POLICY, sites: [publisher] });
-  expect(phone.ringStore.map.get(phone.options.ringScope).device.privateKey.extractable).toBe(false);
+  const storedPhone = phone.ringStore.map.get(phone.options.ringScope);
+  expect(storedPhone.device).not.toHaveProperty('privateKey');
+  expect(storedPhone.wrappedKey.kdf.iterations).toBe(MIN_PIN_ITERATIONS);
+  expect(JSON.stringify(storedPhone)).not.toContain(fixturePin);
   expect(await phone.device.signingDevice()).toBeNull();
   expect(recoveryKit.length).toBeGreaterThan(40);
   expect(JSON.stringify([...phone.ringStore.map.values(), first.publicHandoff])).not.toContain(recoveryKit);
@@ -531,7 +547,7 @@ test('installed ring: bootstrap, compare four words, approve exact Git bytes wit
   expect((await phone.device.ring.refresh()).active).toBe(true);
   expect((await phone.device.ring.identity()).handoff).toBeNull();
 
-  const invitation = await tablet.device.ring.beginJoin({ publisher, fingerprint });
+  const invitation = await tablet.device.ring.beginJoin({ publisher, fingerprint }, finger());
   expect(invitation.words).toHaveLength(4);
   expect(await tablet.device.ring.joinCode()).toEqual(invitation);
   expect((await tablet.device.ring.refresh()).active).toBe(false);
@@ -546,8 +562,8 @@ test('installed ring: bootstrap, compare four words, approve exact Git bytes wit
   const waiting = await offer();
   for (const [extra, reason, tap] of [
     [{ tapGate: null }, 'ring-unlock-unavailable', finger()],
-    [{ unlock: null }, 'ring-unlock-unavailable', finger()],
-    [{ unlock: async () => false }, 'ring-unlock-not-confirmed', finger()],
+    [{ unlockProvider: null }, 'ring-unlock-unavailable', finger()],
+    [{ unlockProvider: createPinUnlockProvider({ prompt: async () => null }) }, 'ring-unlock-not-confirmed', finger()],
     [{}, 'tap-required', { isTrusted: true }],
   ]) {
     const unable = createController({ ...tablet.options, ...extra });
@@ -572,31 +588,38 @@ test('installed ring: bootstrap, compare four words, approve exact Git bytes wit
   expect(signed.intent.keyId).toBe(tabletId);
   const admitted = await service.gate.authorize(signed, target);
   await admitted.verifyCommit(gitIn(checkout), commit);
-  expect(tablet.unlocks).toEqual(['approve this Cyberbaser publish']);
+  expect(tablet.unlocks).toEqual(['set up this Cyberbaser device', 'approve this Cyberbaser publish']);
 
   const beforeRemoval = await offer();
   const stale = await tablet.device.readApproval(beforeRemoval.requestId);
   const removed = await phone.device.ring.remove(tabletId, finger());
   expect(removed.state.devices.map(({ keyId }) => keyId)).toEqual([history[0].signer]);
   await expect(tablet.device.approve(stale, finger())).rejects.toMatchObject({ reason: 'ring-approval-stale' });
-  expect(tablet.unlocks).toHaveLength(1);
+  expect(tablet.unlocks).toHaveLength(2);
   const afterRemoval = await offer();
   await expect(tablet.device.readApproval(afterRemoval.requestId)).rejects.toMatchObject({ reason: 'ring-device-inactive' });
   expect((await tablet.device.ring.refresh()).active).toBe(false);
   expect(phone.unlocks).toEqual(['create your Cyberbaser key ring', 'add a Cyberbaser device', 'remove a Cyberbaser device']);
 
-  // The gatekeeper consumes the signed setting, not a client flag. A genuine
-  // policy change to false permits a tap without an OS unlock.
-  const { device: signer } = phone.ringStore.map.get(phone.options.ringScope);
+  // Changing the PIN is local: the same device can still sign against its pinned head.
+  const beforePinChange = phone.ringStore.map.get(phone.options.ringScope);
+  await phone.device.ring.changePin(finger());
+  const { device: signer, wrappedKey, anchor } = phone.ringStore.map.get(phone.options.ringScope);
+  expect(signer.keyId).toBe(beforePinChange.device.keyId);
+  expect(anchor).toEqual(beforePinChange.anchor);
+  expect(wrappedKey).not.toEqual(beforePinChange.wrappedKey);
+  // A signed policy relaxation does not unseal a PIN-protected key.
+  const key = await openDeviceKey(wrappedKey, signer.keyId, phone.pin());
   const { entries } = await ownerRequest({ socketPath, op: 'ring-page', head: removed.state.head.hash, offset: 0 });
   const policy = { ...removed.state.policy, requireLocalUnlock: false };
   const entry = await signRingEntry({ v: 1, ringId: fingerprint, seq: 3, prev: removed.state.head.hash, kind: 'policy',
-    signer: signer.keyId, body: policy }, signer.privateKey);
+    signer: signer.keyId, body: policy }, key);
   await service.ownerKeys.importHistory([...entries, entry]);
-  const allowed = createController({ ...phone.options, unlock: null });
+  const noProvider = createController({ ...phone.options, unlockProvider: null });
   const changed = await offer();
-  const relaxed = await allowed.readApproval(changed.requestId);
+  const relaxed = await noProvider.readApproval(changed.requestId);
   expect(relaxed.ringPolicy.requireLocalUnlock).toBe(false);
-  await allowed.approve(relaxed, finger());
+  await expect(noProvider.approve(relaxed, finger())).rejects.toMatchObject({ reason: 'ring-unlock-unavailable' });
+  await phone.device.approve(await phone.device.readApproval(changed.requestId), finger());
   await (await service.gate.authorize(await changed.result, target)).verifyCommit(gitIn(checkout), commit);
 }, 90_000);

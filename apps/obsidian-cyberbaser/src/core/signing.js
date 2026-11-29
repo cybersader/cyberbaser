@@ -5,8 +5,8 @@
 // The shared helpers use WebCrypto, so they run in Obsidian desktop and mobile.
 //
 // Three rules this file keeps:
-//   - The signing key is its own non-extractable Ed25519 key, separate from the
-//     pairing key, kept in this app's IndexedDB (never data.json, which syncs).
+//   - Legacy enrollment stores a non-extractable Ed25519 CryptoKey in its own
+//     IndexedDB. Ring devices instead seal the approval key (owner-ring.js).
 //   - What the owner sees is built here, from the intent and from file bytes
 //     whose SHA-256 the intent fixes. Nothing the node says separately is shown.
 //   - Nothing is signed without a real tap in this plugin's own dialog (tap.js).

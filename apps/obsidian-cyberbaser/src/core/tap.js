@@ -7,9 +7,8 @@
 // plugin's code runs, so an object that merely claims `isTrusted: true` fails.
 // Each tap signs at most once.
 //
-// What this does not stop: code in the same page that reads the key from
-// IndexedDB itself (non-extractable keys can still be used by the page). That
-// residual risk is recorded in design/signed-publish.mdx.
+// Same-page code can use legacy IndexedDB CryptoKeys, or intercept a ring PIN
+// at entry. The tap and local unlock are not isolation from other plugins.
 
 const trustedGetter = (() => {
   try {
@@ -31,13 +30,29 @@ export class TapRequired extends Error {
   constructor() { super('tap-required'); this.reason = 'tap-required'; }
 }
 
+export class LocalUnlockProblem extends Error {
+  constructor(reason, retryMs = 0) { super(reason); this.reason = reason; this.retryMs = retryMs; }
+}
+
 /** One gate per plugin instance. `check` is replaceable only by tests. */
 export function createTapGate(check = isRealTap) {
   const used = new WeakSet();
+  function consume(event) {
+    if (event === null || typeof event !== 'object' || used.has(event) || check(event) !== true) throw new TapRequired();
+    used.add(event);
+  }
   return Object.freeze({
-    consume(event) {
-      if (event === null || typeof event !== 'object' || used.has(event) || check(event) !== true) throw new TapRequired();
-      used.add(event);
+    consume,
+    /**
+     * A tap only authorizes trying a ring-key provider. A provider reports
+     * availability, can seal/rewrap the local key, and only hands a usable
+     * key to a signing callback after its own independent local unlock.
+     */
+    authorize(event, provider, strength = 'device') {
+      consume(event);
+      if (strength !== 'device') throw new LocalUnlockProblem('ring-proven-unlock-required');
+      if (provider?.available?.() !== true) throw new LocalUnlockProblem('ring-unlock-unavailable');
+      return provider;
     },
   });
 }

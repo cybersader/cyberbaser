@@ -1,23 +1,11 @@
 import { Modal, Setting } from 'obsidian';
 import { messageFor } from './core/controller.js';
+import { PIN_WINDOWS_MS } from './core/pin-unlock.js';
 
-export const unlockSetting = (required) => `${required ? 'Unlock required' : 'Unlock not required'} · set by your key ring`;
-
-// Obsidian does not expose a cross-platform native authentication API.
-// Use the app's Electron bridge where it actually offers Touch ID. On any
-// other runtime, the signed requirement must fail closed, never become a tap.
-export function desktopLocalUnlock({ platform, load = globalThis.require?.bind(globalThis) } = {}) {
-  if (platform?.isMobile || !platform?.isMacOS || typeof load !== 'function') return null;
-  let preferences;
-  try { preferences = load('electron')?.remote?.systemPreferences; } catch { /* bridge absent */ }
-  if (!preferences) {
-    try { preferences = load('@electron/remote')?.systemPreferences; } catch { /* bridge absent */ }
-  }
-  try {
-    if (typeof preferences?.promptTouchID !== 'function' || preferences.canPromptTouchID() !== true) return null;
-  } catch { return null; }
-  return async (purpose) => { await preferences.promptTouchID(purpose); return true; };
-}
+export const unlockSetting = (required, available, touchId = false) => {
+  const method = available ? (touchId ? 'Unlock with PIN or Touch ID' : 'Unlock with PIN') : 'Local unlock unavailable';
+  return `${method} · ${required ? 'required by your key ring' : 'protects the key on this device'}`;
+};
 
 export class OwnerRingModal extends Modal {
   constructor(plugin) {
@@ -87,13 +75,14 @@ export class OwnerRingModal extends Modal {
         });
         this.contentEl.createEl('p', { text: 'Already have a key ring? Get its fingerprint from a device you already trust.' });
         const fingerprint = this.field('Key ring fingerprint');
-        this.action('Get this device’s pairing code', async () => {
-          const invitation = await this.ring.beginJoin({ publisher: publisher.value.trim(), fingerprint: fingerprint.value.trim() });
+        this.action('Get this device’s pairing code', async (tap) => {
+          const invitation = await this.ring.beginJoin({ publisher: publisher.value.trim(), fingerprint: fingerprint.value.trim() }, tap);
           this.start();
           this.invitation(invitation);
         });
         return;
       }
+      this.localUnlockControls();
       if (identity.handoff !== null) {
         this.handoff(identity.handoff);
       } else if (!identity.joined) {
@@ -118,6 +107,21 @@ export class OwnerRingModal extends Modal {
     this.action('Check whether this device was added', () => this.devices());
   }
 
+  localUnlockControls() {
+    this.action('Change PIN or passphrase…', async (tap) => {
+      await this.ring.changePin(tap);
+      this.message.setText('Device PIN or passphrase changed. Your key ring is unchanged.');
+    });
+    if (this.plugin.touchIdProvider === null) return;
+    new Setting(this.contentEl).setName('Touch ID for a short session')
+      .setDesc('Enter your PIN first, then use Touch ID for each approval until the session ends or Obsidian goes into the background.')
+      .addDropdown((dropdown) => {
+        for (const ms of PIN_WINDOWS_MS) dropdown.addOption(String(ms), ms === 0 ? 'Off (PIN each time)' : `${ms / 1000} seconds`);
+        dropdown.setValue(String(this.plugin.pinWindowMs()));
+        dropdown.onChange((value) => this.plugin.setPinWindowMs(Number(value)));
+      });
+  }
+
   async devices() {
     const { state, active } = await this.ring.refresh();
     if (!active) {
@@ -128,7 +132,8 @@ export class OwnerRingModal extends Modal {
     const identity = await this.ring.identity();
     this.plugin.signingEnrolled = true;
     this.start();
-    this.contentEl.createEl('p', { text: unlockSetting(state.policy.requireLocalUnlock) });
+    this.contentEl.createEl('p', { text: unlockSetting(state.policy.requireLocalUnlock, this.plugin.pinUnlockAvailable(), this.plugin.pinWindowMs() > 0) });
+    this.localUnlockControls();
     this.output('Key ring fingerprint', state.head.ringId);
     this.output('Gatekeeper identity', identity.publisher);
     const code = this.field('Code shown on the new device');

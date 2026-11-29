@@ -45,8 +45,8 @@ export function memoryBackend() {
     delete: async (key) => { map.delete(key); } };
 }
 
-// The signing key (signing.js) uses its own database through the same backend,
-// so pairing and signing never share a record or a schema version.
+// Legacy approval keys and sealed ring keys each use their own database
+// through the same backend. Neither shares records or schema with pairing.
 export function indexedDbBackend(indexedDB = globalThis.indexedDB, { database = DATABASE, store: storeName = STORE } = {}) {
   let opening = null;
   const open = () => (opening ??= new Promise((resolve, reject) => {

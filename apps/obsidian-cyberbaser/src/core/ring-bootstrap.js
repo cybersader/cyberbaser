@@ -4,9 +4,9 @@
 import { DEFAULT_RING_POLICY, ringEntryBytes, ringEntryHash, ringKeyId } from '../../../../packages/signed-intent/src/ring.js';
 import { b64url } from '../../../../packages/signed-intent/src/webcrypto.js';
 
-export async function createRingDevice() {
+export async function createRingDevice({ forWrapping = false } = {}) {
   const subtle = globalThis.crypto.subtle;
-  const pair = await subtle.generateKey('Ed25519', false, ['sign', 'verify']);
+  const pair = await subtle.generateKey('Ed25519', forWrapping, ['sign', 'verify']);
   const key = { type: 'ed25519', publicKey: await publicKey(pair) };
   return { ...key, keyId: await ringKeyId(key), privateKey: pair.privateKey };
 }
@@ -19,9 +19,10 @@ export async function signRingEntry(unsigned, privateKey) {
   return { ...unsigned, signature };
 }
 
-export async function createFirstOwnerRing({ sites, approvalStrength = DEFAULT_RING_POLICY.approvalStrength }) {
+export async function createFirstOwnerRing({ sites, approvalStrength = DEFAULT_RING_POLICY.approvalStrength,
+  device = null }) {
   const subtle = globalThis.crypto.subtle;
-  const device = await createRingDevice();
+  device ??= await createRingDevice();
   const kitPair = await subtle.generateKey('Ed25519', true, ['sign', 'verify']);
   const unsigned = { v: 1, ringId: null, seq: 0, prev: null, kind: 'genesis', signer: device.keyId,
     body: { device: deviceRecord(device), recoveryKey: await publicKey(kitPair),

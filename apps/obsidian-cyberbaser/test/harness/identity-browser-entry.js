@@ -2,6 +2,8 @@
 import { ringCases } from '../../../../packages/signed-intent/test/ring-conformance.js';
 import vectors from '../../../../packages/signed-intent/test/vectors.json' with { type: 'json' };
 import * as signing from '../../src/core/signing.js';
+import { indexedDbBackend } from '../../src/core/device-store.js';
+import { pinCases, pinVector } from './pin-conformance.js';
 
 const unhex = (value) => Uint8Array.from(value.match(/../gu), (byte) => parseInt(byte, 16));
 const hex = (bytes) => Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('');
@@ -27,8 +29,12 @@ const pluginCases = [
 ];
 
 export async function run() {
-  for (const [name, check] of [...ringCases, ...pluginCases]) {
+  for (const [name, check] of [...ringCases, ...pluginCases, ...pinCases]) {
     try { await check(); } catch (error) { throw new Error(`${name}: ${error.message}`, { cause: error }); }
   }
-  return { ring: ringCases.length, plugin: pluginCases.length };
+  const vector = await pinVector();
+  const backend = indexedDbBackend(indexedDB, { database: 'cyberbaser-pin-fixture', store: 'keys' });
+  await backend.put('test-device', JSON.parse(vector));
+  expect(JSON.stringify(await backend.get('test-device')), vector);
+  return { ring: ringCases.length, plugin: pluginCases.length, pin: pinCases.length, vector };
 }

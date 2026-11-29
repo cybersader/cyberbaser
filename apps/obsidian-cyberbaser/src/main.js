@@ -14,7 +14,10 @@ import { codeFromLink, PAIR_LINK_ACTION } from './core/pairing-code.js';
 import { createSigningStore, ENROL_LINK_ACTION, signingDatabase, siteName } from './core/signing.js';
 import { approvalHeading, renderPages, showsPages } from './core/approval-sheet.js';
 import { ringDatabase } from './core/owner-ring.js';
-import { desktopLocalUnlock, OwnerRingModal, unlockSetting } from './owner-ring-modal.js';
+import { OwnerRingModal, unlockSetting } from './owner-ring-modal.js';
+import { createLocalUnlockPrompt } from './local-unlock-modal.js';
+import { desktopLocalUnlock } from './touch-id-unlock.js';
+import { createPinUnlockProvider, PIN_WINDOWS_MS } from './core/pin-unlock.js';
 import { describeStatus, STATUS, statusFor, textDigests } from './core/status.js';
 import { ModelProblemsModal, NewPostModal, readSiteModel } from './new-post.js';
 
@@ -405,7 +408,7 @@ class ApprovalModal extends Modal {
     const result = contentEl.createEl('p', { cls: 'cyberbaser-result', attr: { role: 'status' } });
     contentEl.createEl('p', { cls: 'cyberbaser-footnote', text: `Approved with this device's own key. Open for about ${minutes} min.` });
     if (prepared.ringPolicy) contentEl.createEl('p', { cls: 'cyberbaser-footnote',
-      text: unlockSetting(prepared.ringPolicy.requireLocalUnlock) });
+      text: unlockSetting(prepared.ringPolicy.requireLocalUnlock, this.plugin.pinUnlockAvailable(), this.plugin.pinWindowMs() > 0) });
     const busy = (value) => { approve.disabled = value; decline.disabled = value; };
     // The click event itself is the proof of a tap; scripts cannot make one.
     approve.addEventListener('click', async (event) => {
@@ -538,15 +541,25 @@ class CyberbaserSettingTab extends PluginSettingTab {
 }
 
 export default class CyberbaserPlugin extends Plugin {
+  #localUnlock;
+
   async onload() {
     this.settings = { ...DEFAULT_SETTINGS, ...publicSettings(await this.loadData()) };
     const scope = `vault:${this.app.appId ?? this.app.vault.getName()}`;
+    this.touchIdProvider = desktopLocalUnlock({ platform: Platform });
+    const unlockPrompt = createLocalUnlockPrompt(this.app);
+    this.#localUnlock = createPinUnlockProvider({ prompt: unlockPrompt.prompt, biometric: this.touchIdProvider,
+      windowMs: () => this.pinWindowMs() });
+    const lock = () => { this.#localUnlock.lock(); unlockPrompt.close(); };
+    this.registerDomEvent(document, 'visibilitychange', () => { if (document.hidden) lock(); });
+    this.registerDomEvent(window, 'pagehide', lock);
+    this.register(lock);
     this.controller = createController({ client: createNodeClient({ carrier: lazyCarrier }),
       store: createDeviceStore(indexedDbBackend(), scope),
       // Its own database: the approval key never shares a record with pairing.
       signingStore: createSigningStore(indexedDbBackend(globalThis.indexedDB, signingDatabase()), scope),
       ringStore: indexedDbBackend(globalThis.indexedDB, ringDatabase()), ringScope: scope,
-      unlock: desktopLocalUnlock({ platform: Platform }) });
+      unlockProvider: this.#localUnlock });
     this.signingEnrolled = false;
     this.controller.signingDevice().then((device) => { this.signingEnrolled = device !== null; }, () => {});
     this.replies = new Map(); // path -> last node reply, for local re-checks while typing
@@ -632,6 +645,22 @@ export default class CyberbaserPlugin extends Plugin {
 
   onunload() {
     clearInterval(this.watch);
+  }
+
+  pinUnlockAvailable() { return this.#localUnlock.available(); }
+
+  pinWindowMs() {
+    if (this.touchIdProvider === null) return 0;
+    try {
+      const ms = Number(this.app.loadLocalStorage?.('cyberbaser-pin-window'));
+      return PIN_WINDOWS_MS.includes(ms) ? ms : 0;
+    } catch { return 0; }
+  }
+
+  setPinWindowMs(ms) {
+    if (this.touchIdProvider === null || !PIN_WINDOWS_MS.includes(ms)) return;
+    this.#localUnlock.lock();
+    this.app.saveLocalStorage?.('cyberbaser-pin-window', String(ms));
   }
 
   // This vault's own publish.yml, read on this device: the device decides

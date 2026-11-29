@@ -1,6 +1,7 @@
 // Run with Bun; uses the repository docs' Playwright/Chromium test tooling.
 import { fileURLToPath } from 'node:url';
 import { chromium } from '../../../../docs/node_modules/playwright/index.mjs';
+import { pinVector } from './pin-conformance.js';
 
 const bundle = await Bun.build({
   entrypoints: [fileURLToPath(new URL('./identity-browser-entry.js', import.meta.url))], target: 'browser', format: 'esm',
@@ -20,7 +21,9 @@ try {
   });
   await page.goto(origin);
   const counts = await page.evaluate(async () => (await import('/fixture.js')).run());
-  console.log(`Chromium WebCrypto: ${counts.ring} ring checks and ${counts.plugin} plugin wire checks passed`);
+  if (counts.vector !== await pinVector()) throw new Error('Bun and Chromium disagree on wrapped key or approval bytes');
+  console.log(`Chromium WebCrypto: ${counts.ring} ring checks, ${counts.plugin} plugin wire checks and ${counts.pin} local-unlock checks passed`);
+  console.log('IndexedDB round trip passed; wrapped key and approval bytes match Bun exactly');
 } finally {
   await browser.close();
 }

@@ -7,7 +7,7 @@ import { statusFor, textDigests } from './status.js';
 import { draftPublishPlan, newPageProblem, notePublicStatus, withDraftOff, withFirstPublishDates } from './new-page.js';
 import { fromBase64, hex, sha256, toBase64 } from './wire.js';
 import { createOwnerRingClient } from './owner-ring.js';
-import { createTapGate, TapRequired } from './tap.js';
+import { createTapGate, LocalUnlockProblem, TapRequired } from './tap.js';
 
 export const STAGE_CHUNK_BYTES = 256 * 1024;
 
@@ -48,8 +48,10 @@ const MESSAGES = Object.freeze({
   'ring-approval-stale': 'The key ring changed or this approval expired. Open a new approval.',
   'ring-site-not-covered': 'Your key ring does not let this device publish to this site.',
   'ring-device-inactive': 'This device is not in the current key ring.',
-  'ring-unlock-unavailable': 'Your key ring requires a local unlock. This app cannot ask for one on this device. Nothing was signed.',
+  'ring-unlock-unavailable': 'Local unlock is not available on this device. Nothing was signed.',
   'ring-unlock-not-confirmed': 'Local unlock was not confirmed. Nothing was signed.',
+  'ring-key-storage-invalid': 'This device’s key could not be opened. Use another ring device or your recovery kit.',
+  'ring-pin-invalid': 'Use at least 8 digits or a passphrase of at least 12 characters.',
   'ring-proven-unlock-required': 'Your key ring requires proven unlock. This app cannot provide it yet. Nothing was signed.',
   'ring-review-again': 'Your key ring changed. Open this approval again before signing.',
   'ring-code-invalid': 'Enter the complete code shown on the device you want to add.',
@@ -98,6 +100,14 @@ const MESSAGES = Object.freeze({
 });
 
 export function messageFor(error) {
+  if (error instanceof LocalUnlockProblem) {
+    if (error.reason === 'ring-pin-wrong' || error.reason === 'ring-pin-delayed') {
+      const seconds = Math.ceil(error.retryMs / 1000);
+      const wait = `Try again in ${seconds} ${seconds === 1 ? 'second' : 'seconds'}.`;
+      return error.reason === 'ring-pin-wrong' ? `That PIN or passphrase did not unlock this device. ${wait}` : wait;
+    }
+    return MESSAGES[error.reason];
+  }
   if (error instanceof ApprovalProblem || error instanceof TapRequired) return MESSAGES[error.reason];
   if (!(error instanceof NodeError)) return 'Something went wrong. Nothing was sent.';
   switch (error.kind) {
@@ -118,7 +128,7 @@ export function publicSettings(settings) {
   return { showMark: value !== false };
 }
 
-export function createController({ client, store, signingStore = null, ringStore = null, ringScope = null, unlock = null, tapGate = createTapGate(), now = Date.now,
+export function createController({ client, store, signingStore = null, ringStore = null, ringScope = null, unlockProvider = null, tapGate = createTapGate(), now = Date.now,
   random = (n) => globalThis.crypto.getRandomValues(new Uint8Array(n)) }) {
   let pairing;
   let signing;
@@ -136,7 +146,7 @@ export function createController({ client, store, signingStore = null, ringStore
     if (current === null) throw new NodeError('refused', 'not-paired');
     return current;
   };
-  const ring = ringStore === null ? null : createOwnerRingClient({ backend: ringStore, scope: ringScope, tapGate, unlock, now, random,
+  const ring = ringStore === null ? null : createOwnerRingClient({ backend: ringStore, scope: ringScope, tapGate, unlockProvider, now, random,
     request: async (name, payload) => client.request(await requirePairing(), name, payload) });
   const preparedRings = new WeakMap();
   const requireSigning = async () => {
@@ -148,7 +158,7 @@ export function createController({ client, store, signingStore = null, ringStore
   };
 
   const exposedRing = ring === null ? null : Object.freeze({ identity: ring.identity, bootstrap: ring.bootstrap,
-    beginJoin: ring.beginJoin, joinCode: ring.joinCode, refresh: ring.refresh, add: ring.add, remove: ring.remove });
+    beginJoin: ring.beginJoin, joinCode: ring.joinCode, refresh: ring.refresh, changePin: ring.changePin, add: ring.add, remove: ring.remove });
   return Object.freeze({
     ring: exposedRing,
     async paired() {

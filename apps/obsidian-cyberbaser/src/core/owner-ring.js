@@ -1,8 +1,10 @@
-import { DEFAULT_RING_POLICY, ringEntryHash, verifyRing } from '../../../../packages/signed-intent/src/ring.js';
+import { ringEntryHash, verifyRing } from '../../../../packages/signed-intent/src/ring.js';
 import { b64url, fromB64url, sha256, verifyPublisherStatement } from '../../../../packages/signed-intent/src/webcrypto.js';
 import { createFirstOwnerRing, createRingDevice, signRingEntry } from './ring-bootstrap.js';
 import { approvalFor, ApprovalProblem, intentDigest } from './signing.js';
 import { PAIRING_WORDS, utf8 } from './wire.js';
+import { validWrappedKey } from './pin-key.js';
+import { validPinRetry } from './pin-unlock.js';
 
 export const ringDatabase = () => ({ database: 'cyberbaser-owner-ring', store: 'identity' });
 const MAX_ENTRIES = 1024;
@@ -29,23 +31,25 @@ function genesisAnchor(fingerprint) {
   return { ringId: fingerprint, seq: 0, hash: fingerprint };
 }
 
-export async function authorizeRingKey({ policy, tapGate, tap, unlock, purpose, strength }) {
-  // A real click is consent, not a fingerprint, face, or PIN check.
-  if (tapGate === null) refuse(policy.requireLocalUnlock ? 'ring-unlock-unavailable' : 'tap-required');
-  tapGate.consume(tap);
-  if (strength !== 'device') refuse('ring-proven-unlock-required');
-  if (!policy.requireLocalUnlock) return;
-  if (unlock === null) refuse('ring-unlock-unavailable');
-  let confirmed = false;
-  try { confirmed = await unlock(purpose) === true; } catch { /* cancelled or unavailable */ }
-  if (!confirmed) refuse('ring-unlock-not-confirmed');
-}
-
-/** Owns the vault-local checkpoint and key. The paired site only relays public data. */
-export function createOwnerRingClient({ backend, scope, request, tapGate, unlock = null, now = Date.now,
+/** Owns the vault-local checkpoint and sealed key. The paired site only relays public data. */
+export function createOwnerRingClient({ backend, scope, request, tapGate, unlockProvider = null, now = Date.now,
   random = (n) => globalThis.crypto.getRandomValues(new Uint8Array(n)) }) {
-  const load = () => backend.get(scope);
+  const load = async () => {
+    const record = await backend.get(scope);
+    // Pre-release unwrapped ring records are not supported. Do not fall back
+    // to the legacy signing path when a ring record exists but cannot open.
+    if (record !== null && (record.v !== 2 || !validWrappedKey(record.wrappedKey) || record.device?.type !== 'ed25519'
+      || !isHash(record.device.keyId) || !fromB64url(record.device.publicKey, 32) || Object.hasOwn(record.device, 'privateKey')
+      || (record.pinRetry !== null && !validPinRetry(record.pinRetry)))) refuse('ring-key-storage-invalid');
+    return record;
+  };
   const save = (record) => backend.put(scope, record);
+  const saveRetry = (record) => (pinRetry) => save({ ...record, pinRetry });
+  function authorize(tap, strength = 'device', required = true) {
+    if (tapGate === null) refuse(required ? 'ring-unlock-unavailable' : 'tap-required');
+    return tapGate.authorize(tap, unlockProvider, strength);
+  }
+  const createDevice = () => createRingDevice({ forWrapping: true });
   // Serialize local checkpoint changes, including multiple open modals.
   let queue = Promise.resolve();
   const serial = (operation) => (...args) => {
@@ -80,16 +84,17 @@ export function createOwnerRingClient({ backend, scope, request, tapGate, unlock
     const { state } = result;
     const active = state.devices.some((entry) => entry.keyId === record.device.keyId);
     if (!sameHead(record.anchor, head) || (active && !record.joined)) {
-      await save({ ...record, anchor: head, joined: record.joined || active, handoff: null });
+      record = { ...record, anchor: head, joined: record.joined || active, handoff: null };
+      await save(record);
     }
     if (!state.policy.sites.includes(record.publisher)) refuse('ring-site-not-covered');
-    return { state, active };
+    return { state, active, record };
   }
 
   async function member(record, nonce = null) {
-    const { state, active } = await checked(record, nonce);
-    if (!active) refuse('ring-device-inactive');
-    return state;
+    const current = await checked(record, nonce);
+    if (!current.active) refuse('ring-device-inactive');
+    return current;
   }
 
   async function change(record, state, kind, body, tap) {
@@ -97,14 +102,16 @@ export function createOwnerRingClient({ backend, scope, request, tapGate, unlock
       if (!state.devices.some((item) => item.keyId === body.keyId)) refuse('ring-device-inactive');
       if (state.devices.length === 1) refuse('ring-last-device');
     }
-    await authorizeRingKey({ policy: state.policy, tapGate, tap, unlock, purpose: kind === 'add-device' ? 'add a Cyberbaser device' : 'remove a Cyberbaser device',
-      strength: state.policy.ringChangeStrength });
+    const provider = authorize(tap, state.policy.ringChangeStrength, state.policy.requireLocalUnlock);
+    const purpose = kind === 'add-device' ? 'add a Cyberbaser device' : 'remove a Cyberbaser device';
     const { ringId, seq, hash } = state.head;
-    const entry = await signRingEntry({ v: 1, ringId, seq: seq + 1, prev: hash, kind, body, signer: record.device.keyId }, record.device.privateKey);
+    const unsigned = { v: 1, ringId, seq: seq + 1, prev: hash, kind, body, signer: record.device.keyId };
+    const entry = await provider.withKey(record, purpose, saveRetry(record), (key) => signRingEntry(unsigned, key));
     await request('updateOwnerRing', { entry });
-    const result = await checked(record);
-    if (result.state.head.hash !== await ringEntryHash(entry)) refuse('ring-update-unconfirmed');
-    return result;
+    const { state: current, active } = await checked(await load());
+    if (current.head.hash !== await ringEntryHash(entry)) refuse('ring-update-unconfirmed');
+    if (!active) provider.lock();
+    return { state: current, active };
   }
 
   return Object.freeze({
@@ -116,15 +123,22 @@ export function createOwnerRingClient({ backend, scope, request, tapGate, unlock
     bootstrap: serial(async (publisher, tap) => {
       if (!isHash(publisher)) refuse('ring-pin-invalid');
       if (await load() !== null) refuse('ring-already-configured');
-      await authorizeRingKey({ policy: DEFAULT_RING_POLICY, tapGate, tap, unlock, purpose: 'create your Cyberbaser key ring', strength: 'device' });
-      const { publicHandoff, device, recoveryKit } = await createFirstOwnerRing({ sites: [publisher] });
-      await save({ publisher, device, anchor: genesisAnchor(publicHandoff.fingerprint), joined: false, handoff: publicHandoff });
+      const provider = authorize(tap);
+      const { device, wrappedKey, result: { publicHandoff, recoveryKit } } = await provider.setup('create your Cyberbaser key ring',
+        createDevice, async (created) => {
+          const { publicHandoff, recoveryKit } = await createFirstOwnerRing({ sites: [publisher], device: created });
+          return { publicHandoff, recoveryKit };
+        });
+      await save({ v: 2, publisher, device, wrappedKey, pinRetry: null, anchor: genesisAnchor(publicHandoff.fingerprint),
+        joined: false, handoff: publicHandoff });
       return { publicHandoff, recoveryKit };
     }),
-    beginJoin: serial(async ({ publisher, fingerprint }) => {
+    beginJoin: serial(async ({ publisher, fingerprint }, tap) => {
       if (!isHash(publisher)) refuse('ring-pin-invalid');
+      const anchor = genesisAnchor(fingerprint);
       if (await load() !== null) refuse('ring-already-configured');
-      const record = { publisher, device: await createRingDevice(), anchor: genesisAnchor(fingerprint), joined: false, handoff: null };
+      const { device, wrappedKey } = await authorize(tap).setup('set up this Cyberbaser device', createDevice);
+      const record = { v: 2, publisher, device, wrappedKey, pinRetry: null, anchor, joined: false, handoff: null };
       await save(record);
       const code = codeFor(record);
       return { code, words: await comparisonWords(code) };
@@ -135,35 +149,46 @@ export function createOwnerRingClient({ backend, scope, request, tapGate, unlock
       const code = codeFor(record);
       return { code, words: await comparisonWords(code) };
     }),
-    refresh: serial(async () => checked(await load())),
+    refresh: serial(async () => {
+      const { state, active } = await checked(await load());
+      if (!active) unlockProvider?.lock();
+      return { state, active };
+    }),
+    changePin: serial(async (tap) => {
+      const record = await load();
+      if (record === null) refuse('ring-not-configured');
+      const wrappedKey = await authorize(tap).rewrap(record, saveRetry(record));
+      await save({ ...record, wrappedKey, pinRetry: null });
+    }),
     add: serial(async (input, wordsInput, tap) => {
       const parsed = parseCode(input);
       const words = await comparisonWords(parsed.code);
       const compared = typeof wordsInput === 'string' ? wordsInput.trim().toLowerCase().split(/\s+/u) : [];
       if (compared.length !== 4 || words.some((word, i) => word !== compared[i])) refuse('ring-words-mismatch');
-      const record = await load();
-      const state = await member(record);
+      const { state, record } = await member(await load());
       if (parsed.publisher !== record.publisher || parsed.ringId !== state.head.ringId) refuse('ring-code-wrong-ring');
       if (state.devices.some(({ publicKey }) => publicKey === parsed.device.publicKey)) refuse('ring-device-already-added');
       return change(record, state, 'add-device', { device: parsed.device }, tap);
     }),
     remove: serial(async (keyId, tap) => {
-      const record = await load();
-      return change(record, await member(record), 'remove-device', { keyId }, tap);
+      const { state, record } = await member(await load());
+      return change(record, state, 'remove-device', { keyId }, tap);
     }),
     approvalPolicy: serial(async (intent) => {
-      const record = await load();
-      const state = await member(record, intent.nonce);
+      const { state } = await member(await load(), intent.nonce);
       return { head: state.head, requireLocalUnlock: state.policy.requireLocalUnlock };
     }),
     signApproval: serial(async (intent, shown, tap) => {
-      const record = await load();
-      if (record === null || intent.publisher !== record.publisher || intent.keyId !== record.device.keyId) refuse('approval-invalid');
-      const state = await member(record, intent.nonce);
+      const loaded = await load();
+      if (loaded === null || intent.publisher !== loaded.publisher || intent.keyId !== loaded.device.keyId) refuse('approval-invalid');
+      const { state, record } = await member(loaded, intent.nonce);
       if (!sameHead(shown?.head, state.head) || shown.requireLocalUnlock !== state.policy.requireLocalUnlock) refuse('ring-review-again');
-      await authorizeRingKey({ policy: state.policy, tapGate, tap, unlock, purpose: 'approve this Cyberbaser publish', strength: state.policy.approvalStrength });
-      if (intent.expiresAt <= now()) refuse('approval-expired');
-      return approvalFor(record.device.privateKey, await intentDigest(intent));
+      const provider = authorize(tap, state.policy.approvalStrength, state.policy.requireLocalUnlock);
+      const digest = await intentDigest(intent);
+      return provider.withKey(record, 'approve this Cyberbaser publish', saveRetry(record), (key) => {
+        if (intent.expiresAt <= now()) refuse('approval-expired');
+        return approvalFor(key, digest);
+      });
     }),
   });
 }
