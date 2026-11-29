@@ -192,6 +192,7 @@ export function createApprovalRelay({ publisher = null, clock = Date.now, random
       return { requestId, declined: true };
     },
 
+    ringClaim: (input) => requirePublisher('ringClaim').ringClaim(input),
     ringView: (input) => requirePublisher('ringView').ringView(input),
     ringPage: (input) => requirePublisher('ringPage').ringPage(input),
     ringUpdate: (input) => requirePublisher('ringUpdate').ringUpdate(input),
@@ -236,6 +237,7 @@ export function createApprovalRelay({ publisher = null, clock = Date.now, random
 export function publisherSigningFromSocket({ socketPath, ownerRequest }) {
   return Object.freeze({
     challenge: () => ownerRequest({ socketPath, op: 'challenge' }),
+    ringClaim: ({ history, mac }) => ownerRequest({ socketPath, op: 'ring-claim', history, mac }),
     ringView: ({ challenge, nonce }) => ownerRequest({ socketPath, op: 'ring-view', challenge, nonce }),
     ringPage: ({ head, offset }) => ownerRequest({ socketPath, op: 'ring-page', head, offset }),
     ringUpdate: ({ entry }) => ownerRequest({ socketPath, op: 'ring-update', entry }),

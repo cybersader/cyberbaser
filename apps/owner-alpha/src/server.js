@@ -43,6 +43,7 @@ import { confirmLivePage, confirmNewPagesLive } from './live-confirm.js';
 import { assertOutsideVault, loadDeviceKeyRegistry } from './core/device-key-files.js';
 import { openDeviceStore } from './core/device-store.js';
 import { createPairingManager } from './core/pairing.js';
+import { createRingJoinRelay } from './core/ring-join.js';
 import { bindIrohNode, CMD_ALPN, irohAudience, loadNodeSecret, PAIR_ALPN, startIrohCarrier } from './iroh-carrier.js';
 import { qrMatrix, qrPath } from './qr.js';
 import { createNoteStatus } from './note-status.js';
@@ -426,8 +427,8 @@ function jobPage(job, readerHome, appearance = null) {
 <details class="job-details" id="job-details"><summary>Details</summary><div id="job-rehearsal-details"></div>
 <p id="job-technical-stage">${escapeHtml(jobStageCopy(safe.state))}</p><p id="job-recovery" class="status">${escapeHtml(safe.recovery?.instruction ?? '')}</p>
 <p id="job-error" class="error">${safe.failure ? `Stopped (${escapeHtml(safe.failure.code)}).` : ''}</p>
-<p class="job-technical">Job <span id="job-id">${escapeHtml(safe.jobId)}</span> · state <span id="job-state">${escapeHtml(safe.state)}</span> · updated <span id="job-updated">${escapeHtml(safe.updatedAt ?? '')}</span></p></details>
-<p class="job-links">${safe.origin?.type === 'approved-proposal' ? `<a href="/owner/decisions/${encodeURIComponent(safe.origin.queueId)}">Back to the suggestion</a> · ` : ''}<a href="${escapeHtml(readerHome)}">Return to Cyberbase</a></p></main>`,
+<p class="job-technical">Job <span id="job-id">${escapeHtml(safe.jobId)}</span>, state <span id="job-state">${escapeHtml(safe.state)}</span>, updated <span id="job-updated">${escapeHtml(safe.updatedAt ?? '')}</span></p></details>
+<p class="job-links">${safe.origin?.type === 'approved-proposal' ? `<a href="/owner/decisions/${encodeURIComponent(safe.origin.queueId)}">Back to the suggestion</a> | ` : ''}<a href="${escapeHtml(readerHome)}">Return to Cyberbase</a></p></main>`,
   });
 }
 
@@ -473,9 +474,9 @@ function changeInspection(entry, { hiddenOperations = new Set(), hasHidden = fal
     const position = op.startPosition ? `Line ${op.startPosition.line}, column ${op.startPosition.column}` : `Bytes ${op.start}–${op.end}`;
     const context = (value) => hasHidden || hasHiddenProposalSource(value ?? '') ? '' : `<p class="context-note">${escapeHtml(value ?? '')}</p>`;
     const hidden = hiddenOperations.has(index + 1) || hasHiddenProposalSource(op.expected + op.replacement);
-    const exact = hidden ? '<p>Hidden content · source not shown</p>'
+    const exact = hidden ? '<p>Hidden content. Source not shown.</p>'
       : `${context(op.context?.before ?? (index === 0 ? view.prefix : ''))}<div class="exact-change-grid"><div><h4>Before</h4><pre>${escapeHtml(op.expected)}</pre></div><div><h4>After</h4><pre>${escapeHtml(op.replacement)}</pre></div></div>${context(op.context?.after ?? (index === 0 ? view.suffix : ''))}`;
-    return `<article class="inspected-change"><h3>Change ${index + 1} · ${escapeHtml(position)}</h3>${exact}</article>`;
+    return `<article class="inspected-change"><h3>Change ${index + 1}: ${escapeHtml(position)}</h3>${exact}</article>`;
   }).join('')}</section>`;
 }
 
@@ -948,7 +949,7 @@ function publicationJobPage(safe) {
     const label = { done: 'Done', current: 'In progress', stopped: 'Stopped', pending: 'Waiting', unknown: 'See record' }[status];
     return `<li class="job-step job-step-${status}" data-step="${step.key}" data-status="${status}"><span>${escapeHtml(stepCopy)}</span><span class="publication-step-status">${label}</span></li>`;
   }).join('');
-  return pageShell({ title: `${title} · Publication`, bodyClass: 'publication-page', script: '/owner/assets/publication.js',
+  return pageShell({ title: `${title}: Publication`, bodyClass: 'publication-page', script: '/owner/assets/publication.js',
     body: `${publicationHeader(true)}<main class="publication-shell publication-job" id="owner-job" data-job-id="${escapeHtml(safe.jobId)}" data-stages="${escapeHtml(JSON.stringify(stages))}">
 <header class="publication-heading"><h1>${escapeHtml(title)}</h1></header>
 <section aria-label="Publication progress" aria-live="polite"><h2 id="job-stage">${escapeHtml(safe.liveCopy ?? PUBLICATION_STOPS[safe.state]?.copy ?? stages.activeCopy)}</h2>
@@ -963,7 +964,7 @@ function publicationLanding(config, csrfToken, readerHome) {
   const mapping = config.ownerPublication.mappings[0];
   const title = publicationTitle(mapping.relativePath);
   const publicUrl = liveUrlForSlug(config.live.baseUrl, mapping.slug);
-  return pageShell({ title: `${title} · Publication`, bodyClass: 'publication-page', script: '/owner/assets/publication.js',
+  return pageShell({ title: `${title}: Publication`, bodyClass: 'publication-page', script: '/owner/assets/publication.js',
     body: `${publicationHeader()}<main class="publication-shell publication-landing"><header class="publication-heading"><h1>${escapeHtml(title)}</h1></header>
 <section class="publication-intro"><h2>Review your page before publishing</h2><p>Capture the current authoring version and see exactly what would change. Reviewing does not change or publish the page.</p>
 <dl class="publication-destination"><dt>Public address</dt><dd><a href="${escapeHtml(publicUrl)}" rel="noreferrer">${escapeHtml(publicUrl)}</a></dd></dl></section>
@@ -987,7 +988,7 @@ function publicationBlock(block, text, tracked = null) {
     if (block.items) { const tag = block.kind === 'ordered-list' ? 'ol' : 'ul'; return `<${tag}>${block.items.map((item, index) => `<li${item.depth ? ' class="md-nested"' : ''}>${groups[index]}</li>`).join('')}</${tag}>`; }
   }
   return block.uninterpreted?.length || !blockHtml(block)
-    ? `<div class="publication-source-block"><p class="publication-source-label">Exact source · ${escapeHtml(block.uninterpreted?.join(', ') || block.kind)} is not rendered in this structural review</p><pre>${escapeHtml(text.slice(block.start, block.end))}</pre></div>`
+    ? `<div class="publication-source-block"><p class="publication-source-label">Exact source: ${escapeHtml(block.uninterpreted?.join(', ') || block.kind)} is not rendered in this structural review</p><pre>${escapeHtml(text.slice(block.start, block.end))}</pre></div>`
     : blockHtml(block);
 }
 
@@ -1010,7 +1011,7 @@ function publicationDocument(display, text, { previous = false, proposal = false
   return rows.map((row) => {
     if (row === repeatedTitle) return '';
     const kind = row.tracked?.kind;
-    const content = row.hidden ? '<p class="publication-source-label">Hidden content · source not shown</p>' : row.block
+    const content = row.hidden ? '<p class="publication-source-label">Hidden content. Source not shown.</p>' : row.block
       ? publicationBlock(row.deleted ? { ...row.block, start: 0, end: row.previous[0].length } : row.block,
         row.deleted ? row.previous[0] : text, row.tracked)
       : `<p class="publication-removal">${row.removed ? 'Text removed at this position.' : 'Whitespace changed at this position.'}</p>`;
@@ -1040,8 +1041,8 @@ function publicationCurrentPage(view) {
       if (rendered) primary = rendered;
     }
   } catch { /* Unsupported projection keeps the escaped exact document, never a fake operation. */ }
-  const detailsContent = `<section id="publication-review-details"><p>The captured page matches the pinned repository version. Current deployment has not been verified.</p><details class="technical-evidence"><summary>Exact source and review details</summary><div class="publication-record"><p>Pinned repository version ${escapeHtml(view.baseCommit)}.</p><p>${escapeHtml(view.relativePath)}</p><h3>Captured page · exact source</h3><pre>${escapeHtml(view.text)}</pre></div></details></section>`;
-  return pageShell({ title: `${title} · Review document`, bodyClass: 'publication-page publication-document-review', script: '/owner/assets/publication.js',
+  const detailsContent = `<section id="publication-review-details"><p>The captured page matches the pinned repository version. Current deployment has not been verified.</p><details class="technical-evidence"><summary>Exact source and review details</summary><div class="publication-record"><p>Pinned repository version ${escapeHtml(view.baseCommit)}.</p><p>${escapeHtml(view.relativePath)}</p><h3>Captured page: exact source</h3><pre>${escapeHtml(view.text)}</pre></div></details></section>`;
+  return pageShell({ title: `${title}: Review document`, bodyClass: 'publication-page publication-document-review', script: '/owner/assets/publication.js',
     body: `${publicationHeader(true)}<main class="publication-review-app" data-marks-visible="false"><header class="publication-toolbar" aria-label="Document review controls"><div class="publication-toolbar-title"><h1>${escapeHtml(title)}</h1></div><div class="publication-review-controls"><span role="status">No changes</span><button type="button" id="publication-toggle-details" aria-expanded="false" aria-controls="publication-details-dialog" aria-haspopup="dialog" hidden>${publicationIcon('panel')}<span>Details</span></button></div><div class="publication-toolbar-publish"><span>Read only</span></div></header><div class="publication-document-scroll" id="publication-document-scroll" tabindex="0" aria-label="Reviewed document"><div class="publication-document-content"><article class="publication-reviewed-document" aria-label="Captured document">${primary}</article><details id="publication-review-fallback"><summary>Details</summary>${detailsContent}</details></div></div></main>${publicationDetailsDialog()}` });
 }
 
@@ -1076,9 +1077,9 @@ function publicationReviewPage(draft, job, modeKey, csrfToken, publishAvailable)
   const trackedCount = display.tracked?.rows.filter((row) => row.mark).length ?? 0;
   const iconControl = (id, label, icon, extra = '', tooltip = label) => `<span class="publication-tool"><button type="button" id="publication-${id}" aria-label="${label}" aria-describedby="publication-${id}-tip" ${extra}>${publicationIcon(icon)}</button><span class="publication-tooltip" role="tooltip" id="publication-${id}-tip">${tooltip}</span></span>`;
   const reviewLimit = display.coarse ? `<aside class="publication-review-limit"><h3>Whole-document review</h3><p>${escapeHtml(display.coarseReason)}</p>${display.tracked?.reason && display.tracked.reason !== display.coarseReason ? `<p>${escapeHtml(display.tracked.reason)}</p>` : ''}</aside>` : '';
-  const detailsContent = `<section id="publication-review-details">${reviewLimit}<details id="publication-previous-version"${modeKey === 'current' ? ' open' : ''}><summary>Pinned repository version</summary>${display.available && !display.exactOnly ? `<article class="publication-reviewed-document">${publicationDocument(display, session.source.text, { previous: true })}</article>` : `<pre>${escapeHtml(session.source.text)}</pre>`}</details>${comparison}<details class="technical-evidence"><summary>Exact source and review details</summary><div class="publication-record"><p>Captured authoring version ${draft.prepared.reference.source.version}. Draft ${draft.draftId}.</p><p>${escapeHtml(session.relativePath)} · ${escapeHtml(session.liveUrl)}</p>${diagnostic}${!display.available ? `<p>${escapeHtml(display.reason)}</p>` : ''}<h3>Pinned repository version · exact source</h3><pre>${escapeHtml(session.source.text)}</pre><h3>Entire proposed version · exact source</h3><pre>${escapeHtml(candidate.text)}</pre><h3>Authoritative exact operation</h3><p>Byte range ${operation.start}–${operation.end}. Derived display differences are never saved or applied.</p><h4>Expected old text</h4><pre>${escapeHtml(exactOperation.oldText)}</pre><h4>Replacement text</h4><pre>${escapeHtml(exactOperation.replacementText)}</pre></div></details></section>`;
+  const detailsContent = `<section id="publication-review-details">${reviewLimit}<details id="publication-previous-version"${modeKey === 'current' ? ' open' : ''}><summary>Pinned repository version</summary>${display.available && !display.exactOnly ? `<article class="publication-reviewed-document">${publicationDocument(display, session.source.text, { previous: true })}</article>` : `<pre>${escapeHtml(session.source.text)}</pre>`}</details>${comparison}<details class="technical-evidence"><summary>Exact source and review details</summary><div class="publication-record"><p>Captured authoring version ${draft.prepared.reference.source.version}. Draft ${draft.draftId}.</p><p>${escapeHtml(session.relativePath)}: ${escapeHtml(session.liveUrl)}</p>${diagnostic}${!display.available ? `<p>${escapeHtml(display.reason)}</p>` : ''}<h3>Pinned repository version: exact source</h3><pre>${escapeHtml(session.source.text)}</pre><h3>Entire proposed version: exact source</h3><pre>${escapeHtml(candidate.text)}</pre><h3>Authoritative exact operation</h3><p>Byte range ${operation.start}–${operation.end}. Derived display differences are never saved or applied.</p><h4>Expected old text</h4><pre>${escapeHtml(exactOperation.oldText)}</pre><h4>Replacement text</h4><pre>${escapeHtml(exactOperation.replacementText)}</pre></div></details></section>`;
   const detailsDialog = publicationDetailsDialog();
-  return pageShell({ title: `${title} · Review document`, bodyClass: 'publication-page publication-document-review', script: '/owner/assets/publication.js',
+  return pageShell({ title: `${title}: Review document`, bodyClass: 'publication-page publication-document-review', script: '/owner/assets/publication.js',
     body: `${publicationHeader(true)}<main class="publication-review-app" data-marks-visible="${marksVisible}"><header class="publication-toolbar" aria-label="Document review controls"><div class="publication-toolbar-title"><h1>${escapeHtml(title)}</h1></div><div class="publication-review-controls">${display.available && trackedCount > 0 ? `<div class="publication-change-controls" aria-label="Change navigation">${iconControl('previous-change', 'Previous change', 'previous')}<output id="publication-change-count" aria-hidden="true">${trackedCount} ${trackedCount === 1 ? 'change' : 'changes'}</output>${iconControl('next-change', 'Next change', 'next')}</div>` : ''}${display.available ? iconControl('toggle-marks', 'Show changes', 'eye', `aria-pressed="${marksVisible}"`, marksVisible ? 'Changes shown' : 'Changes hidden') : ''}<button type="button" id="publication-toggle-details" aria-expanded="false" aria-controls="publication-details-dialog" aria-haspopup="dialog" hidden>${publicationIcon('panel')}<span>Details</span></button></div><div class="publication-toolbar-publish">${action}</div><span id="publication-review-announcement" class="publication-sr-only" role="status" aria-live="polite" aria-atomic="true">${trackedCount} ${trackedCount === 1 ? 'change' : 'changes'}. ${marksVisible ? 'Changes shown.' : 'Changes hidden.'}</span></header><div class="publication-document-scroll" id="publication-document-scroll" tabindex="0" aria-label="Reviewed document"><div class="publication-document-content">${display.coarse ? '<aside class="publication-coarse" role="note">Whole-document review</aside>' : ''}<article class="publication-reviewed-document" aria-label="Proposed document">${primary}</article><details id="publication-review-fallback"${secondary ? ' open' : ''}><summary>Details</summary>${detailsContent}</details></div></div></main>${detailsDialog}${dialog}` });
 }
 
@@ -1182,7 +1183,7 @@ function reviewDisplay(entry) {
 
 function reviewFramePage(entry, appearance) {
   const { document, display, hiddenUnavailable, model, title, repeatedTitle } = reviewDisplay(entry);
-  const note = hiddenUnavailable ? 'Hidden content · source not shown'
+  const note = hiddenUnavailable ? 'Hidden content. Source not shown.'
     : document?.reason ? `This page can’t be shown here: ${document.reason}. Every change is listed in the panel.`
       : display && !display.available ? 'This page can’t be shown here. Every change is listed in the panel.' : null;
   return frameDocument({ model, display, document, title, sourcePath: entry.summary.source.path,
@@ -1212,7 +1213,7 @@ function reviewDetailPage({ entry, csrfToken, mode = REVIEW_MODE_KEYS[0], appear
 ${technicalEvidence(entry, { disclosure: false })}
 ${display?.available && !hasHidden ? `<details${mode === 'changes' ? '' : ' open'}><summary>Compare full versions</summary>${comparisonPanel(entry, mode)}</details>` : ''}</section>`;
   const advisory = entry.summary.route === 'reject' ? '<p class="rv-note">Your policy recommends rejecting this one.</p>' : '';
-  return reviewPage({ title: `${title} · Proposal`, appearance, script: '/owner/assets/review.js',
+  return reviewPage({ title: `${title}: Proposal`, appearance, script: '/owner/assets/review.js',
     body: reviewShell({ model, entry, title, siteTitle: appearance.siteTitle, senderHtml: proposalSender(entry),
       frameUrl: `/owner/review/${encodeURIComponent(entry.summary.queueId)}/page`, csrfToken,
       maxReasonBytes: OWNER_DECISION_REASON_MAX_BYTES, version: proposalView(entry).version, advisory, detailsHtml: details, detailsOpen }) });
@@ -1261,7 +1262,7 @@ function applicationPanel({ application, summary, csrfToken, entry = null }) {
       : note(`<a href="${escapeHtml(origin.url)}" rel="noopener noreferrer">Pull request #${origin.number}</a> on your forge is still open. Close it there; this app never writes to your forge.`);
     return `<h1 id="application-heading">${live ? 'Live on the page' : 'Applying'}</h1>
 <p class="rv-note application-stage"><strong>${escapeHtml(jobStageCopy(latest.jobState))}</strong> ${jobLink(latest)}</p>
-<p class="rv-meta">Applied ${reviewTime(latest.appliedAt)}${latest.attempt > 1 ? ` · attempt ${latest.attempt}` : ''}</p>${forgeFollowUp}`;
+<p class="rv-meta">Applied ${reviewTime(latest.appliedAt)}${latest.attempt > 1 ? `: attempt ${latest.attempt}` : ''}</p>${forgeFollowUp}`;
   }
   const earlier = application.attempts.length === 0 ? ''
     : note(`An earlier attempt stopped before changing the page. ${jobLink(application.attempts.at(-1))}`);
@@ -1690,7 +1691,7 @@ function grantSummary(kind, grants) {
 function deviceRow(device) {
   const kind = KIND_LABELS[device.kind] ?? device.kind;
   return `<li class="device-row${device.revoked ? ' is-revoked' : ''}" data-key-id="${escapeHtml(device.keyId)}">
-<div class="device-name"><strong>${escapeHtml(device.label)}</strong><span>${escapeHtml(kind)} · ${escapeHtml(grantSummary(device.kind, device.grants))}</span></div>
+<div class="device-name"><strong>${escapeHtml(device.label)}</strong><span>${escapeHtml(kind)}: ${escapeHtml(grantSummary(device.kind, device.grants))}</span></div>
 ${device.revoked ? '<span class="device-state">Revoked</span>' : `<button type="button" class="quiet-danger" data-revoke="${escapeHtml(device.keyId)}">Revoke</button>`}
 </li>`;
 }
@@ -1771,7 +1772,7 @@ export async function handleDeviceRoutes({ request, url, csrfToken, devices, pag
   }
   if (url.pathname === '/owner/devices/state') {
     if (request.method !== 'GET') return response(null, 405, { Allow: 'GET' });
-    return json({ devices: store.list(), pairings: pairing.list() });
+    return json({ devices: store.list(), pairings: pairing.list({ includeEnrolled: true }) });
   }
   if (url.pathname === '/owner/devices/links') {
     // Owner session only: paths the devices reported and the published
@@ -1825,6 +1826,7 @@ export function createOwnerAlphaHandler({
   proposalReview = null,
   ownerPublication = null,
   createToken = token,
+  managementClock = Date.now,
   createJobId = () => `OA-${randomUUID()}`,
   // The private reader's base path (site-base.js); by default from live.baseUrl.
   siteBase = null,
@@ -1900,6 +1902,13 @@ export function createOwnerAlphaHandler({
   const sessions = new Map();
   const issuedTokens = new Set();
   let outstanding = null;
+  let managedSignin = null;
+
+  function issueManagedSignin() {
+    const expiresAt = managementClock() + 60_000;
+    managedSignin = { ...createBootstrapCapability(), expiresAt };
+    return { token: managedSignin.bootstrapToken, expiresAt };
+  }
 
   function createBootstrapCapability() {
     if (sessions.size >= MAX_OWNER_SESSIONS) {
@@ -1932,6 +1941,11 @@ export function createOwnerAlphaHandler({
     if (outstanding === null || !sameSecret(value, outstanding.bootstrapToken)) return null;
     const consumed = outstanding;
     outstanding = null;
+    return establishSession(consumed);
+  }
+
+  function establishSession(consumed) {
+    if (sessions.size >= MAX_OWNER_SESSIONS) return null;
     const principal = principalAdapter.fromSession({
       id: config.owner.identity, sessionId: randomUUID(), authenticatedAt: Date.now(),
     });
@@ -1970,7 +1984,7 @@ export function createOwnerAlphaHandler({
     config.limits.maxSourceBytes + 16 * 1024,
   );
 
-  const handler = async function ownerAlphaFetch(request) {
+  async function route(request, privateStream = false) {
     if (!(request instanceof Request)) return errorResponse(400, 'invalid-request');
     if (request.headers.get('host') !== expectedHost) return errorResponse(421, 'invalid-host');
     if (!['GET', 'HEAD', 'POST'].includes(request.method)) {
@@ -1987,8 +2001,18 @@ export function createOwnerAlphaHandler({
 
     if (url.pathname === '/owner/sign-in') {
       if (!['GET', 'HEAD'].includes(request.method)) return response(null, 405, { Allow: 'GET, HEAD' });
-      if (url.search !== '') return errorResponse(400, 'unexpected-query');
-      return html(request.method === 'HEAD' ? null : signInPage());
+      if (url.search === '') return html(request.method === 'HEAD' ? null : signInPage());
+      if (!privateStream || request.method !== 'GET') return errorResponse(400, 'unexpected-query');
+      const origin = request.headers.get('origin');
+      if (origin !== null && origin !== expectedOrigin) return errorResponse(403, 'invalid-origin');
+      const query = queryObject(url, ['token']);
+      if (managedSignin === null || managementClock() >= managedSignin.expiresAt || !query
+        || !sameSecret(query.token, managedSignin.bootstrapToken)) return errorResponse(403, 'invalid-bootstrap');
+      const signin = managedSignin;
+      managedSignin = null;
+      const sessionToken = establishSession(signin);
+      if (sessionToken === null) return errorResponse(403, 'invalid-bootstrap');
+      return response(null, 303, { Location: '/owner/devices', 'Set-Cookie': cookieHeader(sessionToken) });
     }
     const signInAsset = {
       '/owner/assets/bootstrap.js': 'bootstrap.js',
@@ -2484,7 +2508,7 @@ export function createOwnerAlphaHandler({
           const after = lineAfter.length > 80 ? `${lineAfter.slice(0, 80).replace(/\s\S*$/u, '')}…` : lineAfter;
           return `<section class="direct-change"><p>${escapeHtml(before)}<del>${escapeHtml(op.expected)}</del><ins>${escapeHtml(op.replacement)}</ins>${escapeHtml(after)}</p></section>`;
         }).join('');
-        return html(request.method === 'HEAD' ? null : pageShell({ title: 'Save your changes', script: '/owner/assets/direct.js', body: `<main class="owner-shell direct-review" id="owner-direct" data-edit-id="${escapeHtml(editId)}" data-csrf="${escapeHtml(csrfToken)}"><header class="owner-header"><p class="eyebrow">Save changes to</p><h1>${escapeHtml(session.relativePath.split('/').at(-1).replace(/\.md$/u, ''))}</h1></header>${cards}<p class="direct-raw"><a href="/owner/edit?relativePath=${encodeURIComponent(session.relativePath)}&amp;slug=${encodeURIComponent(session.slug)}">Edit whole file as Markdown</a></p><form id="direct-form"><div class="owner-finish"><a href="${escapeHtml(back)}" aria-label="Back to editing">Back</a><button type="submit">Save · ${operationCount}</button></div><p id="form-status" role="status"></p></form></main>` }));
+        return html(request.method === 'HEAD' ? null : pageShell({ title: 'Save your changes', script: '/owner/assets/direct.js', body: `<main class="owner-shell direct-review" id="owner-direct" data-edit-id="${escapeHtml(editId)}" data-csrf="${escapeHtml(csrfToken)}"><header class="owner-header"><p class="eyebrow">Save changes to</p><h1>${escapeHtml(session.relativePath.split('/').at(-1).replace(/\.md$/u, ''))}</h1></header>${cards}<p class="direct-raw"><a href="/owner/edit?relativePath=${encodeURIComponent(session.relativePath)}&amp;slug=${encodeURIComponent(session.slug)}">Edit whole file as Markdown</a></p><form id="direct-form"><div class="owner-finish"><a href="${escapeHtml(back)}" aria-label="Back to editing">Back</a><button type="submit">Save (${operationCount})</button></div><p id="form-status" role="status"></p></form></main>` }));
       } catch (error) {
         if (error instanceof OwnerCommandPrecondition && error.code === 'owner-handoff-expired') return errorResponse(410, error.code);
         return errorResponse(409, error?.code ?? 'owner-handoff-unavailable');
@@ -2592,8 +2616,11 @@ export function createOwnerAlphaHandler({
     }
 
     return errorResponse(404, 'not-found');
-  };
+  }
+  const handler = (request) => route(request);
   Object.defineProperties(handler, {
+    managementFetch: { value: (request) => route(request, true) },
+    issueManagedSignin: { value: issueManagedSignin },
     bootstrapToken: { value: initialBootstrapToken, enumerable: false },
     issueBootstrap: { value: issueBootstrap, enumerable: false },
     hasOwnerSession: { value: (request) => resolveSession(requestCookie(request)) !== null, enumerable: false },
@@ -2688,10 +2715,10 @@ async function loadPipelineAdapter(options) {
  * Publishing. Missing it stops startup instead.
  */
 export function createDeviceCommands({ config, projectRoot, verifier, proposalReview = null, lookupJob, publication = null,
-  noteStatus = null, noteLinks = null, approvals = null, bundleDesk = null }) {
+  noteStatus = null, noteLinks = null, approvals = null, bundleDesk = null, ringJoin = null }) {
   if (typeof lookupJob !== 'function') throw new TypeError('device commands need lookupJob to read job records');
   return createOwnerCommands({ config, projectRoot, devicePrincipalAdapter: verifier, proposalReview, lookupJob,
-    publication, noteStatus, noteLinks, approvals, bundleDesk });
+    publication, noteStatus, noteLinks, approvals, bundleDesk, ringJoin });
 }
 
 export async function recoverOwnerAlphaJobs({
@@ -2775,7 +2802,8 @@ export async function runOwnerAlphaServer({
       const store = await openDeviceStore({ directory: path.join(config.iroh.stateDirectory, 'devices'),
         ownerId: config.owner.identity, staticInput: loaded.input, parentDirectory: config.iroh.stateDirectory });
       registry = store.registry;
-      devices = { store, pairing: createPairingManager({ ownerId: config.owner.identity, store }) };
+      const pairing = createPairingManager({ ownerId: config.owner.identity, store });
+      devices = { store, pairing, ringJoin: createRingJoinRelay({ pairing }) };
     } catch {
       fail('iroh-state-invalid', 'Iroh state must be an owner-only directory outside the vault holding valid device records.');
     }
@@ -2961,7 +2989,7 @@ export async function runOwnerAlphaServer({
       const nodeId = binding.endpoint.id().toString();
       const verifier = createDevicePrincipalAdapter({ registry, audience: irohAudience(nodeId), requireChannelBinding: true });
       const commands = createDeviceCommands({ config, projectRoot, verifier, proposalReview, lookupJob,
-        publication: ownerPublication, noteStatus: devices.noteStatus, noteLinks: devices.links, approvals, bundleDesk });
+        publication: ownerPublication, noteStatus: devices.noteStatus, noteLinks: devices.links, approvals, bundleDesk, ringJoin: devices.ringJoin });
       iroh = startIrohCarrier({ ...binding, commands, verifier, pairing: devices.pairing });
       devices.store.setRevokeListener((key) => { if (key.irohNodeId) iroh.closePeer(key.irohNodeId); });
       devices.pairing.attachNode({ nodeId, ticket: iroh.ticket });
@@ -2988,6 +3016,13 @@ export async function runOwnerAlphaServer({
     (error) => { recoveryGate.settle(false); throw error; });
   return Object.freeze({
     ...runtime,
+    managementFetch: ownerFetch.managementFetch,
+    issueManagedSignin: ownerFetch.issueManagedSignin,
+    issuePairing: () => {
+      const { code, expiresAt } = devices?.pairing.start({ kind: 'owner-device', access: 'full', label: 'This computer', confirm: 'in-hand' }) ?? {};
+      if (code === undefined) throw new Error('pairing-unavailable');
+      return { code, expiresAt };
+    },
     suggestions: suggestions === null
       ? null
       : Object.freeze({ formOrigin: suggestions.formOrigin, forge: suggestions.forge }),
@@ -3098,7 +3133,8 @@ if (import.meta.main) {
       if (runtime.ownerOrigin !== `http://127.0.0.1:${port}` || !path.isAbsolute(process.argv[4] ?? '')) throw new Error('wrong-managed-origin');
       const { startSetupManagement } = await import('./setup-management.js');
       setupManagement = await startSetupManagement({ directory: process.argv[4], port, complete: () => true,
-        setupFetch: () => new Response(null, { status: 404 }), links: { revoke: () => false } });
+        setupFetch: () => new Response(null, { status: 404 }), links: { revoke: () => false },
+        normalFetch: runtime.managementFetch, issueSignin: runtime.issueManagedSignin, issuePairing: runtime.issuePairing });
     }
     if (runtime.upstream?.current().state === 'unreachable') console.log('GitHub: cannot reach it now; serving your notes as last copied.');
     // The sign-in link is printed before job recovery finishes: a job waiting

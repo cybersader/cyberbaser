@@ -1,10 +1,11 @@
 import { Modal, Setting } from 'obsidian';
 import { messageFor } from './core/controller.js';
 import { PIN_WINDOWS_MS } from './core/pin-unlock.js';
+import { AddPhoneSheet } from './setup-sheet.js';
 
 export const unlockSetting = (required, available, touchId = false) => {
   const method = available ? (touchId ? 'Unlock with PIN or Touch ID' : 'Unlock with PIN') : 'Local unlock unavailable';
-  return `${method} · ${required ? 'required by your key ring' : 'protects the key on this device'}`;
+  return `${method}. ${required ? 'Required by your key ring.' : 'Protects the key on this device.'}`;
 };
 
 export class OwnerRingModal extends Modal {
@@ -39,8 +40,8 @@ export class OwnerRingModal extends Modal {
     return field;
   }
 
-  action(label, callback, { warning = false } = {}) {
-    const button = this.contentEl.createEl('button', { text: label, cls: warning ? 'mod-warning' : '' });
+  action(label, callback, { warning = false, primary = false } = {}) {
+    const button = this.contentEl.createEl('button', { text: label, cls: warning ? 'mod-warning' : primary ? 'mod-cta' : '' });
     button.addEventListener('click', async (event) => {
       if (this.busy) return;
       this.busy = true;
@@ -55,31 +56,8 @@ export class OwnerRingModal extends Modal {
     this.start();
     try {
       const [identity, paired] = await Promise.all([this.ring.identity(), this.plugin.controller.paired()]);
-      if (!paired?.grants.includes('publish')) {
-        this.message.setText('Pair this vault with your site as an owner device with publishing access first.');
-        return;
-      }
-      if (identity === null) {
-        this.contentEl.createEl('p', { text: 'Enter the gatekeeper identity from your own server administrator. Do not take it from a site page.' });
-        const publisher = this.field('Gatekeeper identity');
-        this.action('Create the first device', async (tap) => {
-          const { publicHandoff, recoveryKit } = await this.ring.bootstrap(publisher.value.trim(), tap);
-          this.start();
-          this.contentEl.createEl('p', { text: 'Save this recovery kit somewhere offline, away from the vault. This is the only time it is shown.' });
-          const kit = this.output('Recovery kit (private)', recoveryKit);
-          this.action('I saved the recovery kit', () => {
-            kit.value = '';
-            this.start();
-            this.handoff(publicHandoff);
-          });
-        });
-        this.contentEl.createEl('p', { text: 'Already have a key ring? Get its fingerprint from a device you already trust.' });
-        const fingerprint = this.field('Key ring fingerprint');
-        this.action('Get this device’s pairing code', async (tap) => {
-          const invitation = await this.ring.beginJoin({ publisher: publisher.value.trim(), fingerprint: fingerprint.value.trim() }, tap);
-          this.start();
-          this.invitation(invitation);
-        });
+      if (identity === null || !paired?.grants.includes('publish')) {
+        this.contentEl.createEl('p', { text: 'Open the Cyberbaser app on your computer and choose Add this computer to set up publishing. To add a phone, scan the code shown by a device already in your key ring.' });
         return;
       }
       this.localUnlockControls();
@@ -134,16 +112,22 @@ export class OwnerRingModal extends Modal {
     this.start();
     this.contentEl.createEl('p', { text: unlockSetting(state.policy.requireLocalUnlock, this.plugin.pinUnlockAvailable(), this.plugin.pinWindowMs() > 0) });
     this.localUnlockControls();
-    this.output('Key ring fingerprint', state.head.ringId);
-    this.output('Gatekeeper identity', identity.publisher);
-    const code = this.field('Code shown on the new device');
-    const words = this.field('Four words shown on the new device');
-    this.action('Confirm and add device', async (tap) => {
-      await this.ring.add(code.value, words.value, tap);
-      await this.devices();
-      this.message.setText('Device added.');
-    });
-    this.contentEl.createEl('h3', { text: 'Devices' });
+    const addPhone = this.contentEl.createEl('button', { text: 'Add a phone' });
+    addPhone.addEventListener('click', () => { this.close(); new AddPhoneSheet(this.plugin).open(); });
+    const requests = await this.ring.pendingComparisons().catch(() => []);
+    for (const request of requests) {
+      this.contentEl.createEl('h3', { text: 'A device wants to join' });
+      this.contentEl.createEl('p', { text: 'Does your other device show these four words, in this order?' });
+      const list = this.contentEl.createEl('ol');
+      for (const word of request.words) list.createEl('li', { text: word });
+      this.action('Words match. Add device', async (tap) => {
+        await this.ring.add(request.code, request.words.join(' '), tap);
+        await this.devices();
+        this.plugin.updateSetupMark?.();
+        this.message.setText('Device added.');
+      }, { primary: true });
+    }
+    this.contentEl.createEl('h3', { text: 'Your devices' });
     for (const { keyId } of state.devices) {
       const own = keyId === identity.keyId;
       const row = new Setting(this.contentEl).setName(own ? 'This device' : `Device ${keyId.slice(0, 16)}`).setDesc(keyId);

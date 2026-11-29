@@ -4,6 +4,7 @@ import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import os from 'node:os';
 import path from 'node:path';
 import { b64url, ed25519FromSeed, sha256Hex, verifyStatement } from '../../../packages/signed-intent/src/index.js';
+import { ringClaimMac } from '../../../packages/signed-intent/src/ring-claim.js';
 import { DEFAULT_RING_POLICY, ringEntryBytes, ringEntryHash, ringKeyId } from '../../../packages/signed-intent/src/ring.js';
 import { createFirstOwnerRing } from '../../obsidian-cyberbaser/src/core/ring-bootstrap.js';
 import { importOwnerRingCli, runSetupForgeCli } from '../bin/owner-alpha-publisher.js';
@@ -104,6 +105,39 @@ test('public client bootstrap pins one genesis and never sends a recovery secret
   expect([...lines, ...f.logs].join('\n')).not.toContain(recoveryKit);
   expect(await ownerRequest({ socketPath: f.socketPath, op: 'status' })).toMatchObject({ identity: 'ring', devices: 1, enrollmentOpen: false });
   await refuses(importCli(publicHandoff.fingerprint), 'already-pinned');
+});
+
+test('first-device claim is private, expiring, replaceable and cannot be used for a substituted genesis', async () => {
+  const f = await fixture();
+  const ring = f.service.ownerKeys;
+  const stamp = async (claim, history = f.genesis) => ringClaimMac(claim, ring.publisher, await ringEntryHash(history[0]));
+  const replace = (policy) => append([], f.tablet, 'genesis', { device: f.tablet.ringKey, recoveryKey: f.kit.ringKey.publicKey, policy });
+  await expect(ownerRequest({ socketPath: f.socketPath, op: 'ring-claim-open' })).rejects.toMatchObject({ code: 'owner-invalid-request' });
+  const old = await ring.openClaim();
+  expect(old.expiresAt).toBe(START + 30 * 60_000);
+  expect((await stat(path.join(f.owners.checkpointDirectory, 'first-device-claim.json'))).mode & 0o777).toBe(0o600);
+  expect(await readFile(path.join(f.owners.checkpointDirectory, 'first-device-claim.json'), 'utf8')).not.toContain(old.claim);
+  f.clock.value = old.expiresAt;
+  await refuses(ring.claimRing(f.genesis, await stamp(old.claim)), 'claim-expired');
+  const replaced = await ring.openClaim();
+  const next = await ring.openClaim();
+  await refuses(ring.claimRing(f.genesis, await stamp(replaced.claim)), 'claim-invalid-proof');
+  const goodMac = await stamp(next.claim);
+  const substituted = await replace(f.policy);
+  const refusal = await ownerRequest({ socketPath: f.socketPath, op: 'ring-claim', history: substituted, mac: goodMac });
+  expect(refusal.body).toMatchObject({ reason: 'claim-invalid-proof', genesis: await ringEntryHash(substituted[0]), mac: goodMac });
+  expect(verifyStatement(refusal.body, refusal.signature, ring.publisher)).toBe(true);
+  const wrongSite = await replace({ ...f.policy, sites: ['f'.repeat(64)] });
+  await refuses(ring.claimRing(wrongSite, await stamp(next.claim, wrongSite)), 'claim-wrong-site');
+  for (let i = 0; i < 3; i += 1) await refuses(ring.claimRing(f.genesis, '0'.repeat(64)), 'claim-invalid-proof');
+  await refuses(ring.claimRing(f.genesis, goodMac), 'claim-not-open');
+  const last = await ring.openClaim();
+  const pin = await ringEntryHash(f.genesis[0]);
+  expect(await ring.claimRing(f.genesis, await stamp(last.claim))).toMatchObject({ head: { ringId: pin, seq: 0 } });
+  await expect(stat(path.join(f.owners.checkpointDirectory, 'first-device-claim.json'))).rejects.toMatchObject({ code: 'ENOENT' });
+  await refuses(ring.openClaim(), 'genesis-already-pinned');
+  await refuses(ring.claimRing(f.genesis, await stamp(last.claim)), 'genesis-already-pinned');
+  expect(f.logs.join('\n')).not.toContain(last.claim);
 });
 
 test('the default ring policy accepts an active device signature on these Git bytes, once', async () => {

@@ -35,7 +35,8 @@ Usage: cyberbaser <mode> [arguments]
   intake --config <file>             Run the suggestion intake (the node starts it).
   pair <code or link> [--state <file>]
                                      Pair this machine's agent with an owner node.
-  server setup                       Open setup for a paired server (desktop).
+  server setup                       Open a paired Cyberbaser server (desktop).
+  server add                         Open the trusted Add server dialog (desktop).
   install                            Install as a background service (asks for the
                                      admin password once).
   uninstall [--purge]                Remove the service; keeps your data unless --purge.
@@ -59,7 +60,7 @@ Creates the accounts "cyberbaser" (node) and "cyberbaser-publisher" (publisher),
 --renderer: the site's own renderer, copied into the node's state and owned by the node account.`,
   uninstall: 'Usage: cyberbaser uninstall [--purge] [--yes] [--dry-run]\nStops and removes the services and program files. Keeps your data and accounts unless --purge.',
   status: 'Usage: cyberbaser status\nShows what is installed, which services run, and the local address.',
-  server: 'Usage: cyberbaser server setup\nOpens setup for a server added by the trusted installer.',
+  server: 'Usage: cyberbaser server setup | add\nOpen a paired server or add an existing server from the trusted installer.',
 };
 
 // Used by the installed services and container entrypoint, not listed in help.
@@ -127,21 +128,22 @@ async function runPublisherWithGroup(args) {
 
 // Signed publish administration, as the publisher account. Root re-runs itself
 // as that account, so the files stay the publisher's own.
-const OWNER_ADMIN = new Set(['enroll-code', 'reset-owners', 'ring-site', 'ring-import']);
+const OWNER_ADMIN = new Set(['enroll-code', 'reset-owners', 'ring-site', 'ring-import', 'ring-claim-open']);
 
 async function runOwnerAdmin([command, parameter, ...extra]) {
   try {
     const { LAYOUT, ownerRingInstalled, requireContainerRingCheckpoint } = await import('./platform/linux-systemd.js');
-    if (extra.length > 0 || (command === 'ring-site' && parameter !== undefined)) throw new Error('invalid owner arguments');
+    if (extra.length > 0 || (['ring-site', 'ring-claim-open'].includes(command) && parameter !== undefined)) throw new Error('invalid owner arguments');
     const record = readInstallRecord();
     const ring = ownerRingInstalled(record);
     if (ring !== command.startsWith('ring-')) throw new Error('wrong installed owner authority');
     requireContainerRingCheckpoint(record);
     const { enrollCodeCli, importOwnerRingCli } = await import('../../apps/owner-alpha/bin/owner-alpha-publisher.js');
     const ringOptions = { directory: LAYOUT.publisherOwners, checkpointDirectory: LAYOUT.publisherRingCheckpoint };
-    if (command === 'ring-site') {
+    if (command === 'ring-site' || command === 'ring-claim-open') {
       const { createOwnerRing } = await import('../../apps/owner-alpha/src/publisher/owner-ring.js');
-      out((await createOwnerRing(ringOptions)).publisher);
+      const gatekeeper = await createOwnerRing(ringOptions);
+      out(command === 'ring-site' ? gatekeeper.publisher : JSON.stringify(await gatekeeper.openClaim()));
     } else if (command === 'ring-import') {
       await importOwnerRingCli({ ...ringOptions, pin: parameter });
     } else {
@@ -174,10 +176,13 @@ export async function main(argv) {
         const worker = [...(isCompiled() ? [process.execPath] : [process.execPath, path.join(import.meta.dir, 'cli.js')]),
           'server', 'browser-worker'];
         await desktopServerSetup({ worker });
-      } else if (action === 'browser-worker' && values.length === 3) {
+      } else if (action === 'add' && values.length === 0) {
+        const { desktopAddServer } = await import('./setup-desktop.js');
+        await desktopAddServer();
+      } else if (action === 'browser-worker' && [3, 4].includes(values.length)) {
         const { runBrowserWorker } = await import('./setup-browser.js');
-        await runBrowserWorker({ directory: values[0], port: Number(values[1]), chromium: values[2] });
-      } else if (['hold', 'stream', 'admin', 'provision'].includes(action) && values.length === 0 && isCompiled()) {
+        await runBrowserWorker({ directory: values[0], port: Number(values[1]), chromium: values[2], mode: values[3] });
+      } else if (['hold', 'stream', 'admin', 'provision', 'plugin-manifest', 'plugin-main', 'plugin-style'].includes(action) && values.length === 0 && isCompiled()) {
         const { LAYOUT } = await import('./platform/linux-systemd.js');
         const { connectManagementSocket, provisionSetupIdentity, runSetupConnector } = await import('../../apps/owner-alpha/src/setup-management.js');
         const directory = path.join(LAYOUT.setup, 'management');
@@ -186,7 +191,13 @@ export async function main(argv) {
         if (install?.state === 'container' && (install.managedSetup !== true || process.getuid() !== 65532 || process.getgid() !== 65530)) {
           throw new Error('wrong-container-setup-profile');
         }
-        if (action === 'provision') out(JSON.stringify(await provisionSetupIdentity(directory)));
+        if (action.startsWith('plugin-')) {
+          const { boundedFile, PLUGIN_DIR, PLUGIN_FILE_LIMIT } = await import('./setup-vault.js');
+          const { PLUGIN_OPERATIONS } = await import('./setup-transport.js');
+          const file = Object.keys(PLUGIN_OPERATIONS).find((name) => PLUGIN_OPERATIONS[name] === action);
+          const bytes = await boundedFile(path.join(appRoot(), PLUGIN_DIR, file), PLUGIN_FILE_LIMIT, { local: false });
+          await new Promise((resolve, reject) => process.stdout.write(bytes, (error) => error ? reject(error) : resolve()));
+        } else if (action === 'provision') out(JSON.stringify(await provisionSetupIdentity(directory)));
         else if (action === 'hold') {
           const stream = await connectManagementSocket(directory, 'service');
           stream.destroy();

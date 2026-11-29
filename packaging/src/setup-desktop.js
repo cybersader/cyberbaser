@@ -1,14 +1,17 @@
 import { spawn } from 'node:child_process';
 import { constants } from 'node:fs';
-import { mkdir, open, readdir, rm } from 'node:fs/promises';
+import { access, mkdir, mkdtemp, open, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { dlopen, FFIType } from 'bun:ffi';
-import { privateDirectory, privateFile, recordKey } from '../../apps/owner-alpha/src/setup-management.js';
-import { findChromium, launchIsolatedBrowser, socketBridge } from './setup-browser.js';
+import { privateDirectory, recordKey } from '../../apps/owner-alpha/src/setup-management.js';
+import { findChromium, launchIsolatedBrowser, sandboxArgs, socketBridge } from './setup-browser.js';
 import { startServerSetup } from './setup-session.js';
-import { setupRecord, tailscaleCheck } from './setup-transport.js';
+import { tailscaleCheck } from './setup-transport.js';
+import { installServerRecord, loadPairedSetupRecords, readInstallerRecord } from './setup-record-install.js';
+import { discoverVaults } from './setup-vault.js';
 
-const TITLE = 'Set up my server';
+export { loadPairedSetupRecords } from './setup-record-install.js';
+const TITLE = 'Cyberbaser';
 function launch(command, args) {
   const child = spawn(command, args, { stdio: ['ignore', 'pipe', 'ignore'] });
   child.on('error', () => {});
@@ -29,18 +32,128 @@ async function choose(records) {
   return await exit === 0 ? records.find((r) => r.id === text.trim()) : null;
 }
 
-export async function loadPairedSetupRecords(configHome = process.env.XDG_CONFIG_HOME || path.join(process.env.HOME, '.config')) {
-  if (!path.isAbsolute(configHome) || configHome !== path.normalize(configHome)) throw new Error('private-config-required');
-  const root = path.join(configHome, 'cyberbaser');
-  const location = path.join(root, 'servers');
-  await privateDirectory(root);
-  await privateDirectory(location);
-  const files = await readdir(location);
-  if (files.length > 64) throw new Error('too-many-records');
-  const records = await Promise.all(files.filter((f) => /^[a-z0-9-]+\.json$/.test(f)).map(async (f) =>
-    setupRecord(JSON.parse(await privateFile(path.join(location, f))))));
-  if (new Set(records.map((r) => r.id)).size !== records.length) throw new Error('duplicate-record');
-  return records;
+async function output(run, signal) {
+  let text = '';
+  const abort = () => run.child.kill();
+  signal?.addEventListener('abort', abort, { once: true });
+  if (signal?.aborted) abort();
+  run.child.stdout.setEncoding('utf8');
+  run.child.stdout.on('data', (chunk) => {
+    text += chunk;
+    if (text.length > 8192) abort();
+  });
+  try { return await run.exit === 0 && !signal?.aborted && text.length <= 8192 ? text.trimEnd() : null; }
+  finally { signal?.removeEventListener('abort', abort); }
+}
+
+function chooseFile({ title, directory = false, signal }) {
+  return output(launch('/usr/bin/zenity', ['--file-selection', `--title=${title}`,
+    ...(directory ? ['--directory'] : ['--file-filter=Cyberbaser server record | *.json'])]), signal);
+}
+
+async function chooseVault(candidates, site, { signal }) {
+  const another = 'another-folder';
+  if (candidates.length) {
+    const selection = await output(launch('/usr/bin/zenity', ['--list', `--title=${TITLE}`, '--no-markup',
+      `--text=Which Obsidian vault holds ${site}?`, '--ok-label=Use vault', '--column=ID', '--hide-column=1',
+      '--column=Vault', '--column=Match', '--print-column=1', '--',
+      ...candidates.flatMap(({ directory, match }, i) => [String(i), directory, match ? 'Matches this site' : '']),
+      another, 'Choose another folder…', '']), signal);
+    if (selection === null) return null;
+    if (selection !== another) return /^\d+$/u.test(selection) ? candidates[Number(selection)] ?? null : null;
+  } else {
+    const confirmed = await output(dialog('--question', 'No Obsidian vault was found. Choose a folder or open one as a vault in Obsidian.',
+      actions('Choose a folder…', 'Cancel')), signal);
+    if (confirmed === null) return null;
+  }
+  const folder = await chooseFile({ title: 'Choose your Obsidian vault', directory: true, signal });
+  if (folder === null) return null;
+  const matched = (await discoverVaults()).find((vault) => vault.directory === folder);
+  if (!matched) throw new Error('vault-unavailable');
+  return matched;
+}
+
+async function openObsidian(link, vault) {
+  const [command, ...args] = vault.flatpak ? ['/usr/bin/flatpak', 'run', 'md.obsidian.Obsidian', link] : ['/usr/bin/obsidian', link];
+  await access(command, constants.X_OK);
+  // Launch only the local Obsidian package, not a browser or the desktop's
+  // generic URI handler. The link is not passed through a shell or logged.
+  const child = spawn(command, args, { detached: true, stdio: 'ignore' });
+  await new Promise((resolve, reject) => {
+    child.once('error', reject);
+    child.once('spawn', resolve);
+  });
+  child.unref();
+}
+
+async function authorizationBrowser(chromium, root, url, signal) {
+  if (!tailscaleCheck(url) || signal.aborted) return;
+  const directory = await mkdtemp(path.join(root, 'auth-'));
+  const [command, ...args] = sandboxArgs(directory, [chromium, `--user-data-dir=${directory}/profile`,
+    '--incognito', '--disable-extensions', '--disable-sync', '--disable-background-networking', '--no-first-run', url], { network: true });
+  let run;
+  const abort = () => run?.child.kill();
+  try {
+    if (signal.aborted) return;
+    run = launch(command, args);
+    run.child.stdout.resume();
+    signal.addEventListener('abort', abort, { once: true });
+    await run.exit;
+  } finally {
+    signal.removeEventListener('abort', abort);
+    await rm(directory, { recursive: true, force: true });
+  }
+}
+
+function confirmAccess(record, chromium, root, controller) {
+  let pending, browser;
+  const auth = new AbortController();
+  const signal = AbortSignal.any([auth.signal, controller.signal]);
+  return {
+    onCheck(url) {
+      if (!tailscaleCheck(url) || pending) return;
+      pending = dialog('--question', `Confirm the secure connection to ${record.name} with Tailscale.`, actions('Confirm with Tailscale', 'Cancel'));
+      return pending.exit.then((code) => {
+        if (code === 0 && !controller.signal.aborted) {
+          browser = authorizationBrowser(chromium, root, url, signal).catch(() => controller.abort());
+        } else if (code === 1) controller.abort();
+      });
+    },
+    async close() { pending?.child.kill(); auth.abort(); await browser; },
+  };
+}
+
+export async function desktopAddServer() {
+  let root, accessCheck;
+  try {
+    const file = await chooseFile({ title: 'Add existing Cyberbaser server' });
+    if (!file) return false;
+    const record = await readInstallerRecord(file);
+    const choice = await dialog('--question', `Add ${record.name}? Continue only if this record came from your trusted Cyberbaser installer.`,
+      actions('Verify and add server', 'Cancel')).exit;
+    if (choice !== 0) return false;
+    const base = process.env.XDG_RUNTIME_DIR;
+    if (!base || !path.isAbsolute(base) || path.normalize(base) !== base) throw new Error('private-runtime-required');
+    await privateDirectory(base);
+    // Keep the SSH socket name short even in user-specific runtime directories.
+    root = await mkdtemp(path.join(base, 'cb-add-'));
+    const controller = new AbortController();
+    if (record.transport.provider === 'tailscale-ssh') accessCheck = confirmAccess(record, await findChromium(), root, controller);
+    await installServerRecord(record, { runtime: root, signal: AbortSignal.any([controller.signal, AbortSignal.timeout(180_000)]),
+      onCheck: accessCheck?.onCheck });
+    await accessCheck?.close();
+    await dialog('--info', `${record.name} was verified and added. Open it from Cyberbaser in your app menu.`).exit;
+    return true;
+  } catch (error) {
+    const message = error.message === 'server-already-added' || error.code === 'EEXIST'
+      ? 'That server is already added. Its existing record was not replaced.'
+      : 'Cyberbaser couldn’t verify this installed server. No record was added and no weaker connection was tried.';
+    await dialog('--error', message).exit;
+    return false;
+  } finally {
+    await accessCheck?.close();
+    if (root) await rm(root, { recursive: true, force: true });
+  }
 }
 
 async function takeLock(root, key) {
@@ -78,7 +191,9 @@ export async function desktopServerSetup({ worker }) {
     records = [];
   }
   if (records.length === 0) {
-    await dialog('--info', 'No server has been added. Use Add installed server in the trusted installer to verify and add one.', ['--ok-label=Close']).exit;
+    const choice = await dialog('--question', 'This computer doesn’t know your server yet. Add it using a record from your trusted Cyberbaser installer.',
+      actions('Add server…', 'Close')).exit;
+    if (choice === 0) await desktopAddServer();
     return;
   }
   const record = await choose(records);
@@ -107,47 +222,46 @@ export async function desktopServerSetup({ worker }) {
     let retry;
     do {
       retry = false;
-      let check = null;
       const controller = new AbortController();
+      const check = confirmAccess(record, chromium, directory, controller);
       const cancelAttempt = () => controller.abort();
       stop.signal.addEventListener('abort', cancelAttempt, { once: true });
       try {
         attempt = await startServerSetup(record, { runtime: directory, signal: controller.signal,
-          browser: (args) => launchIsolatedBrowser({ ...args, worker, chromium }),
-          onCheck(url) {
-            if (!tailscaleCheck(url) || check !== null) return;
-            check = dialog('--question', `Confirm the secure connection to ${record.name} with Tailscale.`, actions('Confirm with Tailscale', 'Cancel'));
-            pendingDialog = check;
-            void check.exit.then((code) => {
-              if (code === 0 && !controller.signal.aborted) launch('/usr/bin/xdg-open', [url]);
-              else if (code === 1) controller.abort();
-            });
-          },
+          browser: (args) => launchIsolatedBrowser({ ...args, worker, chromium }), onCheck: check.onCheck,
+          desktop: { chooseVault, openObsidian, notice: (text, { signal }) => output(dialog('--info', text), signal) },
         });
-        check?.child.kill();
-        pendingDialog = dialog('--question', `Setup for ${record.name} is open in a separate browser. If your setup sign-in ended, reconnect to resume.`,
-          actions('Reconnect', 'Disconnect'));
-        const result = await Promise.race([attempt.done, pendingDialog.exit.then((code) => code === 0 ? 'reconnect' : 'cancelled')]);
-        pendingDialog.child.kill();
+        await check.close();
+        let result;
+        if (attempt.mode === 'normal-ready') result = await attempt.done;
+        else {
+          pendingDialog = dialog('--question', `Setup for ${record.name} is open in a separate browser. If your setup sign-in ended, reconnect to resume.`,
+            actions('Reconnect', 'Disconnect'));
+          result = await Promise.race([attempt.done, pendingDialog.exit.then((code) => code === 0 ? 'reconnect' : 'cancelled')]);
+          pendingDialog.child.kill();
+        }
         await attempt.close(result);
         if (result === 'complete' && !stop.signal.aborted) {
           pendingDialog = dialog('--info', `${record.name} is set up and running. The setup connection is closed.`);
           await pendingDialog.exit;
         } else if (result === 'reconnect') retry = true;
-        else if (['dropped', 'expired', 'handover-timeout'].includes(result) && !stop.signal.aborted) {
-          pendingDialog = dialog('--question', 'The setup connection closed. Saved setup progress is still on your server.', actions('Reconnect', 'Close'));
+        else if (['dropped', 'expired', 'handover-timeout', 'wrong-instance'].includes(result) && !stop.signal.aborted) {
+          const copy = result === 'wrong-instance' ? `Cyberbaser couldn’t verify ${record.name}. No weaker connection was tried.`
+            : 'The connection closed. Your progress is saved.';
+          pendingDialog = dialog('--question', copy, actions('Reconnect', 'Close'));
           retry = await pendingDialog.exit === 0;
         }
       } catch {
-        check?.child.kill();
         if (!controller.signal.aborted) {
           pendingDialog = dialog('--question', 'Cyberbaser couldn’t verify and open this server. No weaker connection was tried. If the server changed, use the trusted installer to repair the record.',
             actions('Reconnect', 'Close'));
           retry = await pendingDialog.exit === 0;
         }
       } finally {
+        await check.close();
         stop.signal.removeEventListener('abort', cancelAttempt);
         attempt = null;
+        pendingDialog = null;
       }
     } while (retry && !stop.signal.aborted);
   } catch {

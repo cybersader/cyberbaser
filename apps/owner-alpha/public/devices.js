@@ -56,6 +56,7 @@
       if (!allowed && input.checked) form.querySelector('input[name="access"][value="propose"]').checked = true;
     }
     if (note) note.hidden = kind !== 'agent';
+    form.querySelector('button[type="submit"]').textContent = kind === 'agent' ? 'Get pairing line' : 'Show QR code';
     const label = form.elements.label;
     if (['My agent', 'My phone'].includes(label.value)) label.value = kind === 'agent' ? 'My agent' : 'My phone';
   }
@@ -98,15 +99,15 @@
     const body = image
       ? el('div', { class: 'pair-scan' }, el('figure', { class: 'pair-qr-frame' }, image),
         el('div', { class: 'pair-scan-text' },
-          el('p', {}, 'Point the phone camera at this code. Obsidian opens with the code filled in; tap Pair there.'),
-          el('p', { class: 'pair-hint-inline' }, 'No camera? Paste the code in Obsidian: Pair with your Cyberbaser node.'),
-          code))
+          el('p', {}, 'Point the phone camera at this code, then tap Pair in Obsidian.')))
       : code;
     live.replaceChildren(
       el('h3', {}, agent ? 'Run this where the agent works' : 'Scan this with the phone'),
-      el('p', { class: 'pair-hint' }, 'The code works once, for five minutes. Then come back here to compare words.'),
+      el('p', { class: 'pair-hint' }, agent
+        ? 'The code works once, for five minutes. Then come back here to compare words.'
+        : 'This code works once, for five minutes. Share it only with the device you want to add.'),
       body,
-      el('div', { class: 'pair-row' }, el('span', { class: 'pair-timer', id: 'pair-timer' }, `Expires in ${minutesLeft(current.expiresAt)}`), copy, cancel),
+      el('div', { class: 'pair-row' }, el('span', { class: 'pair-timer', id: 'pair-timer' }, `Expires in ${minutesLeft(current.expiresAt)}`), ...(agent ? [copy] : []), cancel),
     );
   }
 
@@ -147,12 +148,32 @@
 
   async function poll() {
     if (!current) return;
+    const { enrollmentId } = current;
     const tick = document.getElementById('pair-timer');
     if (tick) tick.textContent = `Expires in ${minutesLeft(current.expiresAt)}`;
     let state;
     try { state = await readResponse(await fetch('/owner/devices/state', { credentials: 'same-origin' })); } catch { return; }
-    const pairing = state.pairings?.find((item) => item.enrollmentId === current?.enrollmentId);
+    if (current?.enrollmentId !== enrollmentId) return;
+    const pairing = state.pairings?.find((item) => item.enrollmentId === enrollmentId);
     if (!pairing) { await finish('expired'); return; }
+    if (pairing.state === 'enrolled' && current?.kind === 'owner-device') {
+      stop();
+      const undo = el('button', { type: 'button', class: 'quiet' }, 'Undo');
+      undo.addEventListener('click', async () => {
+        undo.disabled = true;
+        try { await post('/owner/devices/revoke', { keyId: pairing.keyId }); location.reload(); }
+        catch { undo.disabled = false; undo.textContent = 'Try Undo again'; }
+      });
+      live.replaceChildren(el('p', {}, `${pairing.label} added. `, undo));
+      const slot = document.getElementById('device-list-slot');
+      if (slot) {
+        slot.querySelector('.devices-empty')?.remove();
+        const list = slot.querySelector('.device-list') ?? slot.appendChild(el('ul', { class: 'device-list' }));
+        list.append(el('li', { class: 'device-row', 'data-key-id': pairing.keyId },
+          el('span', {}, pairing.label), el('button', { type: 'button', class: 'quiet-danger', 'data-revoke': pairing.keyId }, 'Revoke')));
+      }
+      return;
+    }
     if (pairing.state === 'awaiting' && pairing.words && !live.querySelector('.pair-words')) showWords(pairing);
   }
 

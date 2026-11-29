@@ -209,17 +209,10 @@ test('client: pairs with the real pairing manager, then sends a capture and asks
   const controller = createController({ client: createNodeClient({ carrier: nodeBindingsCarrier() }), store: createDeviceStore(backend, 'vault:t') });
   const started = pairing.start({ kind: 'owner-device', access: 'propose', label: 'Phone' });
   let shown = null;
-  const paired = controller.pair(started.code, { onWords: (words) => { shown = words; } });
-  // The owner sees the same words on the node and confirms.
-  let pending;
-  for (let i = 0; i < 100 && !pending; i += 1) {
-    pending = pairing.list().find((item) => item.enrollmentId === started.enrollmentId && item.state === 'awaiting');
-    if (!pending) await Bun.sleep(50);
-  }
-  for (let i = 0; i < 100 && !shown; i += 1) await Bun.sleep(20);
-  expect(shown).toEqual(pending.words);
-  await pairing.confirm({ enrollmentId: started.enrollmentId, words: pending.words });
-  expect(await paired).toMatchObject({ grants: ['propose'] });
+  const paired = await controller.pair(started.code, { requireInHand: true, onWords: (words) => { shown = words; } });
+  expect(shown).toBeNull();
+  expect(pairing.get(started.enrollmentId)).toMatchObject({ state: 'enrolled', words: null });
+  expect(paired).toMatchObject({ grants: ['propose'] });
   const record = backend.map.get('vault:t');
   expect(record.privateKey.extractable).toBe(false);
   const enrolled = store.registry.find(record.keyId);

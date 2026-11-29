@@ -1,10 +1,13 @@
 import { ringEntryHash, verifyRing } from '../../../../packages/signed-intent/src/ring.js';
-import { b64url, fromB64url, sha256, verifyPublisherStatement } from '../../../../packages/signed-intent/src/webcrypto.js';
-import { createFirstOwnerRing, createRingDevice, signRingEntry } from './ring-bootstrap.js';
+import { b64url, fromB64url, hex, sha256, verifyPublisherStatement } from '../../../../packages/signed-intent/src/webcrypto.js';
+import { createFirstOwnerRing, createGenesis, createRingDevice, prepareRecoveryKit, signRingEntry } from './ring-bootstrap.js';
+import { ringClaimMac } from '../../../../packages/signed-intent/src/ring-claim.js';
 import { approvalFor, ApprovalProblem, intentDigest } from './signing.js';
 import { PAIRING_WORDS, utf8 } from './wire.js';
-import { validWrappedKey } from './pin-key.js';
+import { calibratePinIterations, validNewPin, validWrappedKey, wrapDeviceKey } from './pin-key.js';
 import { validPinRetry } from './pin-unlock.js';
+import { phoneLink, joinMac, verifyJoinMac } from './setup-link.js';
+import { parsePairingCode } from './pairing-code.js';
 
 export const ringDatabase = () => ({ database: 'cyberbaser-owner-ring', store: 'identity' });
 const MAX_ENTRIES = 1024;
@@ -33,7 +36,7 @@ function genesisAnchor(fingerprint) {
 
 /** Owns the vault-local checkpoint and sealed key. The paired site only relays public data. */
 export function createOwnerRingClient({ backend, scope, request, tapGate, unlockProvider = null, now = Date.now,
-  random = (n) => globalThis.crypto.getRandomValues(new Uint8Array(n)) }) {
+  random = (n) => globalThis.crypto.getRandomValues(new Uint8Array(n)), pinIterations = calibratePinIterations }) {
   const load = async () => {
     const record = await backend.get(scope);
     // Pre-release unwrapped ring records are not supported. Do not fall back
@@ -58,15 +61,22 @@ export function createOwnerRingClient({ backend, scope, request, tapGate, unlock
     return next;
   };
 
-  async function checked(record, nonce = null) {
-    if (record === null) refuse('ring-not-configured');
+  async function signedHead(publisher, nonce = null) {
     const challenge = b64url(random(32));
     const { body, signature } = await request('readOwnerRing', { challenge, nonce }) ?? {};
     const head = body?.head;
-    if (body?.v !== 1 || body.kind !== 'owner-ring-view' || body.publisher !== record.publisher || body.challenge !== challenge
-      || body.nonce !== nonce || head?.ringId !== record.anchor.ringId || !isHash(head.hash)
-      || !Number.isSafeInteger(head.seq) || head.seq < record.anchor.seq || head.seq >= MAX_ENTRIES
-      || !await verifyPublisherStatement(body, signature, record.publisher)) refuse('ring-unverified');
+    if (body?.v !== 1 || body.kind !== 'owner-ring-view' || body.publisher !== publisher || body.challenge !== challenge
+      || body.nonce !== nonce || !isHash(head?.ringId) || !isHash(head.hash)
+      || !Number.isSafeInteger(head.seq) || head.seq < 0 || head.seq >= MAX_ENTRIES
+      || !await verifyPublisherStatement(body, signature, publisher)) refuse('ring-unverified');
+    return head;
+  }
+
+  async function checked(record, nonce = null, { exactGenesis = false } = {}) {
+    if (record === null) refuse('ring-not-configured');
+    const head = await signedHead(record.publisher, nonce);
+    if (head.ringId !== record.anchor.ringId || head.seq < record.anchor.seq
+      || (exactGenesis && !sameHead(record.anchor, head))) refuse('ring-unverified');
 
     const history = [];
     let bytes = 0;
@@ -85,6 +95,7 @@ export function createOwnerRingClient({ backend, scope, request, tapGate, unlock
     const active = state.devices.some((entry) => entry.keyId === record.device.keyId);
     if (!sameHead(record.anchor, head) || (active && !record.joined)) {
       record = { ...record, anchor: head, joined: record.joined || active, handoff: null };
+      if (active) delete record.pendingClaim;
       await save(record);
     }
     if (!state.policy.sites.includes(record.publisher)) refuse('ring-site-not-covered');
@@ -92,6 +103,7 @@ export function createOwnerRingClient({ backend, scope, request, tapGate, unlock
   }
 
   async function member(record, nonce = null) {
+    if (record?.pendingClaim) refuse('ring-claim-unconfirmed');
     const current = await checked(record, nonce);
     if (!current.active) refuse('ring-device-inactive');
     return current;
@@ -114,11 +126,153 @@ export function createOwnerRingClient({ backend, scope, request, tapGate, unlock
     return { state: current, active };
   }
 
+  async function sealWithPin(pin) {
+    if (!validNewPin(pin)) refuse('ring-pin-invalid');
+    const { privateKey, ...device } = await createDevice();
+    const wrappedKey = await wrapDeviceKey(privateKey, device.keyId, pin, { iterations: await pinIterations(), random });
+    return { privateKey, device, wrappedKey };
+  }
+
+  const staged = new WeakMap();
+  const phoneInvites = new WeakMap();
+
+  async function phoneCandidate(record, invite) {
+    const { state } = await member(record);
+    if (!invite || now() >= invite.expiresAt + 5 * 60_000 || state.head.ringId !== invite.fingerprint
+      || record.publisher !== invite.publisher) refuse('ring-code-wrong-ring');
+    const { enrollmentId, secret, fingerprint, publisher } = invite;
+    const reply = await request('readRingJoin', { enrollmentId });
+    const candidate = reply?.request;
+    if (!candidate) return null;
+    if (!await verifyJoinMac({ secret, fingerprint, publisher, publicKey: candidate.publicKey, mac: candidate.mac })) refuse('ring-join-unverified');
+    return { state, device: { type: 'ed25519', publicKey: candidate.publicKey } };
+  }
+  async function confirmClaim(record) {
+    if (!record?.pendingClaim) refuse('ring-not-configured');
+    // A lost reply may mean the checkpoint is already durable. Verify it
+    // first rather than treating a duplicate or the relay's reply as proof.
+    const head = await signedHead(record.publisher).catch(() => null);
+    if (head !== null && head.ringId !== record.anchor.ringId) {
+      await backend.delete(scope);
+      refuse('ring-claim-other-ring');
+    }
+    if (head === null) {
+      const { history, mac } = record.pendingClaim;
+      const reply = await request('claimOwnerRing', { history, mac }).catch(() => null);
+      const body = reply?.body;
+      if (body?.v === 1 && body.kind === 'owner-ring-claim-refusal' && body.publisher === record.publisher
+        && body.genesis === record.anchor.hash && body.mac === mac
+        && ['claim-not-open', 'claim-expired', 'claim-invalid-proof', 'claim-wrong-site'].includes(body.reason)
+        && await verifyPublisherStatement(body, reply.signature, record.publisher)) {
+        await backend.delete(scope);
+        refuse('ring-claim-refused');
+      }
+    }
+    const confirmed = await checked(record, null, { exactGenesis: true }).catch(() => null);
+    if (!confirmed?.active) refuse('ring-claim-unconfirmed');
+    return confirmed.state;
+  }
+
   return Object.freeze({
+    prepareClaim: serial(async ({ publisher, claim, pin }, tap, pair) => {
+      if (!isHash(publisher) || !isHash(claim)) refuse('ring-pin-invalid');
+      if (await load() !== null) refuse('ring-already-configured');
+      if (!validNewPin(pin)) refuse('ring-pin-invalid');
+      tapGate.consume(tap);
+      await pair();
+      const key = await sealWithPin(pin);
+      const { recoveryKey, recoveryKit } = await prepareRecoveryKit();
+      const ticket = Object.freeze({ recoveryKit });
+      staged.set(ticket, { publisher, claim, recoveryKey, key });
+      return ticket;
+    }),
+    bootstrapWithClaim: serial(async (ticket, saveKit) => {
+      const stage = staged.get(ticket);
+      if (stage === undefined || await load() !== null) refuse('ring-already-configured');
+      if (await saveKit(ticket.recoveryKit) !== true) return null;
+      const { publisher, claim, recoveryKey, key: { privateKey, device, wrappedKey } } = stage;
+      const { history, fingerprint } = await createGenesis({ sites: [publisher], recoveryKey, device: { ...device, privateKey } });
+      const mac = await ringClaimMac(claim, publisher, fingerprint);
+      const record = { v: 2, publisher, device, wrappedKey, pinRetry: null, anchor: genesisAnchor(fingerprint),
+        joined: false, handoff: null, pendingClaim: { history, mac } };
+      await save(record);
+      staged.delete(ticket);
+      return confirmClaim(record);
+    }),
+    resumeClaim: serial(async () => confirmClaim(await load())),
+    beginGuidedJoin: serial(async ({ publisher, fingerprint = null, pin }, tap, pair) => {
+      if (!isHash(publisher) || !validNewPin(pin)) refuse('ring-pin-invalid');
+      if (await load() !== null) refuse('ring-already-configured');
+      tapGate.consume(tap);
+      await pair();
+      const head = await signedHead(publisher);
+      if (fingerprint !== null && head.ringId !== fingerprint) refuse('ring-code-wrong-ring');
+      const { device, wrappedKey } = await sealWithPin(pin);
+      const record = { v: 2, publisher, device, wrappedKey, pinRetry: null, anchor: genesisAnchor(head.ringId),
+        joined: false, handoff: null };
+      const { state } = await checked(record);
+      await save({ ...record, anchor: state.head });
+      return codeFor(record);
+    }),
+    requestComparison: serial(async () => {
+      const record = await load();
+      if (!record || record.joined || record.handoff !== null || record.pendingClaim) refuse('ring-join-unavailable');
+      const code = codeFor(record);
+      await request('requestRingComparison', { code });
+      return comparisonWords(code);
+    }),
+    pendingComparisons: serial(async () => {
+      const record = await load();
+      if (!record?.joined) return [];
+      const reply = await request('listRingComparisons', { publisher: record.publisher, fingerprint: record.anchor.ringId });
+      if (!Array.isArray(reply?.requests) || reply.requests.length === 0 || reply.requests.length > 16) return [];
+      const { state } = await member(record);
+      const existing = new Set(state.devices.map(({ publicKey }) => publicKey));
+      const result = [];
+      for (const item of reply.requests) {
+        try {
+          const parsed = parseCode(item.code);
+          if (parsed.publisher === record.publisher && parsed.ringId === record.anchor.ringId && !existing.has(parsed.device.publicKey) && item.expiresAt > now()) {
+            result.push({ code: parsed.code, words: await comparisonWords(parsed.code) });
+          }
+        } catch { /* ignore malformed relay entries */ }
+      }
+      // Entries are only a request to compare, never authority to add.
+      return [...new Map(result.map((item) => [item.code, item])).values()];
+    }),
+    openPhoneInvite: serial(async (siteName) => {
+      const record = await load();
+      const { state } = await member(record);
+      const { code, expiresAt } = await request('openRingJoin', { phone: true });
+      const parsed = parsePairingCode(code);
+      if (!parsed || !Number.isSafeInteger(expiresAt)) refuse('ring-join-unavailable');
+      parsed.secret.fill(0);
+      const invite = { code, expiresAt, enrollmentId: parsed.enrollmentId, secret: hex(random(32)),
+        publisher: record.publisher, fingerprint: state.head.ringId, siteName };
+      const ticket = Object.freeze({ link: phoneLink(invite), expiresAt });
+      phoneInvites.set(ticket, invite);
+      return ticket;
+    }),
+    waitPhone: serial(async (ticket) => Boolean(await phoneCandidate(await load(), phoneInvites.get(ticket)))),
+    addPhone: serial(async (ticket, tap) => {
+      const record = await load();
+      const candidate = await phoneCandidate(record, phoneInvites.get(ticket));
+      if (!candidate) refuse('ring-join-unavailable');
+      const result = await change(await load(), candidate.state, 'add-device', { device: candidate.device }, tap);
+      phoneInvites.delete(ticket);
+      return result;
+    }),
+    submitPhoneJoin: serial(async ({ fingerprint, publisher, enrollmentId, secret }) => {
+      const record = await load();
+      if (!record || record.publisher !== publisher || record.anchor.ringId !== fingerprint || record.joined) refuse('ring-code-wrong-ring');
+      const { publicKey } = record.device;
+      const mac = await joinMac({ secret, fingerprint, publisher, publicKey });
+      return request('submitRingJoin', { enrollmentId, publicKey, mac });
+    }),
     identity: serial(async () => {
       const record = await load();
       return record === null ? null : { keyId: record.device.keyId, publisher: record.publisher,
-        fingerprint: record.anchor.ringId, joined: record.joined, handoff: record.handoff };
+        fingerprint: record.anchor.ringId, joined: record.joined, handoff: record.handoff, pendingClaim: Boolean(record.pendingClaim) };
     }),
     bootstrap: serial(async (publisher, tap) => {
       if (!isHash(publisher)) refuse('ring-pin-invalid');
@@ -145,12 +299,14 @@ export function createOwnerRingClient({ backend, scope, request, tapGate, unlock
     }),
     joinCode: serial(async () => {
       const record = await load();
-      if (record === null || record.joined || record.handoff !== null) return null;
+      if (record === null || record.joined || record.handoff !== null || record.pendingClaim) return null;
       const code = codeFor(record);
       return { code, words: await comparisonWords(code) };
     }),
     refresh: serial(async () => {
-      const { state, active } = await checked(await load());
+      const record = await load();
+      if (record?.pendingClaim) refuse('ring-claim-unconfirmed');
+      const { state, active } = await checked(record);
       if (!active) unlockProvider?.lock();
       return { state, active };
     }),
@@ -165,6 +321,13 @@ export function createOwnerRingClient({ backend, scope, request, tapGate, unlock
       const words = await comparisonWords(parsed.code);
       const compared = typeof wordsInput === 'string' ? wordsInput.trim().toLowerCase().split(/\s+/u) : [];
       if (compared.length !== 4 || words.some((word, i) => word !== compared[i])) refuse('ring-words-mismatch');
+      const { state, record } = await member(await load());
+      if (parsed.publisher !== record.publisher || parsed.ringId !== state.head.ringId) refuse('ring-code-wrong-ring');
+      if (state.devices.some(({ publicKey }) => publicKey === parsed.device.publicKey)) refuse('ring-device-already-added');
+      return change(record, state, 'add-device', { device: parsed.device }, tap);
+    }),
+    addScanned: serial(async (input, tap) => {
+      const parsed = parseCode(input);
       const { state, record } = await member(await load());
       if (parsed.publisher !== record.publisher || parsed.ringId !== state.head.ringId) refuse('ring-code-wrong-ring');
       if (state.devices.some(({ publicKey }) => publicKey === parsed.device.publicKey)) refuse('ring-device-already-added');

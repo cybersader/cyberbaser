@@ -6,7 +6,7 @@
 //
 // Requests: one JSON line, {"v":1,"op":...}, at most 16 KiB.
 //   status | challenge | keys
-//   ring-view {challenge, nonce} | ring-page {head, offset} | ring-update {entry}
+//   ring-view {challenge, nonce} | ring-page {head, offset} | ring-update {entry} | ring-claim {history, mac}
 //   enroll         {record: {intent, approval}}  first device, by the one-time code
 //   change         {record}                      key-add, key-revoke, recovery-reset
 //   publish-starter {commit, record}             setup's starter publish.yml, signed
@@ -21,7 +21,7 @@ import { READ_TIMEOUT_MS, readFrame, restrictSocket, validSocketPath } from './p
 import { APPROVAL_PROBLEMS } from './owner-keys.js';
 import { BUNDLE_PUBLISH_CODES } from './bundle-publish.js';
 
-export const OWNER_OPERATIONS = Object.freeze(['status', 'challenge', 'keys', 'ring-view', 'ring-page', 'ring-update', 'enroll', 'change', 'publish-starter', 'publish-bundle']);
+export const OWNER_OPERATIONS = Object.freeze(['status', 'challenge', 'keys', 'ring-view', 'ring-page', 'ring-update', 'ring-claim', 'enroll', 'change', 'publish-starter', 'publish-bundle']);
 export const MAX_OWNER_REQUEST_BYTES = 16 * 1024;
 export const MAX_OWNER_RESPONSE_BYTES = 64 * 1024;
 const HASH = /^[0-9a-f]{64}$/u;
@@ -53,6 +53,8 @@ function parseOwnerRequest(text) {
     && Number.isSafeInteger(value.offset) && value.offset >= 0 && value.offset < 1024 ? value : null;
   if (value.op === 'ring-update') return keys === 'entry,op,v' && value.entry && typeof value.entry === 'object'
     && !Array.isArray(value.entry) ? value : null;
+  if (value.op === 'ring-claim') return keys === 'history,mac,op,v' && Array.isArray(value.history)
+    && value.history.length === 1 && typeof value.mac === 'string' && HASH.test(value.mac) ? value : null;
   if (['enroll', 'change'].includes(value.op)) return keys === 'op,record,v' && validRecord(value.record) ? value : null;
   return keys === 'commit,op,record,v' && COMMIT.test(value.commit ?? '') && validRecord(value.record) ? value : null;
 }
@@ -93,8 +95,9 @@ export async function startOwnerControl({ socketPath, ownerKeys, uid = process.g
           case 'keys': result = await ownerKeys.list(); break;
           case 'ring-view':
           case 'ring-page':
-          case 'ring-update': {
-            const method = { 'ring-view': 'ringView', 'ring-page': 'ringPage', 'ring-update': 'ringUpdate' }[request.op];
+          case 'ring-update':
+          case 'ring-claim': {
+            const method = { 'ring-view': 'ringView', 'ring-page': 'ringPage', 'ring-update': 'ringUpdate', 'ring-claim': 'ringClaim' }[request.op];
             if (typeof ownerKeys[method] !== 'function') throw new OwnerAlphaError('owner-unsupported', 'this publisher has no key ring');
             result = await ownerKeys[method](request.op === 'ring-update' ? request.entry : request);
             break;
@@ -131,12 +134,14 @@ export async function startOwnerControl({ socketPath, ownerKeys, uid = process.g
 }
 
 /** The node's side: one owner-control request. Never carries a credential. */
-export function ownerRequest({ socketPath, op, record, commit, challenge, nonce, head, offset, entry, timeoutMs = op.startsWith('publish-') ? 120_000 : 20_000 }) {
+export function ownerRequest({ socketPath, op, record, commit, challenge, nonce, head, offset, entry, history, mac,
+  timeoutMs = op.startsWith('publish-') ? 120_000 : 20_000 }) {
   const frame = op === 'enroll' || op === 'change' ? { v: 1, op, record }
     : op === 'publish-starter' || op === 'publish-bundle' ? { v: 1, op, commit, record }
       : op === 'ring-view' ? { v: 1, op, challenge, nonce }
         : op === 'ring-page' ? { v: 1, op, head, offset }
-          : op === 'ring-update' ? { v: 1, op, entry } : { v: 1, op };
+          : op === 'ring-update' ? { v: 1, op, entry }
+            : op === 'ring-claim' ? { v: 1, op, history, mac } : { v: 1, op };
   const text = JSON.stringify(frame);
   if (!OWNER_OPERATIONS.includes(op) || parseOwnerRequest(text) === null || Buffer.byteLength(text) >= MAX_OWNER_REQUEST_BYTES) {
     return Promise.reject(new OwnerAlphaError('owner-invalid-request', 'invalid owner request'));

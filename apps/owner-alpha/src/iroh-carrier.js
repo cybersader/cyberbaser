@@ -35,7 +35,7 @@ const IDLE_TIMEOUT_MS = 30_000;
 export const IROH_COMMANDS = Object.freeze(['submitProposal', 'submitCapture', 'readNoteStatus',
   'preparePublication', 'publish', 'readPublicationReceipt',
   // Signing device (core/approvals.js): enrol with the publisher, approve publishes.
-  'readSigningChallenge', 'enrollSigningKey', 'readOwnerRing', 'readOwnerRingPage', 'updateOwnerRing', 'listApprovals', 'readApproval', 'submitApproval', 'declineApproval',
+  'readSigningChallenge', 'enrollSigningKey', 'claimOwnerRing', 'requestRingComparison', 'listRingComparisons', 'openRingJoin', 'readRingJoin', 'submitRingJoin', 'readOwnerRing', 'readOwnerRingPage', 'updateOwnerRing', 'listApprovals', 'readApproval', 'submitApproval', 'declineApproval',
   // New notes and images (core/bundle-desk.js).
   'stageAsset', 'submitPageBundle', 'readApprovalChunk', 'readPageBundle', 'withdrawPageBundle']);
 // After a request verified, a command's own refusal may name one of these
@@ -47,7 +47,7 @@ export const IROH_REFUSAL_REASONS = Object.freeze(['proposal-budget-exhausted', 
   'delivery-moved-since-baseline', 'workspace-diverged', 'publication-read-only', 'publication-disabled',
   'workspace-text-repeated', 'workspace-properties-invalid', 'retired-material', 'publication-draft-not-found',
   'note-needs-linking', 'recovery-in-progress', 'recovery-failed',
-  'signing-unavailable', 'enroll-refused', 'ring-unavailable', 'ring-approval-stale', 'ring-update-refused', 'approval-not-found', 'approval-expired', 'approval-invalid',
+  'signing-unavailable', 'enroll-refused', 'ring-claim-unavailable', 'ring-join-unavailable', 'ring-unavailable', 'ring-approval-stale', 'ring-update-refused', 'approval-not-found', 'approval-expired', 'approval-invalid',
   'approval-mismatch', 'approval-too-large',
   'create-path-refused', 'selection-config-change-refused', 'create-path-exists', 'create-path-case-collision',
   'create-parent-is-file', 'create-address-collision', 'create-outside-publication', 'capture-base-moved',
@@ -217,7 +217,7 @@ export function startIrohCarrier({ endpoint, commands, verifier, pairing = null,
     let enrollmentId = null;
     try {
       const message = await readFrame(first.recv);
-      const { words } = pairing.attempt(remote, message);
+      const { words } = await pairing.attempt(remote, message);
       enrollmentId = message.enrollmentId;
       await writeFrame(first.send, { ok: true, words });
     } catch {

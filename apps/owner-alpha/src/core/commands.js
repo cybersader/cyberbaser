@@ -65,7 +65,7 @@ export function createOwnerCommands({
   noteStatus = null, noteLinks = null,
   // Optional: the relay between the publisher and the owner's signing device
   // (core/approvals.js). Only owner devices that may publish reach it.
-  approvals = null,
+  approvals = null, ringJoin = null,
   // Optional: page bundles (core/bundle-desk.js), new notes and images.
   bundleDesk = null,
 }) {
@@ -489,6 +489,34 @@ export function createOwnerCommands({
       const { intent, approval } = closedInput(input, 'intent', ['approval']);
       return approvals.enroll({ intent, approval });
     }, { preserveCode: true }),
+    requestRingComparison: command(signingGrant, 'ring-join-unavailable', async (input, principal) => {
+      const { code } = closedInput(input, 'code');
+      return ringJoin.requestComparison(principal.keyId, code);
+    }),
+    listRingComparisons: command(signingGrant, 'ring-join-unavailable', async (input, principal) => {
+      const query = closedInput(input, 'publisher', ['fingerprint']);
+      return ringJoin.listComparisons(principal.keyId, query);
+    }),
+    openRingJoin: command(signingGrant, 'ring-join-unavailable', async (input, principal) => {
+      if (closedInput(input, 'phone').phone !== true) fail('invalid-command-input', 'expected phone request');
+      return ringJoin.start(principal.keyId);
+    }),
+    readRingJoin: command(signingGrant, 'ring-join-unavailable', async (input, principal) => {
+      const { enrollmentId } = closedInput(input, 'enrollmentId');
+      return ringJoin.read(enrollmentId, principal.keyId);
+    }),
+    submitRingJoin: command(signingGrant, 'ring-join-unavailable', async (input, principal) => {
+      const { enrollmentId, publicKey, mac } = closedInput(input, 'enrollmentId', ['publicKey', 'mac']);
+      return ringJoin.submit(enrollmentId, principal.keyId, { publicKey, mac });
+    }),
+    claimOwnerRing: command(signingGrant, 'ring-claim-unavailable', async (input) => {
+      const request = closedInput(input, 'history', ['mac']);
+      if (!Array.isArray(request.history) || request.history.length !== 1
+        || typeof request.mac !== 'string' || !/^[0-9a-f]{64}$/u.test(request.mac)) {
+        fail('invalid-command-input', 'invalid first-device proof');
+      }
+      return approvals.ringClaim(request);
+    }),
     readOwnerRing: command(signingGrant, 'ring-unavailable', async (input) => {
       const request = closedInput(input, 'challenge', ['nonce']);
       try { return await approvals.ringView(request); }

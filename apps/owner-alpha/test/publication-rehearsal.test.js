@@ -90,8 +90,8 @@ test('full-page variations use real preparation, labelled fallback and fixture-o
         expect(previous).toContain(variation === 'table' ? '| Hand tools | 12 |' : '```text');
         expect(html).toContain('<summary>Pinned repository version</summary>');
         expect(html).toContain('<summary>Exact source and review details</summary>');
-        expect(html).toContain('Pinned repository version · exact source');
-        expect(html).toContain('Entire proposed version · exact source');
+        expect(html).toContain('Pinned repository version: exact source');
+        expect(html).toContain('Entire proposed version: exact source');
       }
       if (variation === 'sourceOnly') expect(html).toContain('Source/formatting changed');
       if (variation === 'removedBlock') expect(html).toContain('publication-deleted-block');

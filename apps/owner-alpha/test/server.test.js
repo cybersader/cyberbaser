@@ -620,7 +620,7 @@ describe('privileged proposal review routes', () => {
     const { fetch } = await enabledFixture({ proposalReview: service });
     const opened = await openReview(fetch, `/owner/review/${REVIEW_QUEUE_ID}`);
     expect(opened.response.status).toBe(200);
-    expect(opened.body).toContain('Change 1 · Bytes 13–16');
+    expect(opened.body).toContain('Change 1: Bytes 13–16');
     expect(opened.body).toContain('<h4>Before</h4><pre>teh</pre>');
     expect(opened.body).toContain('The page can’t be shown here, so this is the exact change.');
     expect(opened.body).not.toContain('Compare full versions');

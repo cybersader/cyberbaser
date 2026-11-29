@@ -40,7 +40,7 @@ async function runNodeAfterSetup({ configFile, session, pendingStarter = null, m
   process.stdout.write(`Cyberbaser is running: ${runtime.ownerOrigin}/\n`);
   if (runtime.upstream?.current().state === 'unreachable') process.stdout.write('GitHub: cannot reach it now; serving your notes as last copied.\n');
   const stop = async () => { await Promise.all([runtime.stop(true), management?.close()]); process.exit(0); };
-  runtime.recovery.then(() => management?.markNormal()).catch(() => {
+  runtime.recovery.then(() => management?.markNormal(runtime)).catch(() => {
     process.stderr.write('Cyberbaser could not resume an earlier job; see Proposals.\n');
   });
   process.once('SIGTERM', () => { void stop(); });

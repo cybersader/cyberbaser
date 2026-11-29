@@ -48,7 +48,7 @@ export function createNodeClient({ carrier, random = (n) => globalThis.crypto.ge
   return Object.freeze({
     // Pair with a code from the node's Devices page. onWords(words) shows the
     // four words; the node enrols nothing until the owner confirms them there.
-    async pair(code, { onWords = () => {} } = {}) {
+    async pair(code, { onWords = () => {}, requireInHand = false } = {}) {
       const parsed = parsePairingCode(code);
       if (!parsed) throw new NodeError('invalid-code');
       const device = await createDeviceKey();
@@ -67,8 +67,10 @@ export function createNodeClient({ carrier, random = (n) => globalThis.crypto.ge
         if (reply?.ok !== true) throw new NodeError('refused');
         // The node derived its words from what it actually received; if they
         // differ, something altered the request on the way. Stop here.
-        if (!Array.isArray(reply.words) || reply.words.join(' ') !== words.join(' ')) throw new NodeError('words-mismatch');
-        onWords(words);
+        if (reply.words !== null) {
+          if (requireInHand || !Array.isArray(reply.words) || reply.words.join(' ') !== words.join(' ')) throw new NodeError('words-mismatch');
+          onWords(words);
+        }
         const outcome = await exchange(session, { type: 'await' }, CONFIRM_TIMEOUT_MS);
         if (outcome?.ok !== true || typeof outcome.keyId !== 'string' || typeof outcome.audience !== 'string') {
           throw new NodeError('refused');

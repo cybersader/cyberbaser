@@ -246,14 +246,7 @@ async function tempDir() {
 
 async function pairedDevice({ pairing, controller, access }) {
   const started = pairing.start({ kind: 'owner-device', access, label: 'Phone' });
-  const paired = controller.pair(started.code, {});
-  let pending;
-  for (let i = 0; i < 200 && !pending; i += 1) {
-    pending = pairing.list().find((item) => item.enrollmentId === started.enrollmentId && item.state === 'awaiting');
-    if (!pending) await Bun.sleep(25);
-  }
-  await pairing.confirm({ enrollmentId: started.enrollmentId, words: pending.words });
-  return paired;
+  return controller.pair(started.code, { requireInHand: true });
 }
 
 test('relay: enrol with the one-time code, then approve a publish the node relays; the publisher verifies the signature', async () => {

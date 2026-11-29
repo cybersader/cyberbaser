@@ -1,4 +1,6 @@
 import { createOwnerKeys } from '../src/publisher/owner-keys.js';
+import { ownerRequest } from '../src/publisher/owner-control.js';
+import { ringClaimMac } from '../../../packages/signed-intent/src/ring-claim.js';
 import { createOwnerRing } from '../src/publisher/owner-ring.js';
 import { createFirstOwnerRing } from '../../obsidian-cyberbaser/src/core/ring-bootstrap.js';
 import { b64url, ED25519_APPROVAL_DOMAIN, intentDigest } from '../../../packages/signed-intent/src/webcrypto.js';
@@ -505,7 +507,7 @@ test('signed publish: waits for approval without pushing, then pushes exactly wh
   expect(await pushes(fx)).toHaveLength(1);
 }, 20_000);
 
-test('ring-enabled publisher process pushes exactly one commit signed by the first ring device', async () => {
+test('ring-enabled publisher process claims across a restart and pushes exactly one signed commit', async () => {
   const fx = await fixture();
   const owners = path.join(fx.root, 'owners');
   const checkpointDirectory = path.join(fx.root, 'checkpoint');
@@ -515,7 +517,15 @@ test('ring-enabled publisher process pushes exactly one commit signed by the fir
   expect((await appResult(runApp(fx, jobId))).result.state).toBe('awaiting-approval');
   expect(await pushes(fx)).toEqual([]);
   const { publicHandoff, device } = await createFirstOwnerRing({ sites: [ring.publisher] });
-  await ring.importHistory(publicHandoff.history, { pin: publicHandoff.fingerprint });
+  const { claim } = await ring.openClaim();
+  await stopChild(publisher);
+  const restarted = await runPublisher(fx, { owners, checkpointDirectory });
+  const mac = await ringClaimMac(claim, ring.publisher, publicHandoff.fingerprint);
+  expect(await ownerRequest({ socketPath: fx.socketPath, op: 'ring-claim', history: publicHandoff.history, mac }))
+    .toMatchObject({ head: { ringId: publicHandoff.fingerprint, seq: 0 } });
+  expect(await ownerRequest({ socketPath: fx.socketPath, op: 'ring-claim', history: publicHandoff.history, mac }))
+    .toMatchObject({ body: { reason: 'genesis-already-pinned' } });
+  expect(restarted.stdout).not.toContain(claim);
   const phone = { keyId: device.keyId, publisher: ring.publisher, approve: (intent) => intent };
   const commit = await committedCommit(fx, jobId);
   const { intent } = await signPublish(phone, { socketPath: fx.socketPath, repository: fx.checkout, commit,

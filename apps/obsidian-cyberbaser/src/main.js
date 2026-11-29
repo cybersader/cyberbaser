@@ -15,6 +15,8 @@ import { createSigningStore, ENROL_LINK_ACTION, signingDatabase, siteName } from
 import { approvalHeading, renderPages, showsPages } from './core/approval-sheet.js';
 import { ringDatabase } from './core/owner-ring.js';
 import { OwnerRingModal, unlockSetting } from './owner-ring-modal.js';
+import { AddPhoneSheet, ScanRingSheet, SetupSheet } from './setup-sheet.js';
+import { ADD_PHONE_ACTION, ADD_RING_ACTION, JOIN_ACTION, SETUP_ACTION, setupFromLink } from './core/setup-link.js';
 import { createLocalUnlockPrompt } from './local-unlock-modal.js';
 import { desktopLocalUnlock } from './touch-id-unlock.js';
 import { createPinUnlockProvider, PIN_WINDOWS_MS } from './core/pin-unlock.js';
@@ -49,9 +51,9 @@ class PairModal extends Modal {
     const { contentEl } = this;
     this.modalEl.addClass('cyberbaser-modal');
     this.setTitle?.('Pair with your Cyberbaser node');
-    contentEl.createEl('p', { text: 'On your node, open Devices, start a pairing, and paste the code here.' });
-    const input = contentEl.createEl('textarea', { cls: 'cyberbaser-code', attr: { rows: '3', placeholder: 'cb1.…', 'aria-label': 'Pairing code' } });
-    input.value = this.code;
+    contentEl.createEl('p', { text: this.code ? 'Add this device to the site whose code you scanned.'
+      : 'Enter the pairing code shown on your Cyberbaser Devices page.' });
+    const input = this.code ? null : contentEl.createEl('textarea', { cls: 'cyberbaser-code', attr: { rows: '3', placeholder: 'cb1.…', 'aria-label': 'Pairing code' } });
     const words = contentEl.createDiv({ cls: 'cyberbaser-words' });
     const message = contentEl.createEl('p', { cls: 'cyberbaser-message' });
     const button = contentEl.createEl('button', { text: 'Pair', cls: 'mod-cta cyberbaser-pair-button' });
@@ -59,13 +61,13 @@ class PairModal extends Modal {
     // must not pair again (the code is spent, and a second request is refused).
     const pair = async () => {
       button.disabled = true;
-      input.disabled = true;
+      if (input) input.disabled = true;
       message.setText('Connecting to your node…');
       try {
-        const result = await this.plugin.controller.pair(input.value, { onWords: (list) => {
+        const result = await this.plugin.controller.pair(input?.value ?? this.code, { onWords: (list) => {
           words.empty();
           words.createEl('p', { text: 'Check that your node shows the same four words:' });
-          words.createDiv({ cls: 'cyberbaser-word-list', text: list.join(' · ') });
+          words.createDiv({ cls: 'cyberbaser-word-list', text: list.join(', ') });
           message.setText("Then tap Confirm on your node's Devices page. Waiting…");
         } });
         words.empty();
@@ -79,13 +81,13 @@ class PairModal extends Modal {
         words.empty();
         message.setText(messageFor(error));
         button.disabled = false;
-        input.disabled = false;
+        if (input) input.disabled = false;
       }
     };
     button.addEventListener('click', pair);
   }
 
-  onClose() { this.contentEl.empty(); }
+  onClose() { this.code = ''; this.contentEl.empty(); }
 }
 
 class SendModal extends Modal {
@@ -505,11 +507,11 @@ class CyberbaserSettingTab extends PluginSettingTab {
           this.plugin.refreshStatus(true);
           this.display();
         })
-        : button.setButtonText('Pair with your Cyberbaser node').setCta().onClick(() => new PairModal(this.plugin).open())));
+        : button.setButtonText('Have a code?').onClick(() => new PairModal(this.plugin).open())));
     const ringIdentity = await this.plugin.controller.ring.identity();
     const signer = ringIdentity ? null : await this.plugin.controller.signingDevice();
     new Setting(containerEl).setName('Owner key ring').setDesc('Set up or manage devices for a ring-enabled site.')
-      .addButton((button) => button.setButtonText('Open').onClick(() => new OwnerRingModal(this.plugin).open()));
+      .addButton((button) => button.setButtonText('Open').onClick(() => this.plugin.openOwnerRing()));
     if (!ringIdentity) new Setting(containerEl)
       .setName(signer ? 'Approves publishing' : 'Does not approve publishing')
       .setDesc(signer ? `${signer.label}, key ${signer.fingerprint}. Every publish waits for your approval here or on another device.`
@@ -601,7 +603,7 @@ export default class CyberbaserPlugin extends Plugin {
     this.addCommand({ id: 'new-post', name: 'New post', callback: () => this.openNewPost() });
     this.addCommand({ id: 'approvals', name: 'Approvals waiting', callback: () => new ApprovalsModal(this).open() });
     this.addCommand({ id: 'progress', name: 'Publishing progress', callback: () => new ProgressModal(this).open() });
-    this.addCommand({ id: 'owner-key-ring', name: 'Owner key ring', callback: () => new OwnerRingModal(this).open() });
+    this.addCommand({ id: 'owner-key-ring', name: 'Owner key ring', callback: () => this.openOwnerRing() });
     this.addCommand({ id: 'enrol', name: 'Set up this device to approve publishing', callback: () => new EnrolModal(this).open() });
     // The note's "…" menu: status and send, on demand.
     this.registerEvent(this.app.workspace.on('file-menu', (menu, file) => {
@@ -611,6 +613,12 @@ export default class CyberbaserPlugin extends Plugin {
       menu.addItem((item) => item.setTitle('Cyberbaser: send or publish').setIcon('upload').onClick(() => new SendModal(this, view).open()));
       if (this.signingEnrolled) menu.addItem((item) => item.setTitle('Cyberbaser: approvals waiting').setIcon('check-circle').onClick(() => new ApprovalsModal(this).open()));
     }));
+    this.registerObsidianProtocolHandler(SETUP_ACTION, (params) => { void this.openSetupLink(params, false); });
+    this.registerObsidianProtocolHandler(JOIN_ACTION, (params) => { void this.openSetupLink(params, true); });
+    this.registerObsidianProtocolHandler(ADD_PHONE_ACTION, () => new AddPhoneSheet(this).open());
+    this.registerObsidianProtocolHandler(ADD_RING_ACTION, (params) => {
+      if (typeof params?.c === 'string' && params.c.length <= 256) new ScanRingSheet(this, params.c).open();
+    });
     this.registerObsidianProtocolHandler(PAIR_LINK_ACTION, (params) => new PairModal(this, codeFromLink(params) ?? '').open());
     // obsidian://cyberbaser-enrol?publisher=…&code=… (the installer's QR code).
     this.registerObsidianProtocolHandler(ENROL_LINK_ACTION, (params) => {
@@ -626,6 +634,14 @@ export default class CyberbaserPlugin extends Plugin {
       this.statusBar.addClass('cyberbaser-status', 'mod-clickable');
       this.statusBar.hide();
       this.statusBar.addEventListener('click', () => new ProgressModal(this).open());
+      this.setupMark = this.addStatusBarItem();
+      this.setupMark.addClass('mod-clickable');
+      this.setupMark.setText('Finish setting up publishing');
+      this.setupMark.addEventListener('click', () => this.openOwnerRing());
+      this.setupMark.hide();
+      this.updateSetupMark();
+      const lookup = window.setInterval(() => { if (!document.hidden) this.updateSetupMark(); }, 10_000);
+      this.register(() => window.clearInterval(lookup));
     }
     this.register(() => clearTimeout(this.pollTimer));
     this.register(() => clearTimeout(this.barTimer));
@@ -655,6 +671,58 @@ export default class CyberbaserPlugin extends Plugin {
       const ms = Number(this.app.loadLocalStorage?.('cyberbaser-pin-window'));
       return PIN_WINDOWS_MS.includes(ms) ? ms : 0;
     } catch { return 0; }
+  }
+
+  async openSetupLink(params, phone) {
+    const link = setupFromLink(params, phone);
+    if (link === null) { new Notice('This setup link is incomplete. Open it again from the device that showed it.'); return; }
+    try {
+      if (this.setupSheet?.visible) return;
+      const identity = await this.controller.ring.identity();
+      if (this.setupSheet?.visible) return;
+      if (identity?.pendingClaim && identity.publisher === link.publisher) this.setupSheet = new SetupSheet(this, null);
+      else if (identity !== null) {
+        new Notice('This vault already has a Cyberbaser publishing device. Open Owner key ring to continue.');
+        return;
+      } else this.setupSheet = new SetupSheet(this, link);
+      this.setupSheet.open();
+    } catch { new Notice("Couldn't open publishing setup. Nothing was signed."); }
+  }
+
+  async openOwnerRing() {
+    if (this.setupSheet?.canResume()) { if (!this.setupSheet.visible) this.setupSheet.open(); return; }
+    try {
+      const identity = await this.controller.ring.identity();
+      if (identity?.pendingClaim) {
+        this.setupSheet = new SetupSheet(this, null);
+        this.setupSheet.open();
+        return;
+      }
+      if (identity && !identity.joined && identity.handoff === null) {
+        const invitation = await this.controller.ring.joinCode();
+        if (invitation) {
+          this.setupSheet = new SetupSheet(this, null).prepareWaiting(Platform.isMobile, invitation.code);
+          this.setupSheet.open();
+          return;
+        }
+      }
+    } catch { /* the ring panel displays its own storage error */ }
+    new OwnerRingModal(this).open();
+  }
+
+  updateSetupMark() {
+    if (!this.setupMark || this.setupMarkBusy) return;
+    this.setupMarkBusy = true;
+    void (async () => {
+      const identity = await this.controller.ring.identity();
+      if (!this.setupSheet?.visible && (this.setupSheet?.canResume() || identity?.pendingClaim)) {
+        this.setupMark.setText('Finish setting up publishing');
+        this.setupMark.show();
+      } else if (identity?.joined && (await this.controller.ring.pendingComparisons()).length > 0) {
+        this.setupMark.setText('A device wants to join');
+        this.setupMark.show();
+      } else this.setupMark.hide();
+    })().catch(() => this.setupMark.hide()).finally(() => { this.setupMarkBusy = false; });
   }
 
   setPinWindowMs(ms) {

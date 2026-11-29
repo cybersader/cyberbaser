@@ -12,6 +12,7 @@ import { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { PLUGIN_DIR, PLUGIN_FILES, readPluginRelease, validatePluginRelease } from './src/setup-vault.js';
 
 const REPO = path.resolve(import.meta.dir, '..');
 const ENTRY = path.join(REPO, 'packaging', 'src', 'cli.js');
@@ -23,6 +24,7 @@ function parseArgs(argv) {
     else if (argv[i] === '--outfile' && argv[i + 1]) options.outfile = path.resolve(argv[++i]);
     else if (argv[i] === '--renderer-launcher-only') options.launcherOnly = true;
     else if (argv[i] === '--entry' && argv[i + 1]) options.entry = path.resolve(argv[++i]);
+    else if (argv[i] === '--obsidian-plugin' && argv[i + 1]) options.pluginDirectory = path.resolve(argv[++i]);
     else throw new Error(`unknown argument: ${argv[i]}`);
   }
   return options;
@@ -63,22 +65,33 @@ export const RESOURCE_PATHS = Object.freeze([
 export const RESOURCES_TAR = path.join(REPO, 'packaging', 'dist', 'resources.tar');
 const RENDER_LAUNCHER = path.join(REPO, 'packaging', 'dist', 'render-offline');
 
-export async function packResources(file = RESOURCES_TAR) {
+export async function packResources(file = RESOURCES_TAR, { pluginDirectory } = {}) {
   const listed = Bun.spawnSync(['git', '-C', REPO, 'ls-files', '-z', '--cached', '--others', '--exclude-standard', '--', ...RESOURCE_PATHS]);
   if (listed.exitCode !== 0) throw new Error('git ls-files failed');
   const names = listed.stdout.toString().split('\0').filter((name) => name && !name.includes('/node_modules/'))
     .filter((name) => existsSync(path.join(REPO, name)));
   const stage = await mkdtemp(path.join(os.tmpdir(), 'cyberbaser-resources-'));
+  const staged = ['.gitignore'];
+  let pluginSha256;
   try {
     await writeFile(path.join(stage, '.gitignore'), '.workspace/\n');
+    if (pluginDirectory) {
+      const plugin = await readPluginRelease(pluginDirectory);
+      pluginSha256 = validatePluginRelease(plugin);
+      await mkdir(path.join(stage, PLUGIN_DIR), { recursive: true });
+      for (const name of PLUGIN_FILES) {
+        staged.push(`${PLUGIN_DIR}/${name}`);
+        await writeFile(path.join(stage, PLUGIN_DIR, name), plugin[name]);
+      }
+    }
     const tar = Bun.spawnSync(['tar', '--sort=name', '--mtime=@0', '--owner=0', '--group=0', '--numeric-owner',
-      '--mode=u+rw,go+r,go-w', '-cf', file, '-C', stage, '.gitignore', '-C', REPO, '--null', '-T', '-'],
+      '--mode=u+rw,go+r,go-w', '-cf', file, '-C', stage, ...staged, '-C', REPO, '--null', '-T', '-'],
     { stdin: Buffer.from(`${names.join('\0')}\0`) });
     if (tar.exitCode !== 0) throw new Error(`tar failed: ${tar.stderr}`);
   } finally {
     await rm(stage, { recursive: true, force: true });
   }
-  return { file, files: names.length + 1 };
+  return { file, files: names.length + staged.length, pluginSha256 };
 }
 
 export async function buildRendererLauncher() {
@@ -90,10 +103,10 @@ export async function buildRendererLauncher() {
   return RENDER_LAUNCHER;
 }
 
-export async function buildProgram({ target = null, outfile, entry = ENTRY } = {}) {
+export async function buildProgram({ target = null, outfile, entry = ENTRY, pluginDirectory } = {}) {
   await mkdir(path.dirname(outfile), { recursive: true });
   await buildRendererLauncher();
-  await packResources();
+  const { pluginSha256 } = await packResources(RESOURCES_TAR, { pluginDirectory });
   const started = performance.now();
   const result = await Bun.build({
     entrypoints: [entry],
@@ -107,7 +120,7 @@ export async function buildProgram({ target = null, outfile, entry = ENTRY } = {
     for (const log of result.logs) console.error(log);
     throw new Error('build failed');
   }
-  return { outfile, milliseconds: Math.round(performance.now() - started) };
+  return { outfile, milliseconds: Math.round(performance.now() - started), pluginSha256 };
 }
 
 if (import.meta.main) {
@@ -116,7 +129,8 @@ if (import.meta.main) {
     console.log(`built ${path.relative(process.cwd(), await buildRendererLauncher())}`);
     process.exit(0);
   }
-  const { outfile, milliseconds } = await buildProgram(options);
+  const { outfile, milliseconds, pluginSha256 } = await buildProgram(options);
+  if (pluginSha256) console.log(`Obsidian plugin release SHA-256: ${pluginSha256}`);
   const written = existsSync(outfile) ? outfile : `${outfile}.exe`;
   const size = Bun.file(written).size;
   console.log(`built ${path.relative(process.cwd(), written)} (${(size / 1024 / 1024).toFixed(1)} MB) in ${milliseconds} ms`);

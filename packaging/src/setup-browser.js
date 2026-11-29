@@ -83,10 +83,10 @@ export function githubConnect(client) {
   });
 }
 
-export function sandboxArgs(directory, command) {
+export function sandboxArgs(directory, command, { network = false } = {}) {
   // Setuid wrappers are not a supported backend. PID isolation and parent
   // death handling reap Chromium descendants without global process matching.
-  return ['/usr/bin/bwrap', '--unshare-user', '--unshare-net', '--unshare-pid', '--unshare-ipc', '--die-with-parent',
+  return ['/usr/bin/bwrap', '--unshare-user', ...(network ? [] : ['--unshare-net']), '--unshare-pid', '--unshare-ipc', '--die-with-parent',
     '--ro-bind', '/', '/', '--dev-bind', '/dev', '/dev', '--proc', '/proc', '--bind', directory, directory,
     '--setenv', 'TMPDIR', directory, '--setenv', 'XDG_CACHE_HOME', path.join(directory, 'cache'),
     '--chdir', directory, '--', ...command];
@@ -128,9 +128,20 @@ export async function findChromium() {
   throw new Error('supported-browser-required');
 }
 
-// No generic CDP exposed on the outer pipe. Only fixed setup navigation and
-// focus can be requested; no network, DOM, or cookie events are subscribed to.
-export async function runBrowserWorker({ directory, port, chromium }) {
+export const DESKTOP_BINDING = 'cyberbaserDesktop';
+export const ADD_COMPUTER = 'add-this-computer';
+export function desktopAction(payload) {
+  if (payload === ADD_COMPUTER) return ADD_COMPUTER;
+  if (typeof payload !== 'string' || payload.length > 1024) return null;
+  try { return JSON.parse(payload)?.action === ADD_COMPUTER ? ADD_COMPUTER : null; }
+  catch { return null; }
+}
+
+// No generic CDP exposed on the outer pipe. The page can ask for one fixed
+// native action; neither arbitrary input nor results/claims cross this pipe.
+export async function runBrowserWorker({ directory, port, chromium, mode = 'setup' }) {
+  if (!['setup', 'normal-ready'].includes(mode)) throw new Error('invalid-browser-mode');
+  const origin = `http://127.0.0.1:${port}`;
   const profile = path.join(directory, 'profile');
   await mkdir(profile, { mode: 0o700 });
   const loops = await bindBrowserLoops({ directory, port });
@@ -144,8 +155,30 @@ export async function runBrowserWorker({ directory, port, chromium }) {
     stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe'] });
   browser.on('error', () => {});
   const ended = new Promise((resolve) => browser.once('close', resolve));
-  let sequence = 0, buffer = '', attached;
-  const expected = new Map();
+  let sequence = 0, buffer = '', attached, mainFrame, navigated = false, readyForAction = false, nextAction = 0;
+  const expected = new Map(), contexts = new Set();
+  let confirmConsole;
+  function event({ sessionId, method, params }) {
+    if (mode !== 'normal-ready' || !attached || sessionId !== attached || !params) return;
+    if (method === 'Page.frameNavigated' && !params.frame.parentId) {
+      if (params.frame.id !== mainFrame) contexts.clear();
+      mainFrame = params.frame.id;
+    } else if (method === 'Network.responseReceived' && params.type === 'Document' && params.frameId === mainFrame
+      && params.response.url === `${origin}/owner/devices`) {
+      confirmConsole?.(params.response.status === 200);
+    } else if (method === 'Runtime.executionContextCreated') {
+      const context = params.context;
+      if (context.origin === origin && context.auxData?.isDefault === true && context.auxData.frameId === mainFrame) {
+        contexts.add(context.id);
+      }
+    } else if (method === 'Runtime.executionContextDestroyed') contexts.delete(params.executionContextId);
+    else if (method === 'Runtime.executionContextsCleared') contexts.clear();
+    else if (method === 'Runtime.bindingCalled' && readyForAction && performance.now() >= nextAction && params.name === DESKTOP_BINDING
+      && contexts.has(params.executionContextId) && desktopAction(params.payload) === ADD_COMPUTER) {
+      nextAction = performance.now() + 500;
+      process.stdout.write(`${ADD_COMPUTER}\n`);
+    }
+  }
   browser.stdio[3].on('error', () => browser.kill());
   browser.stdio[4].on('error', () => browser.kill());
   browser.stdio[4].setEncoding('utf8');
@@ -157,7 +190,8 @@ export async function runBrowserWorker({ directory, port, chromium }) {
       let msg;
       try { msg = JSON.parse(buffer.slice(0, end)); } catch { return browser.kill(); }
       buffer = buffer.slice(end + 1);
-      expected.get(msg.id)?.(msg.error ? null : msg.result);
+      if (msg.id === undefined) event(msg);
+      else expected.get(msg.id)?.(msg.error ? null : msg.result);
     }
   });
   async function cdp(method, params, sessionId) {
@@ -178,15 +212,32 @@ export async function runBrowserWorker({ directory, port, chromium }) {
     const blank = targetInfos.find((t) => t.type === 'page' && t.url === 'about:blank');
     if (!blank) throw new Error('blank-browser-required');
     attached = (await cdp('Target.attachToTarget', { targetId: blank.targetId, flatten: true })).sessionId;
+    if (mode === 'normal-ready') {
+      await cdp('Page.enable', {}, attached);
+      mainFrame = (await cdp('Page.getFrameTree', {}, attached)).frameTree.frame.id;
+      await cdp('Runtime.enable', {}, attached);
+      await cdp('Runtime.addBinding', { name: DESKTOP_BINDING }, attached);
+      await cdp('Network.enable', {}, attached);
+    }
     process.stdout.write('ready\n');
-    let navigated = false;
     for await (const line of input) {
       if (line === 'focus') { await cdp('Page.bringToFront', {}, attached); continue; }
       if (navigated || !isToken(line)) throw new Error('invalid-browser-action');
       navigated = true;
-      const result = await cdp('Page.navigate', { url: `http://127.0.0.1:${port}/setup/start?token=${line}` }, attached);
+      const route = mode === 'normal-ready' ? '/owner/sign-in' : '/setup/start';
+      const authenticated = mode === 'normal-ready' ? new Promise((resolve) => { confirmConsole = resolve; }) : null;
+      const result = await cdp('Page.navigate', { url: `${origin}${route}?token=${line}` }, attached);
       if (result.errorText) throw new Error('browser-navigation-failed');
+      if (authenticated) {
+        let timer;
+        try {
+          const timedOut = new Promise((resolve) => { timer = setTimeout(() => resolve(false), 5_000).unref(); });
+          if (!await Promise.race([authenticated, timedOut])) throw new Error('browser-signin-failed');
+        } finally { clearTimeout(timer); confirmConsole = null; }
+        await cdp('Network.disable', {}, attached);
+      }
       process.stdout.write('opened\n');
+      readyForAction = true;
     }
   } finally {
     input.close();
@@ -196,10 +247,10 @@ export async function runBrowserWorker({ directory, port, chromium }) {
   }
 }
 
-export async function launchIsolatedBrowser({ directory, port, chromium, worker, environment = process.env }) {
+export async function launchIsolatedBrowser({ directory, port, chromium, worker, environment = process.env, mode = 'setup', onAction = () => {} }) {
   const info = await lstat('/usr/bin/bwrap');
   if (!info.isFile() || (info.mode & 0o6000) !== 0) throw new Error('private-browser-unavailable');
-  const [program, ...args] = sandboxArgs(directory, [...worker, directory, String(port), chromium]);
+  const [program, ...args] = sandboxArgs(directory, [...worker, directory, String(port), chromium, ...(mode === 'setup' ? [] : [mode])]);
   const child = spawn(program, args, { env: environment, stdio: ['pipe', 'pipe', 'ignore'] });
   child.on('error', () => {});
   child.stdin.on('error', () => {});
@@ -214,7 +265,16 @@ export async function launchIsolatedBrowser({ directory, port, chromium, worker,
   try { await expectLine('ready'); }
   catch (error) { child.kill(); await done; throw error; }
   return { closed: done, focus: () => child.stdin.write('focus\n'), async open(ticket) {
+    if (!isToken(ticket)) throw new Error('invalid-browser-ticket');
     child.stdin.write(`${ticket}\n`);
     await expectLine('opened');
+    if (mode === 'normal-ready') void (async () => {
+      for (;;) {
+        const line = await iterator.next();
+        if (line.done) return;
+        if (line.value !== ADD_COMPUTER) throw new Error('invalid-browser-event');
+        onAction(ADD_COMPUTER);
+      }
+    })().catch(() => child.kill());
   }, async close() { child.stdin.end(); child.kill(); await done; } };
 }

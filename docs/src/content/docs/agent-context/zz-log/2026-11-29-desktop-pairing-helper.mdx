@@ -1,0 +1,22 @@
+---
+title: Cyberbaser desktop server and device setup
+description: Open a pinned server from the Linux app menu and carry the first-device claim directly to Obsidian.
+---
+
+The Linux **Cyberbaser** app menu entry opens the original wizard for a server that needs setup. With an updated trusted record, it opens an already running server directly to **Devices and agents** in a private Chromium profile. The private management socket issues a 60-second sign-in and the browser redeems it on that same connection. Normal mode has no GitHub proxy or reader forward. Closing the browser closes the connection and removes the profile.
+
+**Add this computer** is the only browser-to-helper action. The helper ignores page parameters, verifies the same server again, chooses a matching registered vault (or asks the owner), and checks the three bundled Obsidian plugin files against the installer's release digest. Then it asks the site app for an in-hand pairing code and separately asks the gatekeeper for a first-device claim. When a ring is already pinned, it retrieves only the public gatekeeper identity. The helper passes one link to the local Obsidian executable or Flatpak, not to the browser or a generic link opener. The gatekeeper claim never crosses site-app HTTP or its admin socket. This changes neither the site's publishing authority nor the plugin's PIN and recovery-kit requirements.
+
+## Adding an installed server
+
+The native **Add server** dialog accepts a record supplied by the trusted installer. The record binds the SSH host key, the site app's signing identity and repository, and the staged release digest. The TrueNAS variant also binds the Compose project, immutable image ID and both container IDs. The name shown in the dialog is not an identity check: the helper verifies the pinned host and a signed `normal-ready` proof before writing the owner-only record. It neither discovers new pins on the network nor replaces an existing record. The existing v1 record still works for first-run setup.
+
+The TrueNAS route uses the authorized LAN admin key and fixed `hold`, `stream`, `admin`, plugin-file and gatekeeper operations on one SSH connection. It does not use Tailscale SSH to reach the host's Docker engine, and it does not need port forwarding. The connector checks the expected Compose role, image, user and immutable container ID again on each operation; it runs the claim operation as the gatekeeper account, never the site-app account. The installer retains responsibility for supplying trusted pins and packaging a vetted Obsidian build. `packaging/build.js --obsidian-plugin` stages an explicit build into the release and reports the digest to pin.
+
+## Evidence and limits
+
+The final deterministic gate passed 15 tests and 218 assertions, with the appliance gate intentionally run separately. It recorded the browser bridge bytes and site-app admin requests, verified that no claim or composed link appeared there, and checked vault selection, private record creation, installer refusals and bad plugin hash refusal. The first appliance run timed out before the wizard reached Welcome. The fixture now waits for the Start setup button to be enabled before clicking.
+
+The appliance rerun passed both tests, with 79 assertions. On a disposable TrueNAS layout, the real wizard reached signed normal mode. A fresh desktop config imported a fixture record over OpenSSH with forwarding disabled, using its local admin key. A wrong gatekeeper container ID was refused. The compiled Chromium worker opened the signed-in console, its binding started the helper, and the helper copied the release bytes and produced one Obsidian link. The captured publisher identity matched the real fixture gatekeeper. Closing the console reaped the SSH connection and browser profile. The synthetic forge reported zero pushes. Both gates ran through `heavy-run`, separately.
+
+This is Linux fixture work, not a live install, release, or owner acceptance. Obsidian must already know the vault; a new folder can be opened as a vault in Obsidian and selected on retry. The appliance ran an inert bundled plugin fixture and captured the launch link without starting Obsidian. The app-menu entry and native dialogs are packaged, but the rehearsal drove the underlying installer flow and invoked the browser binding, not the real app-menu click or final console button. Real plugin delivery, Obsidian's first-time community-plugin prompt, Tailscale browser authorization and separately authorized installer delivery remain unverified.

@@ -274,8 +274,8 @@ test('inline review marks words without changing literal notation or inventing r
   const details = html.slice(html.indexOf('<section id="publication-review-details">'));
   expect(details).toContain('<details id="publication-previous-version"><summary>Pinned repository version</summary>');
   expect(details).toContain('<summary>Exact source and review details</summary>');
-  expect(details).toContain('<h3>Pinned repository version · exact source</h3><pre># Synthetic page\n\nThe old value.\n</pre>');
-  expect(details).toContain('<h3>Entire proposed version · exact source</h3><pre># Synthetic page\n\nThe new `{++literal++}` value.\n</pre>');
+  expect(details).toContain('<h3>Pinned repository version: exact source</h3><pre># Synthetic page\n\nThe old value.\n</pre>');
+  expect(details).toContain('<h3>Entire proposed version: exact source</h3><pre># Synthetic page\n\nThe new `{++literal++}` value.\n</pre>');
   expect(details).toContain('Authoritative exact operation');
   expect(html).not.toContain('Accept change'); expect(html).not.toContain('Reject change');
   expect(html).not.toContain('compares derived endpoint projections, not source-span mapping or authoring history');

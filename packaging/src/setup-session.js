@@ -3,6 +3,7 @@ import path from 'node:path';
 import { exactKeys, isToken, PROOF_PATH, token, verifySetupProof } from '../../apps/owner-alpha/src/setup-management.js';
 import { bridgeStream, githubConnect, socketBridge } from './setup-browser.js';
 import { setupProviders, setupRecord } from './setup-transport.js';
+import { addComputerAction, isFresh } from './setup-pair-computer.js';
 
 const seconds = (n) => n * 1000;
 
@@ -47,25 +48,43 @@ async function prove(session, record, browserStream = null) {
   } finally { clearTimeout(timer); if (!browserStream) stream.close(); }
 }
 
+// The trusted installer's Add server screen verifies the imported pins without
+// minting invitations, installing anything on the server, or opening HTTP.
+export async function verifyServerRecord(value, { runtime, providers = setupProviders(), signal = AbortSignal.timeout(180_000), onCheck = () => {} }) {
+  const record = setupRecord(value);
+  const directory = await mkdtemp(path.join(runtime, 'v-'));
+  let session;
+  try {
+    session = await providers[record.transport.provider].connect(record, { directory, signal, onCheck });
+    const proof = await prove(session, record);
+    if (signal.aborted || proof.mode !== 'normal-ready') throw new Error('server-not-ready');
+  } finally {
+    try { await session?.close(); }
+    finally { await rm(directory, { recursive: true, force: true }); }
+  }
+  return record;
+}
+
 // One explicit owner action = one attempt. A reconnect is a new action;
 // nothing here reconnects, falls back, or silently refreshes an invitation.
 export async function startServerSetup(value, { runtime, providers = setupProviders(), browser: launchBrowser,
   onCheck = () => {}, onState = () => {}, signal, clock = Date.now, intervalMs = seconds(4),
-  leaseMs = seconds(60 * 90), handoverMs = seconds(180), github = githubConnect }) {
+  leaseMs = seconds(60 * 90), handoverMs = seconds(180), github = githubConnect, desktop }) {
   const record = setupRecord(value);
   const directory = await mkdtemp(path.join(runtime, 's-'));
-  const cancel = new AbortController();
-  let session, browser, request, stopAccepting = [], closing, setupGeneration, gate = false;
+  const cancel = new AbortController(), actionScope = new AbortController();
+  let session, browser, invitation, stopAccepting = [], closing, setupGeneration, gate = false;
   let tickTimer, leaseTimer, connectTimer, resolveDone;
   const done = new Promise((resolve) => { resolveDone = resolve; });
   const close = (reason = 'disconnected') => closing ??= (async () => {
     gate = false;
+    actionScope.abort();
     clearTimeout(tickTimer); clearTimeout(leaseTimer); clearTimeout(connectTimer);
     signal?.removeEventListener('abort', abort);
     try {
       await browser?.close().catch(() => {});
       await Promise.allSettled(stopAccepting.map((stop) => stop()));
-      if (request && session) await session.admin({ ...request, action: 'revoke-setup' }).catch(() => {});
+      if (invitation && session) await session.admin({ ...invitation, action: 'revoke-setup' }).catch(() => {});
     } finally {
       cancel.abort();
       try { await session?.close(); }
@@ -83,8 +102,18 @@ export async function startServerSetup(value, { runtime, providers = setupProvid
     onState('verifying');
     const proof = await prove(session, record);
     setupGeneration = proof.generation;
-    if (proof.mode === 'normal-ready') { await close('complete'); return { done, close, focus() {} }; }
-    if (proof.mode !== 'setup') throw new Error('setup-switching');
+    const mode = proof.mode;
+    const normal = mode === 'normal-ready';
+    if (normal && record.version === 1) { await close('complete'); return { done, close, mode, focus() {} }; }
+    if (!normal && mode !== 'setup') throw new Error('setup-switching');
+    const request = (action) => ({ v: 1, action, id: record.id, port: record.port, generation: setupGeneration, requestId: token() });
+    const current = async (stream) => {
+      const peer = await prove(session, record, stream);
+      if (peer.generation !== setupGeneration || (normal && peer.mode !== 'normal-ready')) throw new Error('wrong-instance');
+      return peer;
+    };
+    const onAction = normal && desktop ? addComputerAction({ record, session, request, checkCurrent: current,
+      signal: actionScope.signal, clock, desktop }) : () => {};
     stopAccepting.push(await socketBridge(directory, 'browser.sock', (socket) => {
       if (!gate) return socket.destroy();
       const stream = session.openService('setup');
@@ -99,8 +128,7 @@ export async function startServerSetup(value, { runtime, providers = setupProvid
       socket.on('data', hold);
       // Prove this exact connection before writing even its first browser
       // byte. A legitimate restart may put a new generation at the same path.
-      void prove(session, record, stream).then((peer) => {
-        if (peer.generation !== setupGeneration) throw new Error('wrong-instance');
+      void current(stream).then(() => {
         if (!gate || socket.destroyed) { socket.destroy(); stream.close(); return; }
         socket.off('data', hold);
         for (const chunk of pending) stream.input.write(chunk);
@@ -111,20 +139,25 @@ export async function startServerSetup(value, { runtime, providers = setupProvid
         socket.destroy();
       });
     }));
-    stopAccepting.push(await socketBridge(directory, 'github.sock', github));
-    browser = await launchBrowser({ directory, port: record.port }); // blank until the admin reply passes validation
+    stopAccepting.push(await socketBridge(directory, 'github.sock', normal ? (socket) => socket.destroy() : github));
+    browser = await launchBrowser({ directory, port: record.port, mode, onAction: (payload) => {
+      if (!gate) return;
+      return onAction(payload);
+    } }); // blank until the admin reply passes validation
     if (cancel.signal.aborted) throw new Error('cancelled');
-    onState('starting-setup');
-    request = { v: 1, action: 'issue-setup', id: record.id, port: record.port, generation: setupGeneration, requestId: token() };
-    const reply = await session.admin(request);
-    if (!exactKeys(reply, 'ok,requestId,token,expiresAt') || reply.ok !== true || reply.requestId !== request.requestId
-      || !isToken(reply.token) || !Number.isSafeInteger(reply.expiresAt) || reply.expiresAt <= clock()
-      || reply.expiresAt - clock() > seconds(3600)) throw new Error('invitation-unavailable');
+    onState(normal ? 'opening-console' : 'starting-setup');
+    const envelope = request(normal ? 'issue-signin' : 'issue-setup');
+    if (!normal) invitation = envelope;
+    const reply = await session.admin(envelope);
+    if (!exactKeys(reply, 'ok,requestId,token,expiresAt') || reply.ok !== true || reply.requestId !== envelope.requestId
+      || !isToken(reply.token) || !isFresh(reply.expiresAt, clock(), seconds(normal ? 60 : 3600))) {
+      throw new Error(normal ? 'signin-unavailable' : 'invitation-unavailable');
+    }
     if (cancel.signal.aborted) throw new Error('cancelled');
     gate = true;
     await browser.open(reply.token);
     clearTimeout(connectTimer);
-    onState('working');
+    onState(normal ? 'console-open' : 'working');
     session.closed.then(() => { void close('dropped').catch(() => {}); });
     browser.closed.then(() => { void close('browser-closed').catch(() => {}); });
     leaseTimer = setTimeout(() => { void close('expired').catch(() => {}); }, leaseMs).unref();
@@ -135,7 +168,8 @@ export async function startServerSetup(value, { runtime, providers = setupProvid
         const current = await prove(session, record);
         if (closing) return;
         if (current.generation !== setupGeneration) return await close('wrong-instance');
-        if (current.mode === 'normal-ready') return await close('complete');
+        if (normal && current.mode !== 'normal-ready') return await close('wrong-instance');
+        if (!normal && current.mode === 'normal-ready') return await close('complete');
         if (current.mode === 'switching') {
           if (switchingAt === null) { switchingAt = clock(); onState('switching'); }
           if (clock() - switchingAt > handoverMs) return await close('handover-timeout');
@@ -144,7 +178,7 @@ export async function startServerSetup(value, { runtime, providers = setupProvid
       } catch { await close('dropped').catch(() => {}); }
     };
     tickTimer = setTimeout(() => { void tick(); }, intervalMs).unref();
-    return { done, close, focus: () => browser.focus?.() };
+    return { done, close, mode, focus: () => browser.focus?.() };
   } catch (error) {
     await close(signal?.aborted ? 'cancelled' : 'failed').catch(() => {});
     throw error;

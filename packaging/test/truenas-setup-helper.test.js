@@ -6,8 +6,11 @@ import { userInfo } from 'node:os';
 import path from 'node:path';
 import { PROOF_PATH, token, verifySetupProof } from '../../apps/owner-alpha/src/setup-management.js';
 import { launchIsolatedBrowser } from '../src/setup-browser.js';
-import { loadPairedSetupRecords } from '../src/setup-desktop.js';
+import { installServerRecord, loadPairedSetupRecords, readInstallerRecord } from '../src/setup-record-install.js';
 import { startServerSetup } from '../src/setup-session.js';
+import { discoverVaults, pluginDigest } from '../src/setup-vault.js';
+import { setupFromLink } from '../../apps/obsidian-cyberbaser/src/core/setup-link.js';
+import { plugin } from './setup-plugin-fixture.js';
 import { setupProviders, setupRecord } from '../src/setup-transport.js';
 import { trueNasSetupCommands } from '../src/setup-truenas.js';
 
@@ -46,6 +49,14 @@ test('TrueNAS pairing accepts only exact project, immutable image/container ID a
   }
   for (const altPort of [4317, 4518, 4519]) expect(() => setupRecord({ ...record, port: altPort })).toThrow('invalid-truenas-setup-port');
   expect(Object.keys(trueNasSetupCommands(app)).sort()).toEqual(['admin', 'hold', 'service']);
+  const paired = { ...record, version: 2, app: { ...app, publisherId: 'b'.repeat(64) },
+    repository: 'https://github.com/lab-owner/lab-notes.git', pluginSha256: pluginDigest(plugin) };
+  const commands = trueNasSetupCommands(setupRecord(paired).app);
+  expect(Object.keys(commands).sort()).toEqual(['admin', 'hold', 'plugin-main', 'plugin-manifest', 'plugin-style', 'ring-claim-open', 'ring-site', 'service']);
+  expect(commands['ring-claim-open']).toContain("'publisher' '65533:65530' '/opt/cyberbaser/bin/cyberbaser' 'publisher' 'ring-claim-open'");
+  expect(commands['plugin-main']).toContain("'node' '65532:65530' '/opt/cyberbaser/bin/cyberbaser' 'server' 'plugin-main'");
+  expect(() => setupRecord({ ...paired, app })).toThrow('invalid-truenas-app');
+  expect(() => setupRecord({ ...paired, app: { ...app, publisherId: app.containerId } })).toThrow('invalid-truenas-app');
 });
 
 function command(argv, { env = process.env, ms = 8000, input = 'ignore' } = {}) {
@@ -80,12 +91,13 @@ async function prepare(root) {
   const context = path.join(root, 'image'), dist = path.join(root, 'dist');
   const packaging = path.join(repo, 'packaging');
   const bin = path.join(context, 'cyberbaser');
-  const data = path.join(root, 'data');
-  await Promise.all([mkdir(context), mkdir(dist), mkdir(data), mkdir(path.join(root, 'relay'), { mode: 0o700 })]);
+  const data = path.join(root, 'data'), release = path.join(root, 'plugin-release');
+  await Promise.all([mkdir(context), mkdir(dist), mkdir(data), mkdir(release), mkdir(path.join(root, 'relay'), { mode: 0o700 })]);
+  for (const [name, bytes] of Object.entries(plugin)) await writeFile(path.join(release, name), bytes);
   await checked('compile candidate binary', ['/usr/bin/bwrap', '--die-with-parent', '--ro-bind', '/', '/', '--dev-bind', '/dev', '/dev',
     '--bind', root, root, '--overlay-src', packaging, '--tmp-overlay', packaging,
     '--bind', dist, path.join(packaging, 'dist'), '--setenv', 'TMPDIR', root, '--', process.execPath,
-    path.join(repo, 'packaging/build.js'), '--outfile', bin], { ms: 45_000 });
+    path.join(repo, 'packaging/build.js'), '--outfile', bin, '--obsidian-plugin', release], { ms: 45_000 });
   await Promise.all([copyFile(path.join(dist, 'render-offline'), path.join(context, 'render-offline')),
     copyFile(path.join(oneApp, 'container-init.sh'), path.join(context, 'container-init.sh'))]);
   for (const file of ['cyberbaser', 'render-offline', 'container-init.sh']) await chmod(path.join(context, file), 0o755);
@@ -193,7 +205,7 @@ async function sshFixture(root, commands, track) {
     const done = new Promise((resolve) => child.once('close', (status) => { children.delete(child); resolve(status); }));
     return { child, done };
   } });
-  return { children, providers, transport: { provider: 'ssh', host: '127.0.0.1', port: sshPort, login, hostKey, credential: 'agent' } };
+  return { children, providers, keyFile: key, transport: { provider: 'ssh', host: '127.0.0.1', port: sshPort, login, hostKey, credential: 'agent' } };
 }
 
 async function signedProof(containerId, record) {
@@ -227,6 +239,9 @@ async function driveBrowser(env) {
   const click = (sel, label = null) => evaluate(`Array.from(document.querySelectorAll(${JSON.stringify(sel)})).find(e=>!e.disabled&&e.offsetParent${label ? `&&e.textContent.trim()===${JSON.stringify(label)}` : ''})?.click()`);
   const step = (action) => click(`[data-action="${action}"]`);
   const state = (name) => has(name, `document.querySelector('#setup')?.dataset.step==='${name}'`);
+  // The title can paint before setup-start.js enables the button. A one-shot
+  // click while it is still disabled would silently do nothing.
+  await has('start available', 'document.querySelector("#setup-start button:enabled")');
   await click('#setup-start button');
   await state('welcome');
   await step('start');
@@ -251,7 +266,19 @@ async function driveBrowser(env) {
   await step('skip');
 }
 
-test.skipIf(process.env.CYBERBASER_TRUENAS_SETUP_TEST !== '1')('installed TrueNAS layout refuses wrong nodes and hands real Chromium to signed normal readiness', async () => {
+async function requestAddComputer(env) {
+  const id = await until('signed-in Devices console in disposable Chromium', async () => (await result(command(
+    ['/usr/bin/xdotool', 'search', '--onlyvisible', '--name', '^Devices and agents'], { env }))).text.split('\n').find((value) => /^\d+$/u.test(value)));
+  const xd = (...args) => checked('drive disposable console', ['/usr/bin/xdotool', ...args], { env, ms: 4000 });
+  await xd('windowfocus', id);
+  await xd('key', '--clearmodifiers', 'ctrl+l');
+  // S5 owns the actual button. Exercise the exact binding call here, with a
+  // malicious ignored payload so the fixture observes only the installed vault.
+  await xd('type', '--delay', '1', `javascript:void(window.cyberbaserDesktop(JSON.stringify({action:'add-this-computer',vault:'/untrusted'})))`);
+  await xd('key', '--clearmodifiers', 'Return');
+}
+
+test.skipIf(process.env.CYBERBASER_TRUENAS_SETUP_TEST !== '1')('installed TrueNAS layout hands over, verifies an Add server record, and opens signed-in console and Obsidian handoff without forwarding', async () => {
   if (await checked('verify cached base', docker('image', 'inspect', '--format', '{{.Id}}', base)) !== baseId) throw new Error('Cached base pin does not match');
   for (const name of [...containerNames, 'cb-managed-setup-init', 'cb-managed-setup-provision', 'cb-managed-setup-cleanup']) {
     if (await checkStatus(docker('container', 'inspect', name))) throw new Error('Fixture container name is already in use');
@@ -289,7 +316,10 @@ test.skipIf(process.env.CYBERBASER_TRUENAS_SETUP_TEST !== '1')('installed TrueNA
     const wrongImage = { ...app, imageId: baseId };
     const wrongRole = { ...app, containerId: publisherId };
     const missing = { ...app, project: 'ix-cb-managed-setup-absent' };
-    const ssh = await sshFixture(root, [app, wrongImage, wrongRole, missing].flatMap((target) => Object.values(trueNasSetupCommands(target))), track);
+    const pairedApp = { ...app, publisherId };
+    const wrongPublisher = { ...app, publisherId: 'e'.repeat(64) };
+    const ssh = await sshFixture(root, [app, wrongImage, wrongRole, missing, pairedApp, wrongPublisher]
+      .flatMap((target) => Object.values(trueNasSetupCommands(target))), track);
     const runtime = path.join(root, 'run'), config = path.join(root, 'config'), records = path.join(config, 'cyberbaser', 'servers');
     await mkdir(runtime, { mode: 0o700 });
     await mkdir(records, { recursive: true, mode: 0o700 });
@@ -368,6 +398,60 @@ test.skipIf(process.env.CYBERBASER_TRUENAS_SETUP_TEST !== '1')('installed TrueNA
     expect(await checkStatus(['/usr/bin/xdotool', 'search', '--onlyvisible', '--class', 'Chromium|Google-chrome|chrome'], { env: browserEnv })).toBe(false);
     expect(ssh.children.size).toBe(0);
     expect(await readdir(runtime)).toEqual([]);
+
+    // Simulate the trusted installer's one-time record delivery. The chosen
+    // desktop has no Cyberbaser record, but does have the LAN admin key and a
+    // registered vault. sshd has DisableForwarding yes for every connection.
+    const existingConfig = path.join(root, 'existing-desktop');
+    const obsidian = path.join(existingConfig, 'obsidian'), vault = path.join(root, 'lab-notes');
+    await mkdir(obsidian, { recursive: true, mode: 0o700 });
+    await mkdir(path.join(vault, '.obsidian'), { recursive: true, mode: 0o700 });
+    await writeFile(path.join(obsidian, 'obsidian.json'), JSON.stringify({ vaults: { fixture: { path: vault } } }));
+    await expect(loadPairedSetupRecords(existingConfig)).rejects.toMatchObject({ code: 'ENOENT' });
+    const enrollment = { ...pair, version: 2, repository: 'https://github.com/lab-owner/lab-notes.git',
+      pluginSha256: pluginDigest(plugin), app: pairedApp, transport: { ...ssh.transport, credential: 'key-file', keyFile: ssh.keyFile } };
+    const installerFile = path.join(root, 'trusted-server.json');
+    await writeFile(installerFile, JSON.stringify(enrollment), { mode: 0o600 });
+    await installServerRecord(await readInstallerRecord(installerFile), { configHome: existingConfig, runtime, providers: ssh.providers });
+    const [ready] = await loadPairedSetupRecords(existingConfig);
+    expect(ready).toEqual(enrollment);
+    expect(ssh.children.size).toBe(0);
+
+    const wrongControls = await mkdir(path.join(root, 'publisher-check'), { mode: 0o700 }).then(() => path.join(root, 'publisher-check'));
+    const verifiedNode = await ssh.providers.ssh.connect({ ...ready, app: wrongPublisher },
+      { directory: wrongControls, signal: AbortSignal.timeout(10_000), onCheck() {} });
+    try { await expect(verifiedNode.publisher('ring-claim-open')).rejects.toThrow('admin-unavailable'); }
+    finally { await verifiedNode.close(); }
+
+    const opened = [], notices = [];
+    const console = await startServerSetup(ready, { runtime, providers: ssh.providers, intervalMs: 1200,
+      signal: AbortSignal.timeout(30_000), browser: (args) => launchIsolatedBrowser({ ...args,
+        worker: [bin, 'server', 'browser-worker'], chromium: chromium.executablePath(), environment: browserEnv }),
+      desktop: { discoverVaults: () => discoverVaults({ home: root, configHome: existingConfig }),
+        chooseVault: async () => { throw new Error('sole vault should be selected'); },
+        openObsidian: async (link) => opened.push(link), notice: async (message) => notices.push(message) } });
+    cleanup.unshift(console.close);
+    expect(console.mode).toBe('normal-ready');
+    await requestAddComputer(browserEnv);
+    const link = await until('Obsidian handoff', () => {
+      if (notices.length) throw new Error(notices[0]);
+      return opened[0];
+    }, 12_000);
+    const uri = new URL(link), handoff = setupFromLink(Object.fromEntries(uri.searchParams));
+    expect(uri.hostname).toBe('cyberbaser-setup');
+    expect(uri.searchParams.get('vault')).toBe('fixture');
+    expect(handoff !== null && /^[a-f0-9]{64}$/u.test(handoff.claim)).toBe(true);
+    const expectedPublisher = await checked('read only the public publisher identity', exec('--user', '65533:65530',
+      'cb-managed-setup-publisher', installed, 'publisher', 'ring-site'));
+    expect(handoff.publisher).toBe(expectedPublisher);
+    for (const [name, bytes] of Object.entries(plugin)) expect(await readFile(path.join(vault, '.obsidian/plugins/cyberbaser', name))).toEqual(bytes);
+    expect(JSON.parse(await readFile(path.join(vault, '.obsidian/community-plugins.json'), 'utf8'))).toEqual(['cyberbaser']);
+    expect(opened).toHaveLength(1);
+    expect(notices).toEqual([]);
+    await console.close('browser-closed');
+    expect(ssh.children.size).toBe(0);
+    expect(await readdir(runtime)).toEqual([]);
+
     const report = JSON.parse(await checked('read synthetic forge effect counters', exec('cb-managed-setup-forge', 'curl', '-fs', `${fake}/_control/report`)));
     expect(report.polls).toEqual(['authorization_pending', 'ok']);
     expect(report.pushes).toEqual([]);

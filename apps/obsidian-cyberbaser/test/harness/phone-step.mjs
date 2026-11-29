@@ -164,8 +164,8 @@ async function main() {
     const qrPng = path.join(outDir, `${tag}-qr-element.png`);
     await ownerPage.locator('svg.pair-qr').screenshot({ path: qrPng });
     const link = decodePng(qrPng);
-    const code = (await ownerPage.textContent('.pair-code')).trim();
-    assert('the QR on the Devices page decodes to the pairing link', link === `obsidian://cyberbaser-pair?code=${encodeURIComponent(code)}`, { link });
+    const code = new URL(link).searchParams.get('code');
+    assert('the QR decodes to an Obsidian pairing link', new URL(link).host === 'cyberbaser-pair' && code?.startsWith('cb1.'), { link });
     const opened = await page.evaluate((url) => {
       const parsed = new URL(url);
       const params = { action: parsed.host, ...Object.fromEntries(parsed.searchParams) };
@@ -176,25 +176,16 @@ async function main() {
       return 'protocolHandlers';
     }, link);
     assert('Obsidian accepted the obsidian:// pairing link', opened !== null, { opened });
-    await page.waitForSelector('.cyberbaser-code', { timeout: 10_000 });
-    assert('the link opened pairing with the code filled in', (await page.inputValue('.cyberbaser-code')) === code);
+    await page.waitForSelector('.cyberbaser-pair-button', { timeout: 10_000 });
+    assert('the in-hand link does not show a code field', await page.locator('.cyberbaser-code').count() === 0);
     record.pairingLinkPath = opened;
     let t = now();
     await page.click('.cyberbaser-pair-button');
-    await page.waitForSelector('.cyberbaser-word-list', { timeout: 60_000 });
-    record.timings.codeToWordsMs = Math.round(now() - t);
-    const phoneWords = (await page.textContent('.cyberbaser-word-list')).split(' · ');
-    const state = await (await owner('/owner/devices/state')).json();
-    const pending = state.pairings.find((item) => item.state === 'awaiting');
-    assert('phone and node show the same four words', pending?.words.join(' ') === phoneWords.join(' '), { phoneWords, nodeWords: pending?.words });
-    assert('nothing enrolled before Confirm', !state.devices.some((device) => device.label === 'Test phone'));
-    await shot('1-pairing-words');
-    await ownerPage.waitForSelector('.pair-words', { timeout: 10_000 });
-    await shot('1b-node-devices-words', ownerPage);
-    t = now();
-    await ownerPage.click('.pair-live button:not(.quiet)'); // Confirm
     await page.waitForFunction(() => document.querySelector('.cyberbaser-message')?.textContent.startsWith('Paired.'), null, { timeout: 30_000 });
-    record.timings.confirmToPairedMs = Math.round(now() - t);
+    record.timings.tapToPairedMs = Math.round(now() - t);
+    assert('the in-hand link does not ask for words', await page.locator('.cyberbaser-word-list').count() === 0);
+    await ownerPage.getByRole('button', { name: 'Undo' }).waitFor({ timeout: 10_000 });
+    await shot('1b-node-devices-added', ownerPage);
     await shot('2-paired');
     const devices = (await (await owner('/owner/devices/state')).json()).devices;
     assert('device enrolled with full grants', devices.some((device) => device.label === 'Test phone' && device.grants.includes('publish')));

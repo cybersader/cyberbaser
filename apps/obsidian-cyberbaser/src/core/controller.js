@@ -59,6 +59,9 @@ const MESSAGES = Object.freeze({
   'ring-code-wrong-ring': 'That code is for a different site or key ring.',
   'ring-device-already-added': 'That device is already in your key ring.',
   'ring-last-device': 'You cannot remove the last device from your key ring.',
+  'ring-join-unavailable': 'The device invitation is no longer available. Open Add a phone again.',
+  'ring-join-unverified': 'This device request did not match your QR code. Nothing was added.',
+  'ring-claim-unconfirmed': "Couldn't confirm publishing setup with your server. Nothing can publish yet.",
   'ring-update-refused': 'The gatekeeper refused this key ring change. Refresh to see the current devices.',
   'ring-update-unconfirmed': 'This device could not confirm the key ring change. Refresh before trying again.',
   'approval-not-found': 'That approval is no longer waiting.',
@@ -158,7 +161,19 @@ export function createController({ client, store, signingStore = null, ringStore
   };
 
   const exposedRing = ring === null ? null : Object.freeze({ identity: ring.identity, bootstrap: ring.bootstrap,
-    beginJoin: ring.beginJoin, joinCode: ring.joinCode, refresh: ring.refresh, changePin: ring.changePin, add: ring.add, remove: ring.remove });
+    prepareClaim: (link, pin, tap) => ring.prepareClaim({ ...link, pin }, tap, () => pairInHand(link.code)),
+    bootstrapWithClaim: ring.bootstrapWithClaim, resumeClaim: ring.resumeClaim,
+    beginGuidedJoin: (link, pin, tap) => ring.beginGuidedJoin({ ...link, pin }, tap, () => pairInHand(link.code)),
+    requestComparison: ring.requestComparison, pendingComparisons: ring.pendingComparisons,
+    submitPhoneJoin: ring.submitPhoneJoin, openPhoneInvite: ring.openPhoneInvite, waitPhone: ring.waitPhone, addPhone: ring.addPhone,
+    beginJoin: ring.beginJoin, joinCode: ring.joinCode, refresh: ring.refresh, changePin: ring.changePin, add: ring.add,
+    addScanned: ring.addScanned, remove: ring.remove });
+  async function pairInHand(code) {
+    const current = await client.pair(code, { requireInHand: true });
+    if (!current.grants.includes('publish')) throw new NodeError('refused', 'not-paired');
+    await store.save(current);
+    pairing = current;
+  }
   return Object.freeze({
     ring: exposedRing,
     async paired() {

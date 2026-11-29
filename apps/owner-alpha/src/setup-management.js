@@ -108,7 +108,7 @@ export async function connectManagementSocket(directory, service) {
 
 // Public proof requests are bounded even on the private stream. No secrets are
 // used as URL parameters here, and arbitrary input is never signed.
-export async function startSetupManagement({ directory, port, setupFetch, links, complete }) {
+export async function startSetupManagement({ directory, port, setupFetch, links, complete, normalFetch = null, issueSignin = null, issuePairing = null }) {
   const { id, key } = await loadIdentity(directory);
   const origin = originFor(port), generation = token();
   let normal = false, window = 0, calls = 0;
@@ -132,15 +132,17 @@ export async function startSetupManagement({ directory, port, setupFetch, links,
       try {
         const req = JSON.parse(data.subarray(0, split).toString('utf8'));
         if (!exactKeys(req, 'v,action,id,port,generation,requestId') || req.v !== 1 || req.id !== id || req.port !== port
-          || req.generation !== generation || !isToken(req.requestId) || !['issue-setup', 'revoke-setup'].includes(req.action)) {
+          || req.generation !== generation || !isToken(req.requestId) || !['issue-setup', 'revoke-setup', 'issue-signin', 'issue-pairing'].includes(req.action)) {
           return socket.end(JSON.stringify({ ok: false }));
         }
         if (req.action === 'revoke-setup') return socket.end(JSON.stringify({ ok: true, revoked: links.revoke(req.requestId) }));
-        if (mode() !== 'setup' || issuedRequests.has(req.requestId) || issuedRequests.size >= 8192) {
+        const issue = req.action === 'issue-setup' ? mode() === 'setup' && links.issue
+          : mode() === 'normal-ready' && (req.action === 'issue-signin' ? issueSignin : issuePairing);
+        if (typeof issue !== 'function' || issuedRequests.has(req.requestId) || issuedRequests.size >= 8192) {
           return socket.end(JSON.stringify({ ok: false }));
         }
         issuedRequests.add(req.requestId);
-        const issued = links.issue(req.requestId);
+        const issued = issue(req.requestId);
         socket.end(JSON.stringify({ ok: true, requestId: req.requestId, ...issued }));
       } catch { socket.end(JSON.stringify({ ok: false })); }
     });
@@ -180,12 +182,27 @@ export async function startSetupManagement({ directory, port, setupFetch, links,
         return Response.json({ ...proof, signature: sign(null, statement(proof), key).toString('base64url') },
           { headers: { 'Cache-Control': 'no-store' } });
       }
-      if (normal && url.pathname !== '/setup') return new Response(null, { status: 404 });
+      if (normal) return normalFetch === null ? new Response(null, { status: 404 }) : normalFetch(request);
       return setupFetch(request); // exact original Host / Origin / session / CSRF rules
     } });
     await chmod(servicePath, 0o600);
   } catch (error) { await close(); throw error; }
-  return Object.freeze({ markNormal() { if (!complete()) throw new Error('setup-incomplete'); normal = true; }, close });
+  return Object.freeze({
+    markNormal(runtime = null) {
+      if (!complete() || normal) throw new Error('setup-incomplete');
+      // Warm setup keeps this socket and its verified identity through the
+      // handover. Switch all the handlers together only after recovery.
+      if (runtime !== null) {
+        if (![runtime.managementFetch, runtime.issueManagedSignin, runtime.issuePairing].every((handler) => typeof handler === 'function')) {
+          throw new Error('normal-management-unavailable');
+        }
+        normalFetch = runtime.managementFetch;
+        issueSignin = runtime.issueManagedSignin;
+        issuePairing = runtime.issuePairing;
+      }
+      normal = true;
+    }, close,
+  });
 }
 
 // The fixed remote connector is a byte stream adapter, not a shell or port router.

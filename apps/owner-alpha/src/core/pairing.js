@@ -5,8 +5,8 @@ import { OWNER_GRANTS } from './grants.js';
 
 // Pairing a phone or agent: the owner picks what it may do, the node issues a
 // five-minute, one-use code, the device proves it holds that code and its new
-// key over an authenticated Iroh connection, both sides show four words, and
-// only the owner's Confirm enrols the key with exactly the picked grants.
+// key over an authenticated Iroh connection. A QR/link in hand enrols with
+// the original grants on proof; an agent also needs the owner's comparison.
 
 export const PAIRING_CODE_TTL_MS = 5 * 60_000;
 export const PAIRING_CONFIRM_WINDOW_MS = 5 * 60_000;
@@ -125,6 +125,21 @@ export function createPairingManager({ ownerId, store, clock = Date.now, random 
     });
   }
 
+  async function enroll(record) {
+    record.state = 'confirming';
+    clearTimeout(record.timer);
+    try {
+      const entry = await store.enrol({ kind: record.kind, label: record.label, grants: [...record.grants],
+        publicKey: record.devicePublicKey, irohNodeId: record.clientEndpointId });
+      record.keyId = entry.keyId;
+      settle(record, { ok: true, keyId: entry.keyId, grants: [...record.grants] });
+      return Object.freeze({ keyId: entry.keyId });
+    } catch {
+      settle(record, { ok: false });
+      refuse();
+    }
+  }
+
   return Object.freeze({
     attachNode({ nodeId, ticket }) {
       if (!isIrohNodeId(nodeId) || typeof ticket !== 'string') throw new TypeError('invalid node identity');
@@ -132,17 +147,18 @@ export function createPairingManager({ ownerId, store, clock = Date.now, random 
     },
     available: () => node !== null,
 
-    start({ kind, access, label }) {
+    start({ kind, access, label, confirm = kind === 'owner-device' ? 'in-hand' : 'words' }) {
       const at = now();
       sweep(at);
       const grants = ACCESS_CHOICES[kind]?.[access];
       if (!node || !Object.hasOwn(ACCESS_CHOICES, kind) || !Object.hasOwn(ACCESS_CHOICES[kind], access) || !grants
-        || !boundedText(label, 64)) refuse();
-      if ([...pairings.values()].filter((record) => record.state === 'open' || record.state === 'awaiting').length >= MAX_OPEN_PAIRINGS) refuse();
+        || !boundedText(label, 64) || !['words', 'in-hand'].includes(confirm)
+        || (kind === 'agent' && confirm !== 'words')) refuse();
+      if ([...pairings.values()].filter((record) => ['open', 'awaiting', 'confirming'].includes(record.state)).length >= MAX_OPEN_PAIRINGS) refuse();
       const enrollmentId = random(16).toString('hex');
       const secret = Buffer.from(random(32));
       if (!HEX32.test(enrollmentId) || secret.length !== 32 || pairings.has(enrollmentId)) refuse();
-      const record = { enrollmentId, kind, access, label, grants: Object.freeze([...grants]), secret,
+      const record = { enrollmentId, kind, access, label, confirm, grants: Object.freeze([...grants]), secret,
         expiresAt: at + PAIRING_CODE_TTL_MS, state: 'open', waiters: [], timer: null };
       pairings.set(enrollmentId, record);
       return Object.freeze({ enrollmentId, expiresAt: record.expiresAt,
@@ -151,13 +167,13 @@ export function createPairingManager({ ownerId, store, clock = Date.now, random 
 
     // Called by the carrier with the authenticated remote endpoint ID. The
     // first attempt uses the code up, whether or not it is valid.
-    attempt(clientEndpointId, message) {
+    async attempt(clientEndpointId, message) {
       const at = now();
       sweep(at);
       const request = plainData(message, ['enrollmentId', 'devicePublicKey', 'mac', 'signature']);
       const record = request && typeof request.enrollmentId === 'string' ? pairings.get(request.enrollmentId) : null;
       if (!record || !node || !isIrohNodeId(clientEndpointId)) refuse();
-      if (record.state !== 'open' || at >= record.expiresAt) { settle(record, { ok: false }); refuse(); }
+      if (record.state !== 'open' || at >= record.expiresAt) refuse();
       const secret = record.secret;
       record.state = 'used';
       const publicKeyBytes = decodeBase64(request.devicePublicKey, 32);
@@ -177,6 +193,10 @@ export function createPairingManager({ ownerId, store, clock = Date.now, random 
       record.state = 'awaiting';
       record.clientEndpointId = clientEndpointId;
       record.devicePublicKey = request.devicePublicKey;
+      if (record.confirm === 'in-hand') {
+        await enroll(record);
+        return Object.freeze({ words: null });
+      }
       record.words = Object.freeze(pairingWords(transcript));
       record.confirmBy = at + PAIRING_CONFIRM_WINDOW_MS;
       record.timer = setTimeout(() => settle(record, { ok: false }), PAIRING_CONFIRM_WINDOW_MS);
@@ -204,30 +224,19 @@ export function createPairingManager({ ownerId, store, clock = Date.now, random 
         settle(record, { ok: false });
         refuse();
       }
-      record.state = 'confirming';
-      try {
-        const entry = await store.enrol({ kind: record.kind, label: record.label, grants: [...record.grants],
-          publicKey: record.devicePublicKey, irohNodeId: record.clientEndpointId });
-        record.keyId = entry.keyId;
-        record.state = 'awaiting';
-        settle(record, { ok: true, keyId: entry.keyId, grants: [...record.grants] });
-        return Object.freeze({ keyId: entry.keyId });
-      } catch {
-        record.state = 'awaiting';
-        settle(record, { ok: false });
-        refuse();
-      }
+      return enroll(record);
     },
 
     cancel(enrollmentId) {
       const record = typeof enrollmentId === 'string' ? pairings.get(enrollmentId) : null;
-      if (!record) refuse();
+      if (!record || !['open', 'awaiting'].includes(record.state)) refuse();
       settle(record, { ok: false });
     },
 
-    list() {
+    list({ includeEnrolled = false } = {}) {
       sweep(clock());
-      return [...pairings.values()].filter((record) => record.state !== 'closed' && record.state !== 'enrolled').map(view);
+      return [...pairings.values()].filter((record) => record.state !== 'closed'
+        && (record.state !== 'enrolled' || includeEnrolled)).map(view);
     },
     get: (enrollmentId) => (pairings.has(enrollmentId) ? view(pairings.get(enrollmentId)) : null),
   });

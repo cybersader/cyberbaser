@@ -101,3 +101,7 @@
 @keyframes cyberbaser-spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .cyberbaser-spinner { animation-duration: 2.4s; } }
 .cyberbaser-notice-actions { display: flex; gap: var(--size-4-2); margin-top: var(--size-4-2); }
+
+/* Guided setup keeps the ordinary Obsidian modal and button treatment. */
+.cyberbaser-pin-field { display: grid; gap: .25rem; margin-block: .75rem; }
+.cyberbaser-pair-qr { display: block; max-inline-size: 100%; block-size: auto; margin: .75rem auto; }

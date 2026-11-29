@@ -3,14 +3,19 @@ import { exactKeys } from '../../apps/owner-alpha/src/setup-management.js';
 export const TRUENAS_SETUP_PORT = 4517;
 const projectName = /^[a-z0-9][a-z0-9_-]{0,62}$/u;
 const digest = /^[a-f0-9]{64}$/u;
+const installed = '/opt/cyberbaser/bin/cyberbaser';
 const actions = Object.freeze({ hold: 'hold', service: 'stream', admin: 'admin' });
+const pluginActions = Object.freeze({ 'plugin-manifest': 'plugin-manifest', 'plugin-main': 'plugin-main', 'plugin-style': 'plugin-style' });
 
 // Trusted installation data only. These are identities, not execution options.
-export function trueNasSetupApp(app) {
-  if (!exactKeys(app, 'kind,project,imageId,containerId') || app.kind !== 'truenas'
+export function trueNasSetupApp(app, paired = app?.publisherId !== undefined) {
+  if (!exactKeys(app, paired ? 'kind,project,imageId,containerId,publisherId' : 'kind,project,imageId,containerId') || app.kind !== 'truenas'
       || typeof app.project !== 'string' || !projectName.test(app.project)
       || typeof app.imageId !== 'string' || !app.imageId.startsWith('sha256:') || !digest.test(app.imageId.slice(7))
-      || typeof app.containerId !== 'string' || !digest.test(app.containerId)) throw new Error('invalid-truenas-app');
+      || typeof app.containerId !== 'string' || !digest.test(app.containerId)
+      || (paired && (typeof app.publisherId !== 'string' || !digest.test(app.publisherId) || app.publisherId === app.containerId))) {
+    throw new Error('invalid-truenas-app');
+  }
   return Object.freeze({ ...app });
 }
 
@@ -24,23 +29,28 @@ set -euo pipefail
 unset DOCKER_CONTEXT DOCKER_HOST DOCKER_API_VERSION DOCKER_TLS DOCKER_TLS_VERIFY DOCKER_CERT_PATH
 engine=(/usr/bin/docker --host=unix:///var/run/docker.sock)
 if [[ ! -w /var/run/docker.sock ]]; then engine=(/usr/bin/sudo -n -- "\${engine[@]}"); fi
-project=$1 image=$2 id=$3 action=$4
-# Include stopped containers: an old node with the same selector is ambiguity,
-# not permission to choose the newer one. One full ID plus newline is 65 bytes.
+project=$1 image=$2 id=$3 role=$4 runas=$5
+shift 5
+# Include stopped containers. One full ID plus newline is 65 bytes.
 match=$(/usr/bin/timeout 4 "\${engine[@]}" container ls --all --quiet --no-trunc \\
-  --filter "label=com.docker.compose.project=$project" --filter label=com.docker.compose.service=node | /usr/bin/head -c 131)
+  --filter "label=com.docker.compose.project=$project" --filter "label=com.docker.compose.service=$role" | /usr/bin/head -c 131)
 [[ $match == "$id" ]]
 observed=$(/usr/bin/timeout 4 "\${engine[@]}" container inspect --format \\
   '{{.Id}} {{.Image}} {{.State.Status}} {{.Config.User}} {{index .Config.Labels "com.docker.compose.project"}} {{index .Config.Labels "com.docker.compose.service"}}' \\
   "$id" | /usr/bin/head -c 512)
-[[ $observed == "$id $image running 65532:65530 $project node" ]]
-# No lookup by mutable name after this point. If removed between inspect and
-# exec the full ID fails instead of selecting a replacement at the old name.
-exec "\${engine[@]}" exec --interactive --user 65532:65530 "$id" /opt/cyberbaser/bin/cyberbaser server "$action"
+[[ $observed == "$id $image running $runas $project $role" ]]
+# No lookup by mutable name after this point. Replacement fails on the full ID.
+exec "\${engine[@]}" exec --interactive --user "$runas" "$id" "$@"
 `;
 
 export function trueNasSetupCommands(app) {
-  const { project, imageId, containerId } = trueNasSetupApp(app);
-  return Object.freeze(Object.fromEntries(Object.entries(actions).map(([operation, action]) =>
-    [operation, `/usr/bin/bash -c ${[SELECT_AND_EXEC, 'cyberbaser-truenas-setup', project, imageId, containerId, action].map(quote).join(' ')}`])));
+  const { project, imageId, containerId, publisherId } = trueNasSetupApp(app);
+  const call = (id, role, user, ...args) => `/usr/bin/bash -c ${[SELECT_AND_EXEC, 'cyberbaser-truenas-setup', project, imageId, id, role, user, installed, ...args].map(quote).join(' ')}`;
+  const node = (action) => call(containerId, 'node', '65532:65530', 'server', action);
+  const publisher = (action) => call(publisherId, 'publisher', '65533:65530', 'publisher', action);
+  const commands = Object.fromEntries(Object.entries(actions).map(([operation, action]) => [operation, node(action)]));
+  if (publisherId) Object.assign(commands,
+    Object.fromEntries(Object.entries(pluginActions).map(([operation, action]) => [operation, node(action)])),
+    { 'ring-claim-open': publisher('ring-claim-open'), 'ring-site': publisher('ring-site') });
+  return Object.freeze(commands);
 }

@@ -2,9 +2,10 @@
 // trust anchor, a clock, or recovery observations. The checkpoint is kept out
 // of restores of the ordinary history directory.
 import { spawn } from 'node:child_process';
-import { randomBytes } from 'node:crypto';
+import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { constants } from 'node:fs';
-import { open, realpath } from 'node:fs/promises';
+import { open, realpath, unlink } from 'node:fs/promises';
+import { ringClaimText } from '../../../../packages/signed-intent/src/ring-claim.js';
 import path from 'node:path';
 import { admitApproval, createNonceBook, signStatement } from '../../../../packages/signed-intent/src/index.js';
 import { ringEntryHash, verifyRing } from '../../../../packages/signed-intent/src/ring.js';
@@ -70,6 +71,7 @@ export async function createOwnerRing({ directory, checkpointDirectory, uid = pr
   const publisher = owner.publisher;
   const historyFile = path.join(directory, RING_FILES.history);
   const checkpointFile = path.join(checkpointDirectory, RING_FILES.checkpoint);
+  const claimFile = path.join(checkpointDirectory, 'first-device-claim.json');
   const nonces = createNonceBook({ random });
 
   async function readCheckpoint() {
@@ -99,6 +101,56 @@ export async function createOwnerRing({ directory, checkpointDirectory, uid = pr
     return withHistory ? { state: folded.state, entries } : folded.state;
   }
 
+  async function removeClaim() {
+    await unlink(claimFile).catch((error) => { if (error.code !== 'ENOENT') throw error; });
+    const parent = await open(checkpointDirectory, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
+    try { await parent.sync(); } finally { await parent.close(); }
+  }
+
+  async function openClaim() {
+    return exclusive(async () => {
+      if (await readCheckpoint() !== null) throw ringRefusal('genesis-already-pinned');
+      if (await readPrivate(historyFile, uid) !== null) throw ringRefusal('ring-checkpoint-missing');
+      if ((await owner.owners()).keys.length !== 0) throw ringRefusal('legacy-keys-present');
+      const secret = Buffer.from(random(32));
+      if (secret.length !== 32) unsafe();
+      const claim = secret.toString('hex');
+      const key = createHash('sha256').update(secret).digest('hex');
+      secret.fill(0);
+      const expiresAt = now() + 30 * 60_000;
+      if (!isTime(expiresAt)) unsafe();
+      await writePrivate(claimFile, { v: 1, publisher, key, expiresAt, failures: 0 }, { durable: true });
+      return { publisher, claim, expiresAt };
+    });
+  }
+
+  async function claimRing(history, mac) {
+    return exclusive(async () => {
+      const checkpoint = await readCheckpoint();
+      if (checkpoint !== null) throw ringRefusal('genesis-already-pinned');
+      const claim = await readPrivate(claimFile, uid);
+      if (claim === null) throw ringRefusal('claim-not-open');
+      if (claim.v !== 1 || claim.publisher !== publisher || !isHash(claim.key) || !isTime(claim.expiresAt)
+        || !isTime(claim.failures) || claim.failures >= 5) unsafe();
+      if (now() >= claim.expiresAt) {
+        await removeClaim();
+        throw ringRefusal('claim-expired');
+      }
+      const genesis = history?.length === 1 && history[0]?.kind === 'genesis' ? history[0] : null;
+      let pin = null;
+      try { if (genesis !== null) pin = await ringEntryHash(genesis); } catch { /* malformed proof */ }
+      const expected = pin === null ? null : createHmac('sha256', Buffer.from(claim.key, 'hex'))
+        .update(ringClaimText(publisher, pin)).digest();
+      if (!isHash(mac) || expected === null || !timingSafeEqual(Buffer.from(mac, 'hex'), expected)) {
+        if (++claim.failures >= 5) await removeClaim();
+        else await writePrivate(claimFile, claim, { durable: true });
+        throw ringRefusal('claim-invalid-proof');
+      }
+      if (!Array.isArray(genesis.body?.policy?.sites) || !genesis.body.policy.sites.includes(publisher)) throw ringRefusal('claim-wrong-site');
+      return installHistory(history, pin);
+    });
+  }
+
   async function installHistory(history, pin) {
     if (!validHistory(history)) throw ringRefusal('invalid-history');
     const source = JSON.stringify(history, null, 2);
@@ -125,6 +177,7 @@ export async function createOwnerRing({ directory, checkpointDirectory, uid = pr
       await writePrivate(checkpointFile, { v: 1, publisher, head, observations: [...observations] }, { durable: true });
     }
     await writePrivate(historyFile, entries, { durable: true });
+    await removeClaim();
     return { head, pendingRecovery };
   }
 
@@ -138,6 +191,21 @@ export async function createOwnerRing({ directory, checkpointDirectory, uid = pr
 
   return Object.freeze({
     publisher,
+    openClaim,
+    claimRing,
+    async ringClaim({ history, mac }) {
+      try {
+        return await claimRing(history, mac);
+      } catch (error) {
+        const reason = error?.details?.reason;
+        if (!['claim-not-open', 'claim-expired', 'claim-invalid-proof', 'claim-wrong-site', 'genesis-already-pinned'].includes(reason)) throw error;
+        // The relay cannot invent a refusal and make the device discard its
+        // pending key. Replays are bound to this candidate's proof.
+        const genesis = await ringEntryHash(history[0]).catch(() => null);
+        const body = { v: 1, kind: 'owner-ring-claim-refusal', publisher, genesis, mac, reason };
+        return { body, signature: signStatement(body, owner.seed) };
+      }
+    },
     challenge: () => exclusive(async () => {
       const { head } = await current();
       const clock = now();
