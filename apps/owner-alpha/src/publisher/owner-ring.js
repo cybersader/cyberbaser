@@ -240,11 +240,13 @@ export async function createOwnerRing({ directory, checkpointDirectory, uid = pr
       return { entries: page };
     }),
     status: () => exclusive(async () => {
+      let ringState = 'pinned';
       const state = await current().catch((error) => {
-        if (error.code === 'owner-approval-invalid') return null;
-        throw error;
+        if (error.code !== 'owner-approval-invalid') throw error;
+        ringState = error.details?.reason === 'ring-not-enrolled' ? 'uninitialized' : 'unavailable';
+        return null;
       });
-      return { publisher, identity: 'ring', devices: state?.devices.length ?? 0, recovery: state !== null,
+      return { publisher, identity: 'ring', ringState, devices: state?.devices.length ?? 0, recovery: state !== null,
         enrollmentOpen: false, ...(state === null ? {} : { head: state.head, pendingRecovery: state.pendingRecovery }) };
     }),
     async list() {

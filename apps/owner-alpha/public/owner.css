@@ -1263,6 +1263,16 @@ body.save-page :focus-visible { outline: 2px solid var(--sp-acc); outline-offset
 .devices-section { margin-top: 2.5rem; }
 .devices-section:first-of-type { margin-top: 1.5rem; }
 .devices-empty { margin: 0; color: var(--dev-muted); }
+.publishing-setup {
+  padding: 1.25rem; border: 1px solid var(--dev-line); border-radius: 0.75rem; background: var(--dev-sheet);
+}
+.publishing-setup p { margin: 0; line-height: 1.5; }
+.publishing-setup button { margin-top: 1rem; }
+.publishing-setup button + p:not([hidden]) { margin-top: 0.75rem; }
+.device-phone-link { display: inline-block; padding: 0.5rem 0; font-weight: 650; }
+.device-pair-options { margin-top: 0.75rem; }
+.device-pair-options summary { cursor: pointer; color: var(--dev-muted); }
+.device-pair-options form { margin-top: 0.75rem; }
 .device-list { margin: 0; padding: 0; list-style: none; border-top: 1px solid var(--dev-line); }
 .device-row { display: flex; align-items: center; gap: 1rem; padding: 0.85rem 0; border-bottom: 1px solid var(--dev-line); }
 .device-name { display: grid; gap: 0.15rem; flex: 1; min-width: 0; }

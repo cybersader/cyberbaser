@@ -103,13 +103,14 @@ test('public client bootstrap pins one genesis and never sends a recovery secret
   expect(await f.service.ownerKeys.enrollmentDisplay()).toBeNull();
   expect(await importCli(publicHandoff.fingerprint)).toMatchObject({ ringId: publicHandoff.fingerprint, seq: 0 });
   expect([...lines, ...f.logs].join('\n')).not.toContain(recoveryKit);
-  expect(await ownerRequest({ socketPath: f.socketPath, op: 'status' })).toMatchObject({ identity: 'ring', devices: 1, enrollmentOpen: false });
+  expect(await ownerRequest({ socketPath: f.socketPath, op: 'status' })).toMatchObject({ identity: 'ring', ringState: 'pinned', devices: 1, enrollmentOpen: false });
   await refuses(importCli(publicHandoff.fingerprint), 'already-pinned');
 });
 
 test('first-device claim is private, expiring, replaceable and cannot be used for a substituted genesis', async () => {
   const f = await fixture();
   const ring = f.service.ownerKeys;
+  expect(await ownerRequest({ socketPath: f.socketPath, op: 'status' })).toMatchObject({ identity: 'ring', ringState: 'uninitialized' });
   const stamp = async (claim, history = f.genesis) => ringClaimMac(claim, ring.publisher, await ringEntryHash(history[0]));
   const replace = (policy) => append([], f.tablet, 'genesis', { device: f.tablet.ringKey, recoveryKey: f.kit.ringKey.publicKey, policy });
   await expect(ownerRequest({ socketPath: f.socketPath, op: 'ring-claim-open' })).rejects.toMatchObject({ code: 'owner-invalid-request' });
@@ -220,6 +221,7 @@ test('an older history restored before restart cannot publish or lower the retai
   const restarted = await f.start();
   await refuses(restarted.gate.authorize(previouslySigned, TARGET), 'ring-rollback');
   await refuses(restarted.ownerKeys.challenge(), 'ring-rollback');
+  expect(await ownerRequest({ socketPath: f.socketPath, op: 'status' })).toMatchObject({ identity: 'ring', ringState: 'unavailable' });
   await refuses(restarted.ownerKeys.importHistory(f.genesis), 'rollback');
   expect(await readFile(checkpointFile, 'utf8')).toBe(pinned);
   const next = await append(both, f.tablet, 'remove-device', { keyId: f.phone.keyId });

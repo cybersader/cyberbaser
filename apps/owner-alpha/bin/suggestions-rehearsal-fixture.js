@@ -226,8 +226,12 @@ async function assertLocalAgentConfiguration(fixture) {
 }
 
 // renderer: null builds through the renderer the fixture config selects (the owner's slot).
-export async function startSuggestionsRehearsal(fixture, { renderer = createRehearsalRenderer(), simulatedRender = false, readAuthoringNote, publisherSigning = null } = {}) {
+export async function startSuggestionsRehearsal(fixture, { renderer = createRehearsalRenderer(), simulatedRender = false,
+  readAuthoringNote, publisherSigning = null, preparePublisher, pairingClock } = {}) {
   if (simulatedRender) await assertLocalAgentConfiguration(fixture);
+  // The ring walkthrough supplies its own gatekeeper with a file-only forge.
+  // Keep the ordinary rehearsal's no-publisher containment check above intact.
+  if (preparePublisher !== undefined) await preparePublisher(fixture);
   // The site manifest hashes actual runtime resources. Copy, never symlink,
   // this small code/resource closure into the owned runtime project.
   for (const relative of ['apps/owner-alpha/src', 'apps/owner-alpha/public', 'renderers/quartz-cyberbase',
@@ -261,7 +265,7 @@ export async function startSuggestionsRehearsal(fixture, { renderer = createRehe
   const ready = (config) => assertCheckoutReady(config, { git: policyGit });
   const rebuild = ({ config }) => rebuildOwnerSite({ config, projectRoot: fixture.projectRoot, renderer }, { assertCheckoutReady: ready });
   const simulated = (stage, value) => ({ ...value, synthetic: true, evidence: `local-rehearsal-simulated-${stage}; no deployment or live verification` });
-  const runtime = await runOwnerAlphaServer({ configFile: fixture.configFile, projectRoot: fixture.projectRoot, publisherSigning,
+  const runtime = await runOwnerAlphaServer({ configFile: fixture.configFile, projectRoot: fixture.projectRoot, publisherSigning, pairingClock,
     ...(readAuthoringNote === undefined ? {} : { readAuthoringNote,
       // Publication reads the same disposable checkout through the policy seam.
       createPublication: (input) => createOwnerPublicationRuntime({ ...input, git: reviewGit, checkoutReady: ready,
@@ -332,7 +336,7 @@ export async function startSuggestionsRehearsal(fixture, { renderer = createRehe
         ]) body = body.replaceAll(before, after);
         const proposalPage = body.includes('class="rv-doc');
         const notice = proposalPage
-          ? `<aside class="rehearsal-notice proposal-rehearsal-notice" aria-label="Synthetic rehearsal"><span>Rehearsal · ${simulatedRender ? 'Build and publication simulated' : 'Deployment and live checks simulated'}. No public changes.</span><button type="button" data-dismiss-rehearsal aria-label="Dismiss rehearsal notice">×</button></aside>`
+          ? `<aside class="rehearsal-notice proposal-rehearsal-notice" aria-label="Synthetic rehearsal"><span>Rehearsal: ${simulatedRender ? 'Build and publication simulated' : 'Deployment and live checks simulated'}. No public changes.</span><button type="button" data-dismiss-rehearsal aria-label="Dismiss rehearsal notice">×</button></aside>`
           : simulatedRender
             ? '<aside class="owner-shell rehearsal-notice"><strong>Disposable agent proposal rehearsal.</strong> Real signed submission, review, exact change, commit and push to a local bare remote. Build, deployment, live confirmation and rebuild are simulated. No public site changes.</aside>'
             : '<aside class="owner-shell rehearsal-notice"><strong>Disposable suggestions rehearsal.</strong> Real local render, review, exact change, commit and push to a local bare remote. Deployment and live confirmation are simulated. No public site changes.</aside>';
@@ -345,7 +349,8 @@ export async function startSuggestionsRehearsal(fixture, { renderer = createRehe
             : body.replace(/(<body[^>]*>)/u, `$1${notice}`);
         return new Response(labelledBody, { status: result.status, headers });
       };
-      Object.defineProperties(labelled, { bootstrapToken: { value: handler.bootstrapToken }, issueBootstrap: { value: handler.issueBootstrap } });
+      Object.defineProperties(labelled, Object.fromEntries(['bootstrapToken', 'issueBootstrap', 'hasOwnerSession', 'managementFetch', 'issueManagedSignin']
+        .map((name) => [name, Object.getOwnPropertyDescriptor(handler, name)])));
       return labelled;
     },
   });

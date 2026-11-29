@@ -1721,27 +1721,45 @@ ${accessField}
 <div id="pair-live" class="pair-live" hidden aria-live="polite"></div>`;
 }
 
-function devicesPage({ csrfToken, devices, reachable, linking = false }) {
+function publishingSetupCard({ reachable }) {
+  return `<section class="devices-section publishing-setup" aria-labelledby="publishing-setup-heading">
+<h2 id="publishing-setup-heading">Publishing isn't set up yet</h2>
+${reachable ? `<div id="publishing-setup-desktop" hidden>
+<p>Add this computer to approve changes. Nothing publishes until you approve it in Obsidian.</p>
+<button type="button" id="add-this-computer">Add this computer</button>
+<p id="publishing-setup-error" class="devices-empty" role="status" hidden></p>
+</div>
+<p id="publishing-setup-browser">Open the Cyberbaser app on your computer to set up publishing. <a href="https://cybersader.github.io/cyberbaser/design/owner-identity/#set-up-a-device-in-obsidian">How</a></p>`
+    : '<p>Pairing is not available right now. Open the Cyberbaser app on your computer and try again when the server is reachable.</p>'}
+</section>`;
+}
+
+function devicesPage({ csrfToken, devices, reachable, linking = false, ringState = null }) {
   const active = devices.filter((device) => !device.revoked);
   const revoked = devices.filter((device) => device.revoked);
   const list = active.length === 0
-    ? '<p class="devices-empty">Nothing paired yet. Pair an agent or phone below.</p>'
+    ? `<p class="devices-empty">${ringState === null ? 'Nothing paired yet. Pair an agent or phone below.' : 'No devices paired to this site yet.'}</p>`
     : `<ul class="device-list" id="device-list">${active.map(deviceRow).join('')}</ul>`;
+  const setup = ringState === 'uninitialized';
+  const groups = `<section class="devices-section" aria-labelledby="paired-heading"><h2 id="paired-heading">Paired</h2><div id="device-list-slot">${list}</div>
+${revoked.length ? `<details class="revoked-list"><summary>Revoked (${revoked.length})</summary><ul class="device-list">${revoked.map(deviceRow).join('')}</ul></details>` : ''}</section>
+<section class="devices-section" aria-labelledby="pair-heading"><h2 id="pair-heading">${ringState === 'pinned' ? 'Add devices and agents' : 'Pair a new one'}</h2>
+${ringState === 'pinned' && reachable ? '<a class="device-phone-link" href="obsidian://cyberbaser-add-phone">Add a phone</a>' : ''}
+${reachable ? (ringState === null ? pairFormHtml() : `<details class="device-pair-options"><summary>Other ways to pair</summary>${pairFormHtml()}</details>`)
+    : `<p class="devices-empty">${ringState === null ? 'Pairing needs Iroh reach turned on for this node.' : 'Pairing is not available right now.'}</p>`}
+<noscript><p>Pairing and Revoke need scripting enabled in this browser.</p></noscript>
+</section>
+${linking ? `<section class="devices-section" id="link-notes" aria-labelledby="link-heading" hidden><h2 id="link-heading">Notes to link</h2>
+<p class="section-note">A device sent a note this node could not place in your vault. Pick the vault file it belongs to. It links only if both texts match.</p>
+<div id="link-list"></div><datalist id="vault-paths"></datalist></section>` : ''}`;
   return pageShell({
     title: 'Devices and agents',
     script: '/owner/assets/devices.js',
     bodyClass: 'devices-page',
     body: `<main class="owner-shell devices-shell" id="devices" data-csrf="${escapeHtml(csrfToken)}">
-<header class="owner-header"><h1>Devices and agents</h1><p class="lede">Each one can do only what you picked when you paired it. Revoke takes effect at once.</p></header>
-<section class="devices-section" aria-labelledby="paired-heading"><h2 id="paired-heading">Paired</h2><div id="device-list-slot">${list}</div>
-${revoked.length ? `<details class="revoked-list"><summary>Revoked (${revoked.length})</summary><ul class="device-list">${revoked.map(deviceRow).join('')}</ul></details>` : ''}</section>
-<section class="devices-section" aria-labelledby="pair-heading"><h2 id="pair-heading">Pair a new one</h2>
-${reachable ? pairFormHtml() : '<p class="devices-empty">Pairing needs Iroh reach turned on for this node.</p>'}
-<noscript><p>Pairing and Revoke need scripting enabled in this browser.</p></noscript>
-</section>
-${linking ? `<section class="devices-section" id="link-notes" aria-labelledby="link-heading" hidden><h2 id="link-heading">Notes to link</h2>
-<p class="section-note">A device sent a note this node could not place in your vault. Pick the vault file it belongs to. It links only if both texts match.</p>
-<div id="link-list"></div><datalist id="vault-paths"></datalist></section>` : ''}
+<header class="owner-header"><h1>Devices and agents</h1>${setup ? '' : '<p class="lede">Each one can do only what you picked when you paired it. Revoke takes effect at once.</p>'}</header>
+${setup ? publishingSetupCard({ reachable }) : ringState === 'unavailable' ? '<p class="section-note" role="status">Couldn’t check publishing setup. Refresh this page to try again.</p>' : ''}
+${!setup || devices.length > 0 ? groups : ''}
 </main>`,
   });
 }
@@ -1767,8 +1785,16 @@ export async function handleDeviceRoutes({ request, url, csrfToken, devices, pag
   if (url.pathname === '/owner/devices') {
     if (!page) return errorResponse(404, 'not-found');
     if (!['GET', 'HEAD'].includes(request.method)) return response(null, 405, { Allow: 'GET, HEAD' });
-    return html(request.method === 'HEAD' ? null : devicesPage({ csrfToken, devices: store.list(), reachable: pairing.available(),
-      linking: Boolean(devices.links) }));
+    if (request.method === 'HEAD') return html(null);
+    let ringState = null;
+    if (devices.publisherStatus) {
+      try {
+        const status = await devices.publisherStatus();
+        if (status.identity === 'ring') ringState = ['pinned', 'uninitialized'].includes(status.ringState) ? status.ringState : 'unavailable';
+      } catch { ringState = 'unavailable'; }
+    }
+    return html(devicesPage({ csrfToken, devices: store.list(), reachable: pairing.available(),
+      linking: Boolean(devices.links), ringState }));
   }
   if (url.pathname === '/owner/devices/state') {
     if (request.method !== 'GET') return response(null, 405, { Allow: 'GET' });
@@ -2771,6 +2797,7 @@ export async function runOwnerAlphaServer({
   // signing devices. Null until the publisher offers them: devices then get
   // a plain "signing-unavailable".
   publisherSigning = null,
+  pairingClock = Date.now,
   // The starter publish.yml commit first-run setup prepared, handed over in
   // the same process; kept on disk until the owner's device approves it.
   pendingStarter = null,
@@ -2802,7 +2829,7 @@ export async function runOwnerAlphaServer({
       const store = await openDeviceStore({ directory: path.join(config.iroh.stateDirectory, 'devices'),
         ownerId: config.owner.identity, staticInput: loaded.input, parentDirectory: config.iroh.stateDirectory });
       registry = store.registry;
-      const pairing = createPairingManager({ ownerId: config.owner.identity, store });
+      const pairing = createPairingManager({ ownerId: config.owner.identity, store, clock: pairingClock });
       devices = { store, pairing, ringJoin: createRingJoinRelay({ pairing }) };
     } catch {
       fail('iroh-state-invalid', 'Iroh state must be an owner-only directory outside the vault holding valid device records.');
@@ -2944,6 +2971,7 @@ export async function runOwnerAlphaServer({
   const approvals = devices === null ? null : createApprovalRelay({ publisher: signingPublisher,
     refresh: () => jobApprovals.refresh(approvals) });
   if (devices !== null) {
+    devices.publisherStatus = signingPublisher?.status;
     // Status for every note the site publishes, and the owner's note links.
     devices.noteStatus = createNoteStatus({ config, context: storeContext });
     devices.links = await openNoteLinks({ directory: config.iroh.stateDirectory, config, noteStatus: devices.noteStatus,

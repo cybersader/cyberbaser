@@ -7,7 +7,7 @@ import { ed25519FromSeed } from '../../../packages/signed-intent/src/index.js';
 import { createPairingManager, pairingMac, pairingTranscript, parsePairingCode } from '../src/core/pairing.js';
 import { openDeviceStore } from '../src/core/device-store.js';
 import { createRingJoinRelay } from '../src/core/ring-join.js';
-import { createOwnerAlphaHandler } from '../src/server.js';
+import { createOwnerAlphaHandler, handleDeviceRoutes } from '../src/server.js';
 import { connectManagementSocket, PROOF_PATH, provisionSetupIdentity, startSetupManagement, token, verifySetupProof } from '../src/setup-management.js';
 
 const nodeId = 'a'.repeat(64);
@@ -30,6 +30,27 @@ function setupPairing() {
 }
 
 const startOwner = (pairing, confirm) => pairing.start({ kind: 'owner-device', access: 'full', label: 'My phone', confirm });
+
+test('Devices offers first setup only for a confirmed empty ring, never for unavailable state', async () => {
+  const url = new URL('http://127.0.0.1/owner/devices');
+  const devices = { store: { list: () => [] }, pairing: { available: () => true } };
+  const page = async (publisherStatus) => (await handleDeviceRoutes({ request: new Request(url), url, csrfToken: token(),
+    devices: { ...devices, publisherStatus } })).text();
+  const empty = await page(async () => ({ identity: 'ring', ringState: 'uninitialized' }));
+  expect(empty).toContain("Publishing isn't set up yet");
+  expect(empty).toContain('id="publishing-setup-desktop" hidden');
+  expect(empty).toContain('Open the Cyberbaser app on your computer');
+  expect(empty).not.toContain('obsidian://');
+  const pinned = await page(async () => ({ identity: 'ring', ringState: 'pinned' }));
+  expect(pinned).toContain('href="obsidian://cyberbaser-add-phone"');
+  expect(pinned).not.toContain('publishing-setup-heading');
+  const unavailable = await page(async () => { throw new Error('fixture gatekeeper unreachable'); });
+  expect(unavailable).toContain('Couldn’t check publishing setup');
+  expect(unavailable).not.toMatch(/publishing-setup-heading|obsidian:\/\/|fixture gatekeeper/u);
+  const legacy = await page(async () => ({ enrollmentOpen: true }));
+  expect(legacy).toContain('id="pair-form"');
+  expect(legacy).not.toContain('publishing-setup-heading');
+});
 
 test('an in-hand code enrolls once with the issued grants; expiry and wrong proof enroll nothing', async () => {
   const { pairing, added, advance } = setupPairing();

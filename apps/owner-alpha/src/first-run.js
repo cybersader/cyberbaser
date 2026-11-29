@@ -501,9 +501,13 @@ export function ownerConfigFromSetup(setup, layout) {
 const ICON_TICK = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8.5l3 3 6-7" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>';
 const ICON_CHECK = '<svg class="setup-icon" viewBox="0 0 20 20" aria-hidden="true"><path d="M4.5 10.5l3.5 3.5 7.5-8" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>';
 
-function progressHtml(step) {
+function stepTitle(step, ownerRing) {
+  return step === 'phone' && ownerRing ? 'Add your devices' : STEP_TITLES[step];
+}
+
+function progressHtml(step, ownerRing) {
   const index = SETUP_STEPS.indexOf(step);
-  return `<ol class="setup-progress" aria-label="Setup progress">${SETUP_STEPS.map((name, position) => `<li class="${position < index ? 'is-done' : position === index ? 'is-current' : ''}"${position === index ? ' aria-current="step"' : ''}><span class="visually-hidden">${STEP_TITLES[name]}${position < index ? ', done' : ''}</span></li>`).join('')}</ol>`;
+  return `<ol class="setup-progress" aria-label="Setup progress">${SETUP_STEPS.map((name, position) => `<li class="${position < index ? 'is-done' : position === index ? 'is-current' : ''}"${position === index ? ' aria-current="step"' : ''}><span class="visually-hidden">${stepTitle(name, ownerRing)}${position < index ? ', done' : ''}</span></li>`).join('')}</ol>`;
 }
 
 function actionButton(e, action, label, kind = '', extra = '') {
@@ -533,7 +537,7 @@ function notesLines(e, state) {
   return `<ul class="setup-lines" role="status">${items.join('')}</ul>`;
 }
 
-function publishYmlBlock(e, state) {
+function publishYmlBlock(e, state, ownerRing) {
   const { notes } = state;
   if (notes.phase !== 'ready') return '';
   if (notes.publishYml === 'present') {
@@ -541,7 +545,7 @@ function publishYmlBlock(e, state) {
     return `<p class="setup-note">Your <code>publish.yml</code> decides what goes on your website. It lists ${e(notes.allowCount)} ${notes.allowCount === 1 ? 'entry' : 'entries'}; everything else stays private.${added}</p>`;
   }
   if (notes.publishYml === 'awaiting-approval') {
-    return `<div class="setup-decided">${ICON_CHECK}<p>Your <code>publish.yml</code> is ready. It lists ${e(notes.allowCount)} ${notes.allowCount === 1 ? 'entry' : 'entries'}; everything else stays private. It goes to GitHub when you approve it on your phone, which setup sets up next.</p></div>`;
+    return `<div class="setup-decided">${ICON_CHECK}<p>Your <code>publish.yml</code> is ready. It lists ${e(notes.allowCount)} ${notes.allowCount === 1 ? 'entry' : 'entries'}; everything else stays private. It goes to GitHub when you approve it ${ownerRing ? 'in Obsidian after setting up your computer' : 'on your phone, which setup sets up next'}.</p></div>`;
   }
   if (notes.publishYml === 'invalid') {
     return '<p class="setup-note">Your <code>publish.yml</code> cannot be read, so nothing will be published until it is fixed. You can continue and fix it later.</p>';
@@ -575,17 +579,11 @@ function deviceList(e, dev, kind) {
 // page embeds the publisher's own loopback page in a frame: this app can place
 // it but cannot read it (the publisher refuses fetches and sends no CORS), so
 // even a compromised app cannot enrol its own key.
-function enrolBlock(e, enrolPort, state, ownerRing) {
+function enrolBlock(e, enrolPort, state) {
   const starter = state.notes.publishYml === 'awaiting-approval'
     ? ' Your <code>publish.yml</code> then waits on the phone under <strong>Cyberbaser: Approvals waiting</strong>.' : '';
-  if (ownerRing) {
-    return `<section class="setup-decision setup-enrol" aria-labelledby="enrol-heading">
-<h2 id="enrol-heading">Set up publishing approval</h2>
-<p>After pairing, open <strong>Cyberbaser: Owner key ring</strong> in Obsidian. Your administrator checks the fingerprint and pins the public history in a private terminal. Save the recovery kit offline; do not send it to the server. You can do this later. Nothing is published until you approve it.${starter}</p>
-</section>`;
-  }
   const handoff = enrolPort === null
-    ? '<p>Get the publishing setup code or QR from your administrator in a private terminal. You can do this later; nothing is published until you do.</p>'
+    ? '<p>Ask your administrator for the publishing setup QR. You can do this later; nothing is published until you do.</p>'
     : `<iframe class="setup-enrol-frame" src="http://127.0.0.1:${e(enrolPort)}/enroll" title="Publishing setup code from the publisher" sandbox="" referrerpolicy="no-referrer" loading="eager"></iframe>
 <p class="setup-aside">This code comes from the publisher, not from this page. You can also do this later; nothing is published until you do.</p>`;
   return `<section class="setup-decision setup-enrol" aria-labelledby="enrol-heading">
@@ -619,14 +617,14 @@ ${forge}
     return `<h1>Your notes</h1>
 <p class="setup-lede">Cyberbaser is making a private copy of your notes on the computer running Cyberbaser. It reads from GitHub and changes nothing there.</p>
 ${notesLines(e, state)}
-${publishYmlBlock(e, state)}
+${publishYmlBlock(e, state, ownerRing)}
 <div class="setup-actions setup-continue"${ready ? '' : ' hidden'}>${actionButton(e, 'continue', 'Continue', '', ready ? '' : ' disabled')}</div>`;
   }
   if (step === 'website' && privateDefault && !showPublic) {
     return `<h1>Your website</h1>
 <p class="setup-lede">Keep your site private. Open it on the computer running Cyberbaser or through your secure connection. Nothing is published to a public website.</p>
 ${readerAddress ? `<p class="setup-aside">Address on the computer running Cyberbaser: <span class="setup-url">${e(readerAddress)}</span></p>` : ''}
-<p class="setup-aside">After you approve a change on your phone, it is saved to GitHub and shows as Live after Cyberbaser rebuilds your private site.</p>
+<p class="setup-aside">After you approve a change ${ownerRing ? 'in Obsidian' : 'on your phone'}, it is saved to GitHub and shows as Live after Cyberbaser rebuilds your private site.</p>
 <div class="setup-actions">${actionButton(e, 'private', 'Keep it private')}${actionButton(e, 'show-public', 'Use a public website instead', 'quiet')}</div>`;
   }
   if (step === 'website') {
@@ -648,6 +646,12 @@ ${field}`;
 <p class="setup-lede">Where do people read your notes? Cyberbaser checks there after each change you publish, to confirm it went live.</p>
 ${field}`;
   }
+  if (step === 'phone' && ownerRing) {
+    return `<h1>Add your devices</h1>
+<p class="setup-lede">After setup, open the Cyberbaser app on your computer and choose <strong>Add this computer</strong>.</p>
+<p class="setup-aside">Nothing publishes until you approve it in Obsidian. You can add a phone from your computer later.</p>
+<div class="setup-actions">${actionButton(e, 'skip', 'Continue')}</div>`;
+  }
   if (step === 'phone' || step === 'agent') {
     const kind = step === 'phone' ? 'owner-device' : 'agent';
     const paired = deviceList(e, dev, kind);
@@ -655,13 +659,13 @@ ${field}`;
     // The phone paired here is the one that approves publishing, which only
     // full access allows; the owner can still choose less.
     const intro = step === 'phone'
-      ? '<h1>Pair your phone</h1>\n<p class="setup-lede">Review and approve suggestions from anywhere. Scan the code with the phone, then check that both screens show the same four words.</p>'
+      ? '<h1>Pair your phone</h1>\n<p class="setup-lede">Scan the code with your phone to pair it with Cyberbaser.</p>'
       : '<h1>Pair an agent</h1>\n<p class="setup-lede">This is optional. An agent can only suggest changes, and you review each one. Run the line Cyberbaser shows where the agent works, then compare four words.</p>';
     const form = reachable
       ? `<div id="devices" class="setup-devices" data-csrf="${e(csrfToken)}" data-pair-command="${e(pairCommand)}">${pairFormHtml({ kind, label: step === 'phone' ? 'My phone' : 'My agent', ...(step === 'phone' ? { access: 'full' } : {}) })}</div>`
       : '<p class="setup-note">Pairing needs Cyberbaser\'s connection, which is not running yet. You can pair later from Devices.</p>';
     const skip = step === 'phone' ? 'Pair later' : 'Skip';
-    const approve = step === 'phone' && (paired || ownerRing) ? enrolBlock(e, enrolPort, state, ownerRing) : '';
+    const approve = step === 'phone' && paired ? enrolBlock(e, enrolPort, state) : '';
     return `${intro}
 ${paired}
 ${approve}
@@ -671,9 +675,9 @@ ${paired && reachable ? '<details class="setup-more"><summary>Pair another</summ
   const summary = [
     ['Notes', state.repository],
     ['Website', state.website.source === 'private' ? 'Private: open it on the computer running Cyberbaser or through your secure connection.' : state.website.url ?? 'Not set yet'],
-    ['Phone', state.phone === 'paired' ? 'Paired' : 'Not paired yet'],
+    ownerRing ? ['Publishing', 'Set up in the Cyberbaser app'] : ['Phone', state.phone === 'paired' ? 'Paired' : 'Not paired yet'],
     ['Agent', state.agent === 'paired' ? 'Paired' : 'None yet'],
-    ...(state.notes.publishYml === 'awaiting-approval' ? [['publish.yml', 'Waiting for your approval on your phone']] : []),
+    ...(state.notes.publishYml === 'awaiting-approval' ? [['publish.yml', ownerRing ? 'Waiting for your approval in Obsidian' : 'Waiting for your approval on your phone']] : []),
   ];
   return `<h1>Cyberbaser is ready</h1>
 <p class="setup-lede">Changes your agents and visitors suggest will appear in Proposals. Nothing is published until you approve it.</p>
@@ -683,7 +687,7 @@ ${managed ? '' : '<div class="setup-actions" id="setup-ready-actions" hidden><a 
 }
 
 const SESSION_ENDED = 'Your setup sign-in ended. Ask for a fresh setup link to carry on; your progress is saved.';
-const MANAGED_SESSION_ENDED = 'Your setup sign-in ended. Choose Reconnect in Set up my server. Your progress is saved.';
+const MANAGED_SESSION_ENDED = 'Your setup sign-in ended. Choose Reconnect in the Cyberbaser app. Your progress is saved.';
 
 export function setupPage({ state, csrfToken, relay = null, dev = null, pairCommand = 'cyberbaser pair', tools, enrolPort = null,
   privateDefault = false, readerAddress = null, managed = false, ownerRing = false }) {
@@ -693,14 +697,14 @@ export function setupPage({ state, csrfToken, relay = null, dev = null, pairComm
   const back = index > 0 && !ready;
   const scripts = ready ? [] : ['/owner/assets/setup.js'];
   if (state.step === 'github' && relay !== null) scripts.push('/owner/assets/github.js');
-  if ((state.step === 'phone' || state.step === 'agent') && dev?.pairing.available()) scripts.push('/owner/assets/devices.js');
+  if (((state.step === 'phone' && !ownerRing) || state.step === 'agent') && dev?.pairing.available()) scripts.push('/owner/assets/devices.js');
   return tools.pageShell({
-    title: `${STEP_TITLES[state.step]}, Cyberbaser setup`,
+    title: `${stepTitle(state.step, ownerRing)}, Cyberbaser setup`,
     script: scripts,
     ...(ready ? { stylesheet: null, inlineStyle: READY_STYLE, ...(!managed ? { inlineScript: READY_SCRIPT } : {}) } : {}),
     bodyClass: 'devices-page forge-page setup-page',
     body: `<main class="setup-shell" id="setup" data-step="${e(state.step)}"${ready ? '' : ` data-csrf="${e(csrfToken)}" data-notes-phase="${e(state.notes.phase)}" data-session-ended="${e(managed ? MANAGED_SESSION_ENDED : SESSION_ENDED)}"`}>
-<header class="setup-top">${back ? actionButton(e, 'back', 'Back', 'setup-back') : '<span class="setup-mark">Cyberbaser</span>'}${progressHtml(state.step)}</header>
+<header class="setup-top">${back ? actionButton(e, 'back', 'Back', 'setup-back') : '<span class="setup-mark">Cyberbaser</span>'}${progressHtml(state.step, ownerRing)}</header>
 <section class="setup-step" aria-live="polite">
 ${stepBody({ e, state, csrfToken, relay, dev, pairCommand, enrolPort, privateDefault, readerAddress, managed, ownerRing })}
 ${ready ? '' : '<p class="setup-status" id="setup-status" role="status"></p>'}

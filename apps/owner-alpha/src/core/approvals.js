@@ -236,6 +236,7 @@ export function createApprovalRelay({ publisher = null, clock = Date.now, random
  */
 export function publisherSigningFromSocket({ socketPath, ownerRequest }) {
   return Object.freeze({
+    status: () => ownerRequest({ socketPath, op: 'status' }),
     challenge: () => ownerRequest({ socketPath, op: 'challenge' }),
     ringClaim: ({ history, mac }) => ownerRequest({ socketPath, op: 'ring-claim', history, mac }),
     ringView: ({ challenge, nonce }) => ownerRequest({ socketPath, op: 'ring-view', challenge, nonce }),

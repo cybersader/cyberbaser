@@ -3,6 +3,24 @@
 (() => {
   const root = document.getElementById('devices');
   if (!root) return;
+  const setup = document.getElementById('publishing-setup-desktop');
+  if (setup && typeof window.cyberbaserDesktop === 'function') {
+    const button = document.getElementById('add-this-computer');
+    const error = document.getElementById('publishing-setup-error');
+    document.getElementById('publishing-setup-browser').hidden = true;
+    setup.hidden = false;
+    button.addEventListener('click', async (event) => {
+      if (!event.isTrusted) return;
+      button.disabled = true;
+      error.hidden = true;
+      try { await window.cyberbaserDesktop('add-this-computer'); }
+      catch {
+        error.textContent = 'Couldn’t open Obsidian. Click Add this computer to try again.';
+        error.hidden = false;
+      } finally { button.disabled = false; }
+    });
+  }
+
   const csrf = root.dataset.csrf;
   const form = document.getElementById('pair-form');
   const live = document.getElementById('pair-live');

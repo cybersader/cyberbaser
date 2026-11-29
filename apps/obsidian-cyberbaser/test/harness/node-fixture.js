@@ -22,7 +22,15 @@ import { ownerRequest } from '../../../owner-alpha/src/publisher/owner-control.j
 import { startOwnerServices } from '../../../owner-alpha/src/publisher/owner-services.js';
 import { publishIntent } from './stub-publisher.js';
 
-const [relay, port, workspaceFile] = process.argv.slice(2);
+const [relay, port, workspaceFile, mode, pluginBuild] = process.argv.slice(2);
+if (mode === 'ring') {
+  const { guidedFixture } = await import('./guided-node-fixture.js');
+  await guidedFixture({ relay, port: Number(port), workspaceFile, pluginBuild });
+} else {
+  await legacyFixture();
+}
+
+async function legacyFixture() {
 const before = { source: 'synthetic-workspace', path: AGENT_REHEARSAL_DELIVERY_PATH,
   text: '---\ntitle: Workspace note\n---\n\n# Workspace note\n\nStore the notes in the blue folder.\n' };
 const after = { ...before, text: before.text.replace('blue folder', 'green binder') };
@@ -85,3 +93,4 @@ process.stdin.on('data', async (chunk) => {
 });
 process.stdin.on('end', stop);
 process.on('SIGTERM', stop);
+}

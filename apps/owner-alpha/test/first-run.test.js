@@ -8,7 +8,7 @@ import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import {
   createFirstRunHandler, createNotesPreparer, createSetupForgeRelay, createSetupLinks, createStarterPublisher, detectWebsite, inspectPublishYml,
-  openSetupState, ownerConfigFromSetup, runFirstRun, SETUP_STATE_FILE, starterPublishYml,
+  initialSetupState, openSetupState, ownerConfigFromSetup, runFirstRun, setupPage, SETUP_STATE_FILE, starterPublishYml,
 } from '../src/first-run.js';
 import { createMemoryEditSessionStore, createOwnerAlphaHandler, ownerHttpTools } from '../src/server.js';
 import { validateOwnerAlphaConfig } from '../src/config.js';
@@ -102,6 +102,19 @@ function fakeReach() {
   };
   return { devices, reach: async () => value };
 }
+
+test('ring setup sends the first device to the Cyberbaser app after server setup', async () => {
+  const { reach } = fakeReach();
+  const base = { state: { ...initialSetupState(), step: 'phone' }, csrfToken: 'fixture-token', tools: ownerHttpTools(), dev: await reach() };
+  const ring = setupPage({ ...base, ownerRing: true });
+  expect(ring).toContain('<h1>Add your devices</h1>');
+  expect(ring).toContain('open the Cyberbaser app on your computer and choose <strong>Add this computer</strong>');
+  expect(ring).toContain('data-action="skip"');
+  expect(ring).not.toMatch(/terminal|fingerprint|four words|id="pair-form"|[·•∙]/u);
+  const legacy = setupPage(base);
+  expect(legacy).toContain('<h1>Pair your phone</h1>');
+  expect(legacy).toContain('id="pair-form"');
+});
 
 let nextPort = 47410;
 async function harness({ root, relay = 'fake', links = null, clock, reach, git = localGit, fetchUrlFor, buildSite, state: given, starter: withStarter = false,

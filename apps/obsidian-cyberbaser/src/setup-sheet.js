@@ -15,9 +15,12 @@ function drawQr(container, link, label) {
   const matrix = qrMatrix(link);
   const ns = 'http://www.w3.org/2000/svg';
   const svg = container.ownerDocument.createElementNS(ns, 'svg');
-  const size = String(matrix.size + 8);
+  const size = matrix.size + 8;
+  // Give dense join codes square, whole-pixel modules at the default size.
+  // The stylesheet still lets the symbol shrink on a narrow screen.
+  const pixels = String(size * Math.max(2, Math.floor(384 / size)));
   for (const [name, value] of Object.entries({ viewBox: `0 0 ${size} ${size}`, role: 'img', 'aria-label': label,
-    'shape-rendering': 'crispEdges', width: '248', height: '248', class: 'cyberbaser-pair-qr' })) svg.setAttribute(name, value);
+    'shape-rendering': 'crispEdges', width: pixels, height: pixels, class: 'cyberbaser-pair-qr' })) svg.setAttribute(name, value);
   const back = container.ownerDocument.createElementNS(ns, 'rect');
   back.setAttribute('width', size); back.setAttribute('height', size); back.setAttribute('fill', '#fff');
   const modules = container.ownerDocument.createElementNS(ns, 'path');

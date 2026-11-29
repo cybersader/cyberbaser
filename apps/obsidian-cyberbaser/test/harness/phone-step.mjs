@@ -3,8 +3,9 @@
 // harness browser (Obsidian mobile emulation, phone-sized viewport), a
 // synthetic vault, and a disposable owner node with Iroh on.
 //
-//   node phone-step.mjs <out-dir>            loopback relay on 127.0.0.1
-//   CYBERBASER_IROH_RELAY_TEST=1 node ...    n0's public relay instead
+//   node phone-step.mjs --guided [out-dir]  first computer, exact push, QR phone join
+//   node phone-step.mjs [out-dir]           legacy path, loopback relay on 127.0.0.1
+//   CYBERBASER_IROH_RELAY_TEST=1 node ...    legacy path with n0's public relay
 //
 // Pairing starts on the node's Devices page and goes through its QR code: the
 // QR is decoded from a screenshot and its obsidian:// link opened in Obsidian.
@@ -14,7 +15,8 @@
 // touches a real vault, account or room.
 import { execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
+import { guidedWalkthrough } from './guided-walkthrough.mjs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
@@ -25,8 +27,11 @@ const pluginRoot = path.resolve(here, '../..');
 const openclast = process.env.OPENCLAST_ROOT ?? path.resolve(pluginRoot, '../../../openclast');
 const harnessCli = path.join(openclast, 'experimental/browser-native/harness/openclast-harness.mjs');
 const { chromium } = createRequire(path.join(openclast, 'experimental/browser-native/package.json'))('playwright');
-const outDir = path.resolve(process.argv[2] ?? path.join(pluginRoot, '../../.workspace/phone-step'));
-const useN0 = process.env.CYBERBASER_IROH_RELAY_TEST === '1';
+const guided = process.argv[2] === '--guided';
+const outputRoot = path.resolve(process.argv[guided ? 3 : 2] ?? path.join(pluginRoot, guided
+  ? '../../.workspace/always-on/pairing-walkthrough' : '../../.workspace/phone-step'));
+let outDir = outputRoot;
+const useN0 = !guided && process.env.CYBERBASER_IROH_RELAY_TEST === '1';
 const tag = useN0 ? 'n0' : 'loopback';
 const port = Number(process.env.PHONE_STEP_PORT ?? 47611);
 const vault = path.join(here, 'vault');
@@ -51,23 +56,32 @@ function firstLine(child, ms = 180_000) {
 function lineQueue(child) {
   const seen = [];
   const waiters = [];
+  child.once('exit', (code) => {
+    for (const waiter of waiters.splice(0)) waiter.finish(new Error(`fixture exited (${code})`));
+  });
   createInterface({ input: child.stdout }).on('line', (line) => {
     let value;
     try { value = JSON.parse(line); } catch { return; }
     seen.push(value);
     for (const waiter of [...waiters]) {
       const index = seen.findIndex(waiter.match);
-      if (index >= 0) { waiters.splice(waiters.indexOf(waiter), 1); waiter.resolve(seen.splice(index, 1)[0]); }
+      if (index >= 0) waiter.finish(null, seen.splice(index, 1)[0]);
     }
   });
   return {
     next(match, ms = 120_000) {
       const index = seen.findIndex(match);
       if (index >= 0) return Promise.resolve(seen.splice(index, 1)[0]);
+      if (child.exitCode !== null || child.signalCode !== null) return Promise.reject(new Error('fixture already exited'));
       return new Promise((resolve, reject) => {
-        const waiter = { match, resolve };
+        const waiter = { match, finish(error, value) {
+          clearTimeout(timer);
+          const index = waiters.indexOf(waiter);
+          if (index >= 0) waiters.splice(index, 1);
+          if (error) reject(error); else resolve(value);
+        } };
+        const timer = setTimeout(() => waiter.finish(new Error('timed out waiting for the node')), ms);
         waiters.push(waiter);
-        setTimeout(() => { if (waiters.includes(waiter)) reject(new Error('timed out waiting for the node')); }, ms);
       });
     },
   };
@@ -91,7 +105,11 @@ function assert(name, ok, detail = {}) {
 }
 
 async function main() {
-  await mkdir(outDir, { recursive: true, mode: 0o700 });
+  await mkdir(outputRoot, { recursive: true, mode: 0o700 });
+  if (guided) {
+    outDir = await mkdtemp(path.join(outputRoot, 'run-'));
+    record.schema = 'cyberbaser.guided-pairing-walkthrough.v1';
+  }
   const sha = async (file) => createHash('sha256').update(await readFile(file)).digest('hex');
   record.build = { mainJs: { bytes: (await readFile(path.join(dist, 'main.js'))).length, sha256: await sha(path.join(dist, 'main.js')) },
     wasm: { bytes: (await readFile(path.join(pluginRoot, 'carrier/target/browser/carrier_bg.wasm'))).length,
@@ -108,8 +126,14 @@ async function main() {
     relay = JSON.parse(await firstLine(child)).relay;
   }
   step('relay ready', { relay: useN0 ? 'n0 public relay' : relay });
-  const nodeChild = start('bun', [path.join(here, 'node-fixture.js'), relay, String(port), path.join(vault, 'workspace-note.md')], { cwd: pluginRoot });
+  const nodeChild = start('bun', [path.join(here, 'node-fixture.js'), relay, String(port), path.join(vault, 'workspace-note.md'),
+    ...(guided ? ['ring', dist] : [])], { cwd: pluginRoot });
   const nodeLines = lineQueue(nodeChild);
+  if (guided) {
+    await runGuided(nodeChild, nodeLines);
+    record.result = 'passed';
+    return;
+  }
   const node = await nodeLines.next((value) => typeof value.ownerOrigin === 'string', 180_000);
   step('owner node ready', { ownerOrigin: node.ownerOrigin });
 
@@ -377,11 +401,82 @@ async function main() {
   }
 }
 
+async function settle(child, stop) {
+  if (child.exitCode !== null || child.signalCode !== null) return child.exitCode;
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('fixture did not stop cleanly')), 30_000);
+    child.once('exit', (code) => { clearTimeout(timer); resolve(code); });
+    stop();
+  });
+}
+
+async function runGuided(nodeChild, lines) {
+  const sessions = [];
+  const pages = [];
+  let counter = 0;
+  const call = async (op, properties = {}) => {
+    const id = ++counter;
+    nodeChild.stdin.write(`${JSON.stringify({ id, op, ...properties })}\n`);
+    const reply = await lines.next((value) => value.id === id, 25_000);
+    if (!reply.ok) throw new Error(`Fixture ${op}: ${reply.error}`);
+    return reply.value;
+  };
+  async function openObsidian(mobile) {
+    const child = start('node', [harnessCli, 'session', '--plugin', dist, '--vault', vault,
+      ...(mobile ? ['--emulate-mobile'] : []), '--max-minutes', '5'], { cwd: openclast });
+    const handle = { child };
+    sessions.push(handle);
+    const session = JSON.parse(await firstLine(child, 60_000));
+    record.fixture.sessions ??= [];
+    record.fixture.sessions.push({ runId: session.runId, mobile });
+    handle.browser = await chromium.connectOverCDP(session.cdpEndpoint);
+    const page = handle.browser.contexts()[0].pages().find((candidate) => candidate.url() === session.url);
+    if (!page) throw new Error('Owned Obsidian fixture tab not found');
+    pages.push(page);
+    await page.setViewportSize(mobile ? { width: 390, height: 844 } : { width: 1280, height: 900 });
+    await page.waitForFunction(() => window.app?.plugins?.plugins?.cyberbaser, null, { timeout: 40_000 });
+    assert('Obsidian loads the built plugin in the expected platform mode', await page.evaluate((expected) => app.isMobile === expected, mobile));
+    return page;
+  }
+  async function shot(name, target) {
+    const file = path.join(outDir, `${name}.png`);
+    await target.screenshot({ path: file, timeout: 15_000 });
+    record.screenshots.push(path.relative(path.resolve(pluginRoot, '../..'), file));
+    return file;
+  }
+  try {
+    const node = await lines.next((value) => value.ready === true, 90_000);
+    record.fixture.node = 'disposable site app, real gatekeeper, file-only Git forge; simulated rendering/deployment';
+    record.fixture.native = 'app launch, Obsidian URL dispatch and recovery-file picker emulated; no real OS or vault';
+    await guidedWalkthrough({ chromium, node, call, openObsidian, decodePng, shot, record, assert, step });
+  } catch (error) {
+    await Promise.allSettled(pages.map((page, index) => shot(`failure-obsidian-${index + 1}`, page)));
+    throw error;
+  } finally {
+    const stopped = await Promise.allSettled([
+      ...sessions.map(async ({ child, browser }) => {
+        await browser?.close();
+        if (await settle(child, () => child.kill('SIGTERM')) !== 0) throw new Error('OpenClast teardown failed');
+      }),
+      settle(nodeChild, () => nodeChild.stdin.end()).then((code) => {
+        if (code !== 0) throw new Error(`site fixture exited ${code}`);
+      }),
+    ]);
+    record.teardown = stopped.map((value) => value.status === 'fulfilled' ? 'completed' : value.reason.message);
+    if (stopped.some((value) => value.status === 'rejected')) {
+      if (stopped.every((value) => value.status === 'rejected')) console.error('No fixture confirmed teardown');
+      // Do not hide the walkthrough assertion behind a simultaneous cleanup error.
+      if (record.assertions.every(({ ok }) => ok)) process.exitCode = 1;
+    }
+  }
+  if (record.teardown.some((value) => value !== 'completed')) throw new Error('Fixture teardown failed');
+}
+
 try {
   await main();
 } catch (error) {
   record.result = 'failed';
-  record.error = String(error?.message ?? error);
+  record.error = String(error?.message ?? error).replace(/(?:obsidian:\/\/|[?&]token=)\S+/gu, '[redacted fixture link]');
   process.exitCode = 1;
 } finally {
   for (const child of children) if (child.exitCode === null) child.kill('SIGTERM');
