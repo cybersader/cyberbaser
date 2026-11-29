@@ -5,6 +5,7 @@ node/state	65532	65530	0700
 node/config	65532	65530	0700
 publisher	0	0	0700
 publisher/state	65533	65530	0700
+publisher/checkpoint	65533	65530	0700
 publisher/config	65533	65530	0700
 shared	0	0	0700
 shared/workspace	65532	65530	0770

@@ -55,6 +55,7 @@ services:
       - /tmp:rw,nosuid,nodev,noexec,mode=1777,size=32m
     volumes:
       - {<<: *bind, source: "${CYBERBASER_DATA:-/mnt/personal/cyberbaser}/publisher/state", target: /var/lib/cyberbaser-publisher}
+      - {<<: *bind, source: "${CYBERBASER_DATA:-/mnt/personal/cyberbaser}/publisher/checkpoint", target: /var/lib/cyberbaser-publisher-checkpoint}
       - {<<: *bind, source: "${CYBERBASER_DATA:-/mnt/personal/cyberbaser}/publisher/config", target: /var/lib/cyberbaser-publisher-config, read_only: true}
       - {<<: *bind, source: "${CYBERBASER_DATA:-/mnt/personal/cyberbaser}/shared/workspace", target: /opt/cyberbaser/.workspace}
       - {<<: *bind, source: "${CYBERBASER_DATA:-/mnt/personal/cyberbaser}/shared/notes", target: /var/lib/cyberbaser-shared/notes, read_only: true}

@@ -49,14 +49,15 @@ test('TrueNAS host paths have precise owners and disjoint private-state mounts',
   expect(access(node)).toEqual({ [LAYOUT.nodeHome]: 'node/state:rw', [nodeConfigDir]: 'node/config:rw',
     [workspace]: 'shared/workspace:rw', [LAYOUT.notes]: 'shared/notes:rw',
     [LAYOUT.mirrorParent]: 'shared/mirror:ro', [LAYOUT.publisherRun]: 'shared/publisher-sockets:ro' });
-  expect(access(publisher)).toEqual({ [LAYOUT.publisherHome]: 'publisher/state:rw', [pubConfigDir]: 'publisher/config:ro',
+  expect(access(publisher)).toEqual({ [LAYOUT.publisherHome]: 'publisher/state:rw', [LAYOUT.publisherRingCheckpoint]: 'publisher/checkpoint:rw',
+    [pubConfigDir]: 'publisher/config:ro',
     [workspace]: 'shared/workspace:rw', [LAYOUT.notes]: 'shared/notes:ro',
     [LAYOUT.mirrorParent]: 'shared/mirror:rw', [LAYOUT.publisherRun]: 'shared/publisher-sockets:rw' });
   expect(access(reconciler)).toEqual({ [nodeConfigDir]: 'node/config:ro', [pubConfigDir]: 'publisher/config:rw' });
   expect([node.user, publisher.user, reconciler.user]).toEqual(['65532:65530', '65533:65530', '0:0']);
   expect(rows).toEqual({ '.': '0:0:0700', node: '0:0:0700', publisher: '0:0:0700', shared: '0:0:0700',
     'node/state': '65532:65530:0700', 'node/config': '65532:65530:0700',
-    'publisher/state': '65533:65530:0700', 'publisher/config': '65533:65530:0700',
+    'publisher/state': '65533:65530:0700', 'publisher/checkpoint': '65533:65530:0700', 'publisher/config': '65533:65530:0700',
     'shared/workspace': '65532:65530:0770', 'shared/notes': '65532:65530:0770',
     'shared/mirror': '65533:65530:0750', 'shared/publisher-sockets': '65533:65530:0710' });
 });

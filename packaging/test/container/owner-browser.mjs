@@ -212,7 +212,8 @@ async function setupPhonePage() {
   const page = await call('/setup');
   done({ ok: page.status === 200, access: /name="access" value="([a-z]+)" checked/u.exec(page.text)?.[1] ?? null, enrolFrame: page.text.includes(`src="${ENROLL}/enroll"`),
     frameAllowed: (page.headers.get('content-security-policy') ?? '').includes(`frame-src ${ENROLL}`),
-    paired: page.text.includes('is paired'), starterNote: page.text.includes('Approvals waiting') });
+    paired: page.text.includes('is paired'), starterNote: page.text.includes('Approvals waiting'),
+    ringGuidance: page.text.includes('Cyberbaser: Owner key ring') && page.text.includes('pins the public history') });
 }
 
 // Pairing as the Devices section does it: start, then compare words and confirm.

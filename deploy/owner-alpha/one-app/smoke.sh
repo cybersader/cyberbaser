@@ -5,13 +5,17 @@ set -Eeuo pipefail
 umask 0077
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="$(cd "$HERE/../../.." && pwd)"
-engine=podman base_port=4317
+engine=podman base_port=4317 owner_ring=false short_gate=false
 if [[ ${1:-} == --truenas ]]; then
   shift
   engine=docker base_port=4517
+  case ${1:-} in
+    --ring) shift; owner_ring=true; short_gate=true ;;
+    --legacy) shift; short_gate=true ;;
+  esac
   [[ $# -ge 1 && $1 =~ ^sha256:[a-f0-9]{64}$ ]] || { printf 'Pass the immutable local Docker image ID.\n' >&2; exit 2; }
 fi
-[[ $# -le 2 ]] || { printf 'Usage: smoke.sh [--truenas] [image] [reach]\n' >&2; exit 2; }
+[[ $# -le 2 ]] || { printf 'Usage: smoke.sh [--truenas [--ring|--legacy]] [image] [reach]\n' >&2; exit 2; }
 image=$($engine image inspect --format '{{.Id}}' "${1:-localhost/cyberbaser-one-app:lab}")
 reach=${2-relay-only}
 platform=$($engine image inspect --format '{{.Os}}/{{.Architecture}}' "$image")
@@ -57,6 +61,8 @@ wait_for() { local i; for ((i=0;i<80;i++)); do "$@" >/dev/null 2>&1 && return 0;
 node="$pod-node" publisher="$pod-publisher" fixture="$pod-fixture" forge_net="$pod-forge-net"
 if [[ $engine == docker ]]; then fixture=cb-final2-forge; forge_net=cb-final2-relay; fi
 state=/var/lib/cyberbaser pubstate=/var/lib/cyberbaser-publisher shared=/var/lib/cyberbaser-shared
+checkpoint=/var/lib/cyberbaser-publisher-checkpoint
+checkpoint_file=$checkpoint/ring-checkpoint.json
 node_config_dir=$state/config pub_config_dir=/var/lib/cyberbaser-publisher-config
 node_config=$node_config_dir/owner-alpha.json pub_config=$pub_config_dir/owner-alpha.json
 sock=/run/cyberbaser-publisher jobs=/opt/cyberbaser/.workspace notes=$shared/notes
@@ -74,7 +80,10 @@ install -m 0644 "$REPO/apps/owner-alpha/test/fake-github.js" "$REPO/packaging/te
 bun build "$HERE/test/publication.mjs" --target=bun --outfile="$work/fixture/publication.mjs" >/dev/null
 chmod 0644 "$work/fixture/publication.mjs"
 jq --arg fake "$fake" --arg reach "$reach" --argjson port "$base_port" \
-  '. + {github:{origin:$fake},irohRelay:"none",reach:$reach,port:$port}' "$HERE/install.json" > "$work/install.json"
+  --argjson ring "$owner_ring" '
+    . + {github:{origin:$fake},irohRelay:"none",reach:$reach,port:$port}
+    | if $ring then select(.ownerRing == true) else del(.ownerRing) end
+  ' "$HERE/install.json" > "$work/install.json"
 chmod 0644 "$work/install.json"
 # Test-only Git transport shim from the native private fixture, applied only
 # to the publisher and only to its single synthetic repository's origin.
@@ -189,8 +198,17 @@ create_node() {
     -v "$(vol node-state "$state")" -v "$(vol node-config "$node_config_dir")" -v "$(vol workspace "$jobs")" \
     -v "$(vol notes "$notes")" -v "$(vol mirror "$mirror" ro)" -v "$(vol publisher-sockets "$sock" ro)" "$image" service-node >/dev/null
 }
-publisher_http_status() { dep "$publisher" "${curl_flags[@]}" -o /dev/null -w '%{http_code}' "$enroll"; }
-ready_publisher() { dep "$publisher" test -S "$sock/publisher.sock.forge" && [[ $(publisher_http_status) == 200 ]]; }
+publisher_http_status() {
+  local status
+  status=$(dep "$publisher" "${curl_flags[@]}" -o /dev/null -w '%{http_code}' "$enroll" 2>/dev/null) || [[ $? == 7 ]] || return 1
+  printf '%s' "$status"
+}
+expect_enrollment_http() {
+  local expected=$1
+  if $owner_ring; then expected=000; fi
+  [[ $(publisher_http_status) == "$expected" ]]
+}
+ready_publisher() { dep "$publisher" test -S "$sock/publisher.sock.forge" && expect_enrollment_http 200; }
 node_cannot_enroll() {
   local status
   if [[ $engine == docker ]]; then
@@ -202,7 +220,7 @@ node_cannot_enroll() {
 }
 normal_publisher() {
   dep "$publisher" test -S "$sock/publisher.sock" && dep "$publisher" test -S "$sock/publisher.sock.forge" &&
-    [[ $(publisher_http_status) == 410 ]] &&
+    expect_enrollment_http 410 &&
     "$engine" logs "$publisher" 2>&1 | /usr/bin/grep -Fx 'owner-alpha publisher ready' >/dev/null
 }
 wait_for_normal_publisher() {
@@ -272,9 +290,10 @@ mounts() { "$engine" inspect --format '{{json .Mounts}}' "$1" | jq -c 'map([.Des
 expected_mounts() { jq -nc '$ARGS.positional | map(split(":") | [.[0],.[1],(.[2] == "rw")]) | sort' --args "$@"; }
 assert_mounts() {
   local type=volume
-  if [[ $engine == docker ]]; then type=bind; fi
+  local -a checkpoint_mount=()
+  if [[ $engine == docker ]]; then type=bind; checkpoint_mount+=("$checkpoint:bind:rw"); fi
   [[ $(mounts "$node") == "$(expected_mounts "$state:$type:rw" "$node_config_dir:$type:rw" "$jobs:$type:rw" "$notes:$type:rw" "$mirror:$type:ro" "$sock:$type:ro" "$record:bind:ro")" ]]
-  [[ $(mounts "$publisher") == "$(expected_mounts "$pubstate:$type:rw" "$pub_config_dir:$type:ro" "$jobs:$type:rw" "$notes:$type:ro" "$mirror:$type:rw" "$sock:$type:rw" "$record:bind:ro" '/usr/local/bin/git:bind:ro')" ]]
+  [[ $(mounts "$publisher") == "$(expected_mounts "$pubstate:$type:rw" "${checkpoint_mount[@]}" "$pub_config_dir:$type:ro" "$jobs:$type:rw" "$notes:$type:ro" "$mirror:$type:rw" "$sock:$type:rw" "$record:bind:ro" '/usr/local/bin/git:bind:ro')" ]]
   local -a extras=()
   if [[ $engine == docker ]]; then extras+=('/lab-relay:bind:rw'); fi
   [[ $(mounts "$fixture") == "$(expected_mounts '/fixture:bind:ro' "$notes:$type:ro" "$sock:$type:ro" "${extras[@]}")" ]]
@@ -293,6 +312,10 @@ metadata "$node" "$state/renderers" 65532:65530:700
 metadata "$node" /run/cyberbaser 65532:65530:700
 metadata "$node" "$jobs/owner-alpha/store/jobs" 65532:65530:770
 metadata "$publisher" "$pubstate" 65533:65530:700
+if [[ $engine == docker ]]; then
+  metadata "$publisher" "$checkpoint" 65533:65530:700
+  dep "$node" test ! -e "$checkpoint"
+fi
 metadata "$node" "$mirror" 65533:65530:750
 metadata "$publisher" "$notes" 65532:65530:770
 metadata "$publisher" "$sock" 65533:65530:710
@@ -308,17 +331,31 @@ owner_status() {
     const socket = createConnection(process.argv[1], () => socket.write("{\"v\":1,\"op\":\"status\"}\n"));
     socket.setTimeout(2000, () => socket.destroy(new Error("owner status timeout")));
     socket.pipe(process.stdout);
-  ' "$sock/publisher.sock.owners" | jq -ce 'select(.ok and .result.devices == 0 and .result.enrollmentOpen) | .result'
+  ' "$sock/publisher.sock.owners" | jq -ce 'select(.ok) | .result'
 }
 status=$(owner_status)
 node_cannot_enroll
-[[ $(publisher_http_status) == 200 ]]
-if [[ $engine == docker ]]; then
-  [[ $(dep "$forge_net" "${curl_flags[@]}" -o /dev/null -w '%{http_code}' "$enroll") == 403 ]]
+expect_enrollment_http 200
+viewer() { timeout 60 "$engine" exec "$fixture" bun /fixture/publication.mjs "$@"; }
+signing_state=("$pubstate/owners/publisher-key.json")
+if $owner_ring; then
+  source "$HERE/truenas/ring-lab.sh"
+  pin_ring
+  status=$(owner_status)
+  signing_state+=("$checkpoint_file" "$pubstate/owners/ring-history.json")
 else
-  [[ $(dep "$fixture" "${curl_flags[@]}" -o /dev/null -w '%{http_code}' "$enroll") == 403 ]]
+  jq -e '.devices == 0 and .enrollmentOpen' <<< "$status" >/dev/null
+  signing_state+=("$pubstate/owners/enrollment.json")
+  if [[ $engine == docker ]]; then
+    [[ $(dep "$forge_net" "${curl_flags[@]}" -o /dev/null -w '%{http_code}' "$enroll") == 403 ]]
+  else
+    [[ $(dep "$fixture" "${curl_flags[@]}" -o /dev/null -w '%{http_code}' "$enroll") == 403 ]]
+  fi
+  pass 'publisher loopback denied the unlisted fixture UID; the node could not read the enrollment page'
 fi
-pass 'publisher loopback denied the unlisted fixture UID; the node could not read the enrollment page'
+viewer_status() {
+  if $owner_ring; then ring_status; else viewer status | jq -e '.ok' >/dev/null; fi
+}
 
 
 blockers=0
@@ -401,12 +438,13 @@ dep "$publisher" /usr/bin/grep -Eq 'ghr_CANARY' "$token"
 pass 'manifest Create/Install/Authorize and replay refusal; private site chosen; exact checkout and read-only credential-free mirror'
 
 stage='open the phone page without pairing'
-dep "$fixture" bun /fixture/owner-browser.mjs phone-page /tmp/owner.cookie | jq -e '.ok and (.frameAllowed | not) and (.enrolFrame | not) and (.paired | not)' >/dev/null
+dep "$fixture" bun /fixture/owner-browser.mjs phone-page /tmp/owner.cookie | jq -e --argjson ring "$owner_ring" '
+  .ok and (.frameAllowed | not) and (.enrolFrame | not) and (.paired | not) and .ringGuidance == $ring' >/dev/null
 check_listeners phone
 node_key=$(dep "$node" sha256sum "$state/iroh/iroh-node.json")
 
 stage='verify persistence across a service restart'
-before=$(dep "$publisher" sha256sum "$reg" "$token" "$pubstate/owners/publisher-key.json" "$pubstate/owners/enrollment.json")
+before=$(dep "$publisher" sha256sum "$reg" "$token" "${signing_state[@]}")
 "$engine" stop -t 10 "$node" "$publisher" >/dev/null
 [[ $("$engine" inspect --format '{{.State.ExitCode}}' "$node") != 137 ]]
 [[ $("$engine" inspect --format '{{.State.ExitCode}}' "$publisher") == 0 ]]
@@ -417,7 +455,7 @@ old_link=$(setup_link)
 fresh_link() { local link; link=$(setup_link) && [[ "$link" != "$old_link" ]]; }
 wait_for fresh_link
 [[ $(owner_status) == "$status" ]]
-[[ $(dep "$publisher" sha256sum "$reg" "$token" "$pubstate/owners/publisher-key.json" "$pubstate/owners/enrollment.json") == "$before" ]]
+[[ $(dep "$publisher" sha256sum "$reg" "$token" "${signing_state[@]}") == "$before" ]]
 # The pre-restart cookie is not a persisted authority. A fresh setup link
 # opens the saved phone step without registering or authorizing another App.
 [[ $(dep "$fixture" bash -euc 'curl -sS --max-time 3 -H "Cookie: $(/usr/bin/cat /tmp/owner.cookie)" -o /dev/null -w "%{http_code}" "$1/setup"' bash "$origin") == 403 ]]
@@ -440,22 +478,29 @@ dep "$fixture" "${curl_flags[@]}" -f "$fake/_control/report" | jq -e '
   .manifest | .created == 1 and .converted == 1 and .installs == 1 and .authorizations == 1 and .webExchanges == 1
 ' >/dev/null
 dep "$fixture" "${curl_flags[@]}" -f "$fake/_control/report" | jq -e '.pushes == [] and (.denied | all(.receive == false)) and (.fetches | length > 0)' >/dev/null
-pass 'restart kept phone step, exact checkout, owner identity, enrollment window and forge credentials; no push or changed remote ref'
+pass 'both roles restarted; preserved phone step, exact checkout, owner authority and forge credentials; no push'
 
-stage='enroll one signing device through the independent admin handoff'
-viewer() { timeout 60 "$engine" exec "$fixture" bun /fixture/publication.mjs "$@"; }
-dep "$publisher" "$program" publisher enroll-code | /usr/bin/grep -oE '^[[:space:]]+Code: [A-Z0-9-]+' | \
-  cut -d ' ' -f 4 | timeout 60 "$engine" exec -i "$fixture" bun /fixture/publication.mjs enroll | jq -e '.ok' >/dev/null
-viewer status | jq -e '.ok' >/dev/null
-metadata "$fixture" /tmp/one-app-device.json 65531:65530:600
+if ! $owner_ring; then
+  stage='enroll one signing device through the independent admin handoff'
+  dep "$publisher" "$program" publisher enroll-code | /usr/bin/grep -oE '^[[:space:]]+Code: [A-Z0-9-]+' | \
+    cut -d ' ' -f 4 | timeout 60 "$engine" exec -i "$fixture" bun /fixture/publication.mjs enroll | jq -e '.ok' >/dev/null
+  metadata "$fixture" /tmp/one-app-device.json 65531:65530:600
+  pass 'the separate viewer enrolled through publisher admin stdout only; the fixture seed stayed on that device'
+fi
+viewer_status
 publisher_key=$(dep "$publisher" sha256sum "$pubstate/owners/publisher-key.json")
-pass 'the separate viewer enrolled through publisher admin stdout only; the fixture seed stayed on that device'
 
 stage='finish setup and reconcile the config event'
 browser() { dep "$fixture" bun /fixture/owner-browser.mjs "$@" /tmp/new.cookie; }
 browser step skip | jq -e '.ok and .step == "agent"' >/dev/null
 check_listeners agent
 browser step skip | jq -e '.ok and .step == "done"' >/dev/null
+if $short_gate; then
+  # The current setup hands off after drawing the ready page. Use a fresh
+  # HTTP connection on each side of the handoff, not the old Bun fetch pool.
+  dep "$fixture" bash -euc 'curl -fsS --max-time 3 -H "Cookie: $(< /tmp/new.cookie)" "$1/setup"' bash "$origin" \
+    | /usr/bin/grep -F 'data-step="done"' >/dev/null
+fi
 # The harness is the host supervisor here: recognize the first completed
 # atomic write, then invoke the same oneshot a host path unit would call.
 wait_for dep "$node" test -f "$node_config"
@@ -468,8 +513,8 @@ pub_config_hash() { dep "$publisher" sha256sum "$pub_config" | cut -d' ' -f1; }
 [[ $(pub_config_hash) == "$(node_config_hash)" ]]
 if [[ $engine == podman ]]; then [[ $(<"$work/supervisor/applied") == "$(pub_config_hash)" ]]; fi
 node_cannot_enroll
-viewer status | jq -e '.ok' >/dev/null
-pass 'atomic config handoff activated the normal publisher with its enrolled key retained'
+viewer_status
+pass 'atomic config handoff activated the normal publisher with its installed owner authority retained'
 
 stage='reject bad input and ignore repeated config events'
 started_at() { "$engine" inspect --format '{{.State.StartedAt}}' "$publisher"; }
@@ -501,7 +546,14 @@ wait_for_runtime() {
   fi
 }
 wait_for_runtime
-browser landed | jq -e '.ok' >/dev/null
+if $short_gate; then
+  handoff_ready() {
+    [[ $(dep "$fixture" bash -euc 'curl -sS --max-time 3 -o /dev/null -w "%{http_code}" -H "Cookie: $(< /tmp/new.cookie)" "$1/owner/review"' bash "$origin") == 200 ]]
+  }
+  wait_for handoff_ready
+else
+  browser landed | jq -e '.ok' >/dev/null
+fi
 dep "$node" jq -e --arg reach "$reach" '.iroh.reach == $reach and .iroh.relay == "none"' "$node_config" >/dev/null
 check_listeners runtime
 quartz_pin=4923affa7722dfc751f1074348e6dad214fe0c08
@@ -578,7 +630,7 @@ recreate_services() {
   [[ $("$engine" inspect --format '{{.Id}}' "$node") != "$first_node" ]]
   [[ $("$engine" inspect --format '{{.Id}}' "$publisher") != "$first_publisher" ]]
   assert_mounts
-  viewer status | jq -e '.ok' >/dev/null
+  viewer_status
   [[ $(dep "$publisher" sha256sum "$pubstate/owners/publisher-key.json") == "$publisher_key" ]]
   [[ $(dep "$node" sha256sum "$state/iroh/iroh-node.json") == "$node_key" ]]
 }
@@ -602,8 +654,18 @@ dep "$fixture" "${curl_flags[@]}" -f "$fake/_control/report" | jq -e '.pushes ==
 pass 'unsigned job and exact local commit survived recreation; the reader stayed on the published revision and no push occurred'
 
 stage='sign and publish the exact commit from the fixture viewer'
-timeout 30 "$engine" exec "$fixture" env GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0="$checkout" \
-  bun /fixture/publication.mjs sign "$next_commit" "$checkout" "https://github.com/$repository.git" main > "$work/approval"
+sign_publish() {
+  local target=$1; shift
+  timeout 30 "$engine" exec "$fixture" env GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0="$checkout" \
+    bun /fixture/publication.mjs "$@" "$target" "$checkout" "https://github.com/$repository.git" main
+}
+if $owner_ring; then
+  test_ring_rollback
+  stage='sign and publish the exact commit from the fixture viewer'
+  sign_publish "$next_commit" ring-sign first > "$work/approval"
+else
+  sign_publish "$next_commit" sign > "$work/approval"
+fi
 # Pass one approved record, not the fixture device seed, across the boundary.
 timeout 30 "$engine" exec -i "$node" bash -euc 'umask 0077; /usr/bin/cat > /tmp/lab-approval' < "$work/approval"
 if ! node_helper submit-signed "$job" > "$work/push"; then
@@ -631,6 +693,8 @@ dep "$fixture" "${curl_flags[@]}" -f "$fake/_control/report" | jq -e '
 ' >/dev/null
 pass 'one valid signed job pushed one exact commit, and the stock reader rebuilt from it across recreation'
 if [[ $engine == docker ]]; then memory_peak signed-stock "$node" "$publisher"; fi
+
+if $short_gate; then exit 0; fi
 
 stage='select the synthetic custom renderer and rebuild privately'
 # Fixture provisioning only: no product update/rollback procedure is implied.

@@ -30,6 +30,18 @@ test('the trusted install setting selects a protected ring checkpoint rather tha
   expect(plan.enrollPort).toBeUndefined();
 });
 
+test.skipIf(existsSync(LAYOUT.publisherRingCheckpoint))('container owner authority comes only from a boolean install-record choice', () => {
+  const record = { version: 1, state: 'container', port: 4517 };
+  for (const legacy of [record, { ...record, ownerRing: false }]) {
+    expect(publisherServiceMode(legacy).enrollPort).toBe(4519);
+    expect(publisherServiceMode(legacy).checkpointDirectory).toBeUndefined();
+  }
+  expect(publisherServiceMode({ ...record, ownerRing: true }).checkpointDirectory).toBe(LAYOUT.publisherRingCheckpoint);
+  for (const ownerRing of ['true', 1, null, {}]) {
+    expect(() => publisherServiceMode({ ...record, ownerRing })).toThrow('Invalid installed owner-ring setting');
+  }
+});
+
 test('the publisher can write the separate checkpoint but the node cannot access it', () => {
   const unit = UNIT_TEXTS['cyberbaser-publisher.service'];
   expect(unit).not.toContain('ConditionPathExists');

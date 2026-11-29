@@ -9,6 +9,7 @@ import { requestPublication } from '../../../../apps/owner-alpha/src/publisher/c
 import { ownerRequest } from '../../../../apps/owner-alpha/src/publisher/owner-control.js';
 import { storeContextFromConfig } from '../../../../apps/owner-alpha/src/store.js';
 import { createDevice, enroll, signPublish } from '../../../../apps/owner-alpha/test/signed-device.js';
+import { extendHistory, genesis, ringDevice } from './ring-device.mjs';
 
 const socketPath = '/run/cyberbaser-publisher/publisher.sock';
 const state = '/tmp/one-app-device.json';
@@ -47,21 +48,38 @@ try {
       out(await signPublish(device, { socketPath, commit, repository, remote, branch }));
       break;
     }
+    case 'ring-genesis': out(await genesis(jobId)); break;
+    case 'ring-extend': out(await extendHistory(jobId)); break;
+    case 'ring-status': {
+      const status = await ownerRequest({ socketPath, op: 'status' });
+      out({ ok: status.identity === 'ring' && status.enrollmentOpen === false, ...status });
+      break;
+    }
+    case 'ring-challenge': {
+      await ownerRequest({ socketPath, op: 'challenge' });
+      out({ ok: true });
+      break;
+    }
+    case 'ring-sign': {
+      const [which, commit, repository, remote, branch] = process.argv.slice(3);
+      out(await signPublish(await ringDevice(which), { socketPath, commit, repository, remote, branch }));
+      break;
+    }
     case 'unsigned': {
       const config = await loadOwnerAlphaConfig(configFile);
       const context = storeContextFromConfig(config, projectRoot);
       const text = readFileSync(path.join(config.repository.checkout, note), 'utf8');
       if (!text.includes(prior)) throw new Error('fixture-note-mismatch');
-      // Like the native save-job fixture: stub pre-apply renderer/check
-      // witnesses only. Source apply, Git, job evidence and push are real.
+      // Stub pre-apply witnesses only. Source apply, Git, job evidence and push are real.
       const save = createSaveHandler({ config, projectRoot, dependencies: {
         async runPreApplyChecks() { return { ok: true, rendered: { witnesses: { old: prior, new: edited } } }; },
       } });
       const pending = save.startEdit({ jobId, renderer: { relativePath: note, slug: 'Garden/Note' }, editedText: text.replace(prior, edited) });
       await pending.accepted;
       const result = await pending.completion;
-      const commit = JSON.parse(readFileSync(path.join(context.storeRoot, pipelineArtifactPaths(jobId).committed), 'utf8')).result.commit;
       const job = await loadDurableJob(context, jobId);
+      if (result.state !== 'awaiting-approval') throw new Error(job.failure?.code ?? job.history.at(-1)?.reason ?? 'fixture-job-not-waiting');
+      const commit = JSON.parse(readFileSync(path.join(context.storeRoot, pipelineArtifactPaths(jobId).committed), 'utf8')).result.commit;
       out({ state: result.state, reason: job.history.at(-1)?.reason ?? null, commit });
       break;
     }
@@ -75,8 +93,17 @@ try {
       await transitionDurableJob(context, jobId, 'pushing', { at: new Date().toISOString(), reason: 'owner-approval-attached' });
       // Leave the durable job at the real recoverable boundary: the publisher
       // owns the checked push and its receipt. The node will recover it.
-      const result = await requestPublication({ socketPath, jobId, timeoutMs: 60_000 });
-      out({ ok: true, result });
+      try {
+        const result = await requestPublication({ socketPath, jobId, timeoutMs: 60_000 });
+        out({ ok: true, result });
+      } catch (error) {
+        // The two denial cases reuse one exact synthetic job. The second
+        // approved intent replaces the first, but neither may reach the forge.
+        if (process.argv[4] === 'probe' && error.code === 'owner-approval-invalid') {
+          await transitionDurableJob(context, jobId, 'awaiting-approval', { at: new Date().toISOString(), reason: error.code });
+        }
+        throw error;
+      }
       break;
     }
     default: throw new Error('invalid-lab-command');

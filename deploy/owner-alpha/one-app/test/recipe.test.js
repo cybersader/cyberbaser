@@ -14,7 +14,7 @@ const image = await read('Containerfile');
 test('one-app uses the native paths, default ports and distinct service roles', () => {
   expect(install).toEqual({ version: 1, state: 'container', appRoot: LAYOUT.appRoot, port: 4317,
     accounts: { node: DEFAULT_ACCOUNTS.node, publisher: DEFAULT_ACCOUNTS.publisher },
-    group: DEFAULT_ACCOUNTS.group, publication: 'private-site', reach: 'direct' });
+    group: DEFAULT_ACCOUNTS.group, publication: 'private-site', reach: 'direct', ownerRing: true });
   expect(enrollPagePort(install.port)).toBe(4319);
   const { node, publisher } = compose.services;
   expect(node.command).toEqual(['service-node']);
@@ -25,6 +25,8 @@ test('one-app uses the native paths, default ports and distinct service roles', 
   expect(compose.services['volumes-init'].command).toEqual(['init-volumes']);
   expect(init).toContain('service-node) umask 0007;');
   expect(init).toContain('service-publisher) umask 0027;');
+  expect(compose.services['volumes-init'].volumes.find((volume) => volume.target === LAYOUT.publisherRingCheckpoint))
+    .toMatchObject({ source: 'publisher-checkpoint', type: 'volume', volume: { nocopy: true } });
   for (const path of [LAYOUT.config, LAYOUT.mirror, LAYOUT.publisherForge, `${LAYOUT.nodeRun}/review.sock`]) {
     expect(init).toContain(`"${path}"`);
   }
@@ -46,6 +48,6 @@ test('the opt-in lab has no published ports, writable root or cross-mounted priv
   const common = { [`${LAYOUT.appRoot}/.workspace`]: 'rw' };
   expect(access(node)).toEqual({ ...common, [LAYOUT.nodeHome]: 'rw', [path.dirname(LAYOUT.config)]: 'rw', [LAYOUT.notes]: 'rw',
     [LAYOUT.mirrorParent]: 'ro', [LAYOUT.publisherRun]: 'ro' });
-  expect(access(publisher)).toEqual({ ...common, [LAYOUT.publisherHome]: 'rw', [path.dirname(CONTAINER_CONFIG)]: 'ro', [LAYOUT.notes]: 'ro',
+  expect(access(publisher)).toEqual({ ...common, [LAYOUT.publisherHome]: 'rw', [LAYOUT.publisherRingCheckpoint]: 'rw', [path.dirname(CONTAINER_CONFIG)]: 'ro', [LAYOUT.notes]: 'ro',
     [LAYOUT.mirrorParent]: 'rw', [LAYOUT.publisherRun]: 'rw' });
 });

@@ -19,7 +19,7 @@
 // the other's.
 import { spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { constants, existsSync, lstatSync } from 'node:fs';
+import { constants, existsSync, lstatSync, readdirSync } from 'node:fs';
 import { chmod, chown, mkdir, open, rename, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { DEFAULT_ACCOUNTS, INSTALL_RECORD, groupEntry, readInstallRecord, userEntry } from '../accounts.js';
@@ -292,7 +292,7 @@ async function installProgram(programPath, seed, { beforeSwap, custom }) {
   }
 }
 
-async function installState(ids, { port, clientId, relay, reach, renderer = null, publication = null, enrollUid = null, managedSetup = false }) {
+async function installState(ids, { port, clientId, relay, reach, renderer = null, publication = null, enrollUid = null, managedSetup = false, ownerRing = false }) {
   // The node's checks expect its directories in its own (primary) group.
   await ensureDirectory(LAYOUT.nodeHome, { owner: ids.node, group: ids.share, mode: 0o700 });
   for (const name of ['home', 'cache', 'config', 'iroh', 'setup', 'renderers']) {
@@ -336,6 +336,7 @@ async function installState(ids, { port, clientId, relay, reach, renderer = null
   const layout = {
     listen: { host: '127.0.0.1', port },
     enrollPort: enrollUid === null ? null : enrollPagePort(port),
+    ...(ownerRing ? { ownerRing } : {}),
     reviewSocket: path.join(LAYOUT.nodeRun, 'review.sock'),
     irohStateDirectory: path.join(LAYOUT.nodeHome, 'iroh'),
     forgeStateDirectory: path.join(LAYOUT.publisherHome, 'forge'),
@@ -515,7 +516,7 @@ export async function install(args, { programPath, compiled }) {
     say(`Renderer "${renderer.name}" copied to ${renderer.directory}.`);
     if (exists(LAYOUT.config)) say('Setup already finished: the node config keeps its renderer section; edit it to switch renderers.');
   }
-  await installState(ids, { port: options.port, clientId, relay, reach, renderer, publication, enrollUid, managedSetup });
+  await installState(ids, { port: options.port, clientId, relay, reach, renderer, publication, enrollUid, managedSetup, ownerRing });
   if (ownerRing) await ensureDirectory(LAYOUT.publisherRingCheckpoint, { owner: ids.publisher, group: ids.publisherGroup, mode: 0o700 });
   const units = await unitTexts();
   for (const [name, text] of Object.entries(units)) await writeOwned(path.join(LAYOUT.unitDir, name), text);
@@ -619,9 +620,35 @@ export function nodeServiceArgs({ truenas = false } = {}) {
 // mirror and the one starter file) until its copy of the node config exists;
 // then the normal publisher. The config path unit restarts it when setup ends.
 export function ownerRingInstalled(record = readInstallRecord()) {
+  if (record && Object.hasOwn(record, 'ownerRing') && typeof record.ownerRing !== 'boolean') {
+    throw new Error('Invalid installed owner-ring setting.');
+  }
   if (record?.ownerRing === true) return true;
-  if (exists(LAYOUT.publisherRingCheckpoint)) throw new Error('Owner ring checkpoint exists without its installed ring setting.');
+  if (exists(LAYOUT.publisherRingCheckpoint)) {
+    // The container layout can reserve an empty mount even for legacy installs.
+    // Never ignore an initialized checkpoint, including its lock.
+    const target = LAYOUT.publisherRingCheckpoint;
+    const info = lstatSync(target);
+    if (record?.state !== 'container' || !info.isDirectory()
+      || info.uid !== process.getuid() || (info.mode & 0o7777) !== 0o700 || readdirSync(target).length !== 0) {
+      throw new Error('Owner ring checkpoint exists without its installed ring setting.');
+    }
+  }
   return false;
+}
+
+export function requireContainerRingCheckpoint(record = readInstallRecord()) {
+  if (record?.state !== 'container' || record.ownerRing !== true) return;
+  const install = lstatSync(INSTALL_RECORD);
+  if (!install.isFile() || install.uid !== 0 || install.gid !== 0 || install.nlink !== 1 || (install.mode & 0o7777) !== 0o644) {
+    throw new Error('Unsafe container install record.');
+  }
+  const target = LAYOUT.publisherRingCheckpoint;
+  const info = lstatSync(target);
+  if (!info.isDirectory() || info.uid !== process.getuid() || info.gid !== groupEntry(ACCOUNTS.group)?.id
+    || (info.mode & 0o7777) !== 0o700 || spawnSync('/usr/bin/mountpoint', ['-q', '--', target]).status !== 0) {
+    throw new Error('The publisher requires a separate, private checkpoint mount.');
+  }
 }
 
 export function publisherServiceMode(record = readInstallRecord()) {
@@ -646,6 +673,7 @@ export function desktopEnrollUid(uid, node = userEntry(ACCOUNTS.node), publisher
 export async function runPublisherService({ appRoot, signal = null }) {
   const record = readInstallRecord();
   const plan = publisherServiceMode(record);
+  requireContainerRingCheckpoint(record);
   const { groupId } = await import('../accounts.js');
   const socketGroup = groupId(ACCOUNTS.group);
   const { createGithubHttp } = await import('../../../apps/owner-alpha/src/publisher/forge-access.js');

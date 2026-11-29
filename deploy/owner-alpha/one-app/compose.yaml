@@ -31,6 +31,7 @@ services:
       - { <<: *volume, source: notes, target: /var/lib/cyberbaser-shared/notes }
       - { <<: *volume, source: mirror, target: /var/lib/cyberbaser-shared/mirror }
       - { <<: *volume, source: publisher-state, target: /var/lib/cyberbaser-publisher }
+      - { <<: *volume, source: publisher-checkpoint, target: /var/lib/cyberbaser-publisher-checkpoint }
       - { <<: *volume, source: publisher-sockets, target: /run/cyberbaser-publisher }
 
   node:
@@ -63,6 +64,7 @@ services:
     command: [service-publisher]
     volumes:
       - { <<: *volume, source: publisher-state, target: /var/lib/cyberbaser-publisher }
+      - { <<: *volume, source: publisher-checkpoint, target: /var/lib/cyberbaser-publisher-checkpoint }
       - { <<: *volume, source: publisher-config, target: /var/lib/cyberbaser-publisher-config, read_only: true }
       - { <<: *volume, source: workspace, target: /opt/cyberbaser/.workspace }
       - { <<: *volume, source: notes, target: /var/lib/cyberbaser-shared/notes, read_only: true }
@@ -77,4 +79,5 @@ volumes:
   notes: {}
   mirror: {}
   publisher-state: {}
+  publisher-checkpoint: {}
   publisher-sockets: {}

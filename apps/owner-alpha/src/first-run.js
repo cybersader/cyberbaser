@@ -575,9 +575,15 @@ function deviceList(e, dev, kind) {
 // page embeds the publisher's own loopback page in a frame: this app can place
 // it but cannot read it (the publisher refuses fetches and sends no CORS), so
 // even a compromised app cannot enrol its own key.
-function enrolBlock(e, enrolPort, state) {
+function enrolBlock(e, enrolPort, state, ownerRing) {
   const starter = state.notes.publishYml === 'awaiting-approval'
     ? ' Your <code>publish.yml</code> then waits on the phone under <strong>Cyberbaser: Approvals waiting</strong>.' : '';
+  if (ownerRing) {
+    return `<section class="setup-decision setup-enrol" aria-labelledby="enrol-heading">
+<h2 id="enrol-heading">Set up publishing approval</h2>
+<p>After pairing, open <strong>Cyberbaser: Owner key ring</strong> in Obsidian. Your administrator checks the fingerprint and pins the public history in a private terminal. Save the recovery kit offline; do not send it to the server. You can do this later. Nothing is published until you approve it.${starter}</p>
+</section>`;
+  }
   const handoff = enrolPort === null
     ? '<p>Get the publishing setup code or QR from your administrator in a private terminal. You can do this later; nothing is published until you do.</p>'
     : `<iframe class="setup-enrol-frame" src="http://127.0.0.1:${e(enrolPort)}/enroll" title="Publishing setup code from the publisher" sandbox="" referrerpolicy="no-referrer" loading="eager"></iframe>
@@ -589,7 +595,7 @@ ${handoff}
 </section>`;
 }
 
-function stepBody({ e, state, csrfToken, relay, dev, pairCommand, enrolPort = null, privateDefault = false, readerAddress = null, managed = false }) {
+function stepBody({ e, state, csrfToken, relay, dev, pairCommand, enrolPort = null, privateDefault = false, readerAddress = null, managed = false, ownerRing = false }) {
   const showPublic = state.website?.source === 'show-public';
   const step = state.step;
   if (step === 'welcome') {
@@ -655,7 +661,7 @@ ${field}`;
       ? `<div id="devices" class="setup-devices" data-csrf="${e(csrfToken)}" data-pair-command="${e(pairCommand)}">${pairFormHtml({ kind, label: step === 'phone' ? 'My phone' : 'My agent', ...(step === 'phone' ? { access: 'full' } : {}) })}</div>`
       : '<p class="setup-note">Pairing needs Cyberbaser\'s connection, which is not running yet. You can pair later from Devices.</p>';
     const skip = step === 'phone' ? 'Pair later' : 'Skip';
-    const approve = step === 'phone' && paired ? enrolBlock(e, enrolPort, state) : '';
+    const approve = step === 'phone' && (paired || ownerRing) ? enrolBlock(e, enrolPort, state, ownerRing) : '';
     return `${intro}
 ${paired}
 ${approve}
@@ -680,7 +686,7 @@ const SESSION_ENDED = 'Your setup sign-in ended. Ask for a fresh setup link to c
 const MANAGED_SESSION_ENDED = 'Your setup sign-in ended. Choose Reconnect in Set up my server. Your progress is saved.';
 
 export function setupPage({ state, csrfToken, relay = null, dev = null, pairCommand = 'cyberbaser pair', tools, enrolPort = null,
-  privateDefault = false, readerAddress = null, managed = false }) {
+  privateDefault = false, readerAddress = null, managed = false, ownerRing = false }) {
   const e = tools.escapeHtml;
   const index = SETUP_STEPS.indexOf(state.step);
   const ready = state.step === 'done';
@@ -696,7 +702,7 @@ export function setupPage({ state, csrfToken, relay = null, dev = null, pairComm
     body: `<main class="setup-shell" id="setup" data-step="${e(state.step)}"${ready ? '' : ` data-csrf="${e(csrfToken)}" data-notes-phase="${e(state.notes.phase)}" data-session-ended="${e(managed ? MANAGED_SESSION_ENDED : SESSION_ENDED)}"`}>
 <header class="setup-top">${back ? actionButton(e, 'back', 'Back', 'setup-back') : '<span class="setup-mark">Cyberbaser</span>'}${progressHtml(state.step)}</header>
 <section class="setup-step" aria-live="polite">
-${stepBody({ e, state, csrfToken, relay, dev, pairCommand, enrolPort, privateDefault, readerAddress, managed })}
+${stepBody({ e, state, csrfToken, relay, dev, pairCommand, enrolPort, privateDefault, readerAddress, managed, ownerRing })}
 ${ready ? '' : '<p class="setup-status" id="setup-status" role="status"></p>'}
 </section>
 </main>`,
@@ -784,7 +790,7 @@ export function createFirstRunHandler({
   // 'private-site': the website step offers the private site first (installer --site private).
   publication = null,
   // Where the private site is served (http://HOST:READERPORT/), shown on the website step.
-  readerAddress = null, sessionClock = Date.now, sessionTtlMs = Infinity, managed = false,
+  readerAddress = null, sessionClock = Date.now, sessionTtlMs = Infinity, managed = false, ownerRing = false,
 }) {
   const tools = ownerHttpTools();
   const sessionEnded = managed ? MANAGED_SESSION_ENDED : SESSION_ENDED;
@@ -1036,11 +1042,11 @@ export function createFirstRunHandler({
       if (url.search !== '') return errorResponse(400, 'unexpected-query');
       const current = state.read();
       const dev = ['phone', 'agent'].includes(current.step) ? await devices() : null;
-      const frame = enrolPort !== null && current.step === 'phone'
+      const frame = !ownerRing && enrolPort !== null && current.step === 'phone'
         ? { 'Content-Security-Policy': `${tools.ownerCsp}; frame-src http://127.0.0.1:${enrolPort}` } : {};
       const done = current.step === 'done';
       const page = html(request.method === 'HEAD' ? null : setupPage({ state: current, csrfToken, relay, dev, pairCommand, tools, enrolPort,
-        privateDefault: publication === 'private-site', readerAddress, managed }), 200,
+        privateDefault: publication === 'private-site', readerAddress, managed, ownerRing }), 200,
       done ? { 'Content-Security-Policy': readyCsp(tools.ownerCsp), Connection: 'close' } : frame);
       if (done && request.method === 'GET' && owner.sessionToken === completingSession) onReadyPage();
       return page;
@@ -1120,7 +1126,7 @@ export async function runFirstRun({
   pairCommand, serve = Bun.serve, createToken, clock, checkout = undefined, mirror = null,
   // The publisher's enrolment page port (port + 2 in the installed layout), or null.
   enrolPort = null,
-  publication = null, readerAddress = null, managementDirectory = null, sessionTtlMs = 2 * 60 * 60_000,
+  publication = null, readerAddress = null, managementDirectory = null, sessionTtlMs = 2 * 60 * 60_000, ownerRing = false,
 }) {
   const state = await openSetupState(stateDirectory);
   const tools = ownerHttpTools();
@@ -1137,7 +1143,7 @@ export async function runFirstRun({
   const readyPage = new Promise((resolve) => { ready = resolve; });
   const managed = managementDirectory !== null;
   const handler = createFirstRunHandler({ listen: { host: '127.0.0.1', port }, state, links, relay, notes, starter, reach, pairCommand,
-    createToken, onComplete: finish, onReadyPage: ready, enrolPort: managed ? null : enrolPort, publication, readerAddress,
+    createToken, onComplete: finish, onReadyPage: ready, enrolPort: managed ? null : enrolPort, publication, readerAddress, ownerRing,
     ...(managed ? { sessionClock: clock, sessionTtlMs, managed } : {}) });
   // A restart while the notes were being copied picks the copy up again.
   const resumed = state.read();

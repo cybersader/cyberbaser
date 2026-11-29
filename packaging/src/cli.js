@@ -131,10 +131,12 @@ const OWNER_ADMIN = new Set(['enroll-code', 'reset-owners', 'ring-site', 'ring-i
 
 async function runOwnerAdmin([command, parameter, ...extra]) {
   try {
-    const { LAYOUT, ownerRingInstalled } = await import('./platform/linux-systemd.js');
+    const { LAYOUT, ownerRingInstalled, requireContainerRingCheckpoint } = await import('./platform/linux-systemd.js');
     if (extra.length > 0 || (command === 'ring-site' && parameter !== undefined)) throw new Error('invalid owner arguments');
-    const ring = ownerRingInstalled();
+    const record = readInstallRecord();
+    const ring = ownerRingInstalled(record);
     if (ring !== command.startsWith('ring-')) throw new Error('wrong installed owner authority');
+    requireContainerRingCheckpoint(record);
     const { enrollCodeCli, importOwnerRingCli } = await import('../../apps/owner-alpha/bin/owner-alpha-publisher.js');
     const ringOptions = { directory: LAYOUT.publisherOwners, checkpointDirectory: LAYOUT.publisherRingCheckpoint };
     if (command === 'ring-site') {

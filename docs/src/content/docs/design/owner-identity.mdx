@@ -22,6 +22,10 @@ The gatekeeper checks what it can prove: one of your devices signed this exact c
 
 The gatekeeper keeps the accepted head and first recovery observations in a publisher-only checkpoint, separate from the restorable ring history. Restoring history behind that checkpoint pauses publishing until valid history at least as recent as the checkpoint is restored. The checkpoint must stay outside history restores; a simultaneous rollback of all trusted storage by the host administrator is outside this protection. Installed publishing has no report-only mode.
 
+## TrueNAS one-app packaging
+
+New container installs default to the key ring in their root-owned install record. A legacy record retains the legacy list. This is a fresh-install choice, not an in-place migration. TrueNAS gives only the gatekeeper a write mount for the checkpoint, apart from the publisher's ordinary history. A local rootful Docker appliance-layout rehearsal verified private admin pinning without an enrollment listener, restart and recreation, a gatekeeper-timestamped recovery observation, and one exact approved publish. The gatekeeper refused a removed device and paused if an older checkpoint disagreed with the current history; re-importing the newer signed history restored challenges. The [rehearsal record](/cyberbaser/agent-context/zz-log/2026-11-29-truenas-owner-ring/) describes the limits. This has not been installed on the appliance.
+
 ## Set up a device in Obsidian
 
 On a fresh native Linux install, `--owner-ring` selects ring authority. Existing owner-key lists are unchanged. The administrator gets the gatekeeper identity with `cyberbaser publisher ring-site`. In a vault already paired with publishing access, open **Cyberbaser: Owner key ring** in Obsidian. Enter that identity, create the first device, and set a device PIN or passphrase. Save the recovery kit offline when it appears: the plugin does not save or show it again. Share only the public history. The administrator compares the fingerprint with the device and pins it with `cyberbaser publisher ring-import <fingerprint>`, sending public history on standard input. The site app cannot pin the first ring.

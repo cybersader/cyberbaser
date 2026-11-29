@@ -6,5 +6,6 @@
   "appRoot": "/opt/cyberbaser",
   "port": 4317,
   "publication": "private-site",
-  "reach": "direct"
+  "reach": "direct",
+  "ownerRing": true
 }
