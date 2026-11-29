@@ -194,7 +194,7 @@
 
     function option(row, index) {
       const [owner, name] = row.fullName.split('/');
-      const meta = [row.private === true ? 'Private' : row.private === false ? 'Public' : null, relative(row.updatedAt)].filter(Boolean).join(' · ');
+      const meta = [row.private === true ? 'Private' : row.private === false ? 'Public' : null, relative(row.updatedAt)].filter(Boolean).join(', ');
       const unusable = row.problem !== null;
       const node = el('li', {
         id: `forge-option-${index}`, class: `forge-option${unusable ? ' is-unusable' : ''}`, role: 'option',

@@ -695,7 +695,7 @@ export function setupPage({ state, csrfToken, relay = null, dev = null, pairComm
   if (state.step === 'github' && relay !== null) scripts.push('/owner/assets/github.js');
   if ((state.step === 'phone' || state.step === 'agent') && dev?.pairing.available()) scripts.push('/owner/assets/devices.js');
   return tools.pageShell({
-    title: `${STEP_TITLES[state.step]} · Cyberbaser setup`,
+    title: `${STEP_TITLES[state.step]}, Cyberbaser setup`,
     script: scripts,
     ...(ready ? { stylesheet: null, inlineStyle: READY_STYLE, ...(!managed ? { inlineScript: READY_SCRIPT } : {}) } : {}),
     bodyClass: 'devices-page forge-page setup-page',

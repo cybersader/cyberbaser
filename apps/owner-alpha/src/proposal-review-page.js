@@ -308,9 +308,9 @@ function anchorsHtml(row, model, display) {
 // Runs of hidden content, and runs of unchanged HTML blocks, each read as one
 // quiet line with a count instead of a stack of identical lines.
 const QUIET_LINES = Object.freeze({
-  hidden: (count) => (count === 1 ? 'Hidden content · source not shown' : `Hidden content · ${count} blocks · source not shown`),
+  hidden: (count) => (count === 1 ? 'Hidden content. Source not shown.' : `Hidden content, ${count} blocks. Source not shown.`),
   html: (count) => (count === 1 ? 'HTML block, unchanged' : `${count} HTML blocks, unchanged`),
-  hiddenChanges: (count) => (count === 1 ? 'Hidden content · source not shown' : `Hidden content · ${count} changes · source not shown`),
+  hiddenChanges: (count) => (count === 1 ? 'Hidden content. Source not shown.' : `Hidden content, ${count} changes. Source not shown.`),
 });
 
 function rowPiece(row, model, document, display) {
@@ -622,7 +622,7 @@ export function reviewShell({ model, entry, title, siteTitle, senderHtml, frameU
   const { summary } = entry;
   const navCount = model.anchors.length;
   const reason = entry.evidence.proposal.submission.rationale;
-  const properties = model.properties.length === 0 ? '' : `<section class="rv-props" aria-label="Page properties"><p class="rv-group">Page properties · ${model.properties.length}</p>${model.propertyRows.length
+  const properties = model.properties.length === 0 ? '' : `<section class="rv-props" aria-label="Page properties"><p class="rv-group">Page properties (${model.properties.length})</p>${model.propertyRows.length
     ? `<dl class="rv-kv">${model.propertyRows.map((row) => `<dt>${escapeHtml(row.name)}</dt><dd>${row.before === null ? '' : `<del>${escapeHtml(row.before)}</del> `}${row.after === null ? '' : `<ins>${escapeHtml(row.after)}</ins>`}</dd>`).join('')}</dl>`
     : '<p class="rv-note">The settings at the top of the note change. See Details for the exact text.</p>'}</section>`;
   const blocked = model.blocked ? `<p class="rv-note rv-refusal">${escapeHtml(model.blocked)}</p>` : '';

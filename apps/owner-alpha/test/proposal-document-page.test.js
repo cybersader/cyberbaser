@@ -116,7 +116,7 @@ describe('proposal review: site frame and private panel', () => {
     }
     const pending = await page('properties-pending');
     expect(pending.html).toContain('This can’t be approved');
-    expect(pending.html).toContain('Page properties · 1');
+    expect(pending.html).toContain('Page properties (1)');
     expect(pending.html).toContain('data-action="reject"');
     expect(panel(pending.html)).not.toContain('data-action="approve"');
     expect(pending.html).not.toContain('data-apply');
@@ -184,7 +184,7 @@ describe('proposal review: site frame and private panel', () => {
       }
       const framed = (await frame(key)).html;
       expect(framed.includes('_CANARY')).toBe(false);
-      expect(framed).toMatch(/Hidden content(?: · \d+ blocks)? · source not shown/u);
+      expect(framed).toMatch(/Hidden content(?:, \d+ blocks)?\. Source not shown\./u);
       // Consecutive hidden blocks read as one line.
       expect(framed.match(/Hidden content/gu)).toHaveLength(1);
       expect(framed).toContain('The ending stays.');
@@ -195,7 +195,7 @@ describe('proposal review: site frame and private panel', () => {
     expect(unavailable.html).not.toContain('amended');
     const unavailableFrame = (await frame('replay-unavailable')).html;
     expect(unavailableFrame.includes('_CANARY')).toBe(false);
-    expect(unavailableFrame).toMatch(/Hidden content(?: · \d+ blocks)? · source not shown/u);
+    expect(unavailableFrame).toMatch(/Hidden content(?:, \d+ blocks)?\. Source not shown\./u);
     expect(unavailableFrame).not.toContain('amended');
   });
 
@@ -252,7 +252,7 @@ describe('proposal review: site frame and private panel', () => {
     expect(one.html).toContain('<h1 class="">1 change</h1>');
     expect(one.html).not.toContain('rv-list-toggle');
     const properties = await page('properties-title');
-    expect(properties.html).toContain('Page properties · 2');
+    expect(properties.html).toContain('Page properties (2)');
     expect(properties.html).toMatch(/<dt>title<\/dt><dd><del>Testing a backup<\/del> <ins>Test a backup<\/ins><\/dd>/u);
     expect(panel(properties.html)).not.toContain('data-action="approve"');
     const propertiesFrame = (await frame('properties-title')).html;

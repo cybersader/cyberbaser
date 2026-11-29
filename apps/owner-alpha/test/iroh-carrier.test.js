@@ -132,13 +132,13 @@ test('pairing: words match, Confirm enrols exactly the picked grants once', asyn
   const { manager, enrolled, attempt } = pairingSetup();
   const started = manager.start({ kind: 'agent', access: 'propose', label: 'Writer' });
   const { message, clientEndpointId, words } = attempt(started);
-  expect(manager.attempt(clientEndpointId, message).words).toEqual(words);
+  expect((await manager.attempt(clientEndpointId, message)).words).toEqual(words);
   const waiting = manager.result(started.enrollmentId, clientEndpointId);
   expect(await manager.confirm({ enrollmentId: started.enrollmentId, words })).toEqual({ keyId: 'agent-1' });
   expect(await waiting).toEqual({ ok: true, keyId: 'agent-1', grants: ['propose'] });
   expect(enrolled).toEqual([{ kind: 'agent', label: 'Writer', grants: ['propose'], publicKey: message.devicePublicKey, irohNodeId: clientEndpointId }]);
   await expect(manager.confirm({ enrollmentId: started.enrollmentId, words })).rejects.toThrow();
-  expect(() => manager.attempt(clientEndpointId, message)).toThrow();
+  await expect(manager.attempt(clientEndpointId, message)).rejects.toThrow();
 });
 
 test('pairing: expired, reused, wrong-secret, wrong-word, unconfirmed and tampered attempts enrol nothing', async () => {
@@ -150,27 +150,27 @@ test('pairing: expired, reused, wrong-secret, wrong-word, unconfirmed and tamper
   const expired = manager.start({ kind: 'agent', access: 'propose', label: 'Late' });
   at.now += PAIRING_CODE_TTL_MS;
   const late = attempt(expired);
-  expect(() => manager.attempt(late.clientEndpointId, late.message)).toThrow();
+  await expect(manager.attempt(late.clientEndpointId, late.message)).rejects.toThrow();
   // Wrong secret uses the code up; the right one afterwards is refused.
   const used = manager.start({ kind: 'agent', access: 'propose', label: 'Used' });
   const forged = attempt(used, { secret: randomBytes(32) });
-  expect(() => manager.attempt(forged.clientEndpointId, forged.message)).toThrow();
+  await expect(manager.attempt(forged.clientEndpointId, forged.message)).rejects.toThrow();
   const genuine = attempt(used);
-  expect(() => manager.attempt(genuine.clientEndpointId, genuine.message)).toThrow();
+  await expect(manager.attempt(genuine.clientEndpointId, genuine.message)).rejects.toThrow();
   // Grant tampering: the device message is closed, so it cannot carry grants.
   const tamper = manager.start({ kind: 'agent', access: 'propose', label: 'Tamper' });
   const t = attempt(tamper);
-  expect(() => manager.attempt(t.clientEndpointId, { ...t.message, grants: ['publish'] })).toThrow();
+  await expect(manager.attempt(t.clientEndpointId, { ...t.message, grants: ['publish'] })).rejects.toThrow();
   // Wrong words at Confirm close the attempt.
   const words = manager.start({ kind: 'agent', access: 'propose', label: 'Words' });
   const w = attempt(words);
-  manager.attempt(w.clientEndpointId, w.message);
+  await manager.attempt(w.clientEndpointId, w.message);
   await expect(manager.confirm({ enrollmentId: words.enrollmentId, words: ['acorn', 'amber', 'anchor', 'apple'] })).rejects.toThrow();
   await expect(manager.confirm({ enrollmentId: words.enrollmentId, words: w.words })).rejects.toThrow();
   // No Confirm within the window.
   const idle = manager.start({ kind: 'agent', access: 'propose', label: 'Idle' });
   const i = attempt(idle);
-  manager.attempt(i.clientEndpointId, i.message);
+  await manager.attempt(i.clientEndpointId, i.message);
   at.now += PAIRING_CODE_TTL_MS + 1;
   await expect(manager.confirm({ enrollmentId: idle.enrollmentId, words: i.words })).rejects.toThrow();
   expect(await manager.result(idle.enrollmentId, i.clientEndpointId)).toEqual({ ok: false });
