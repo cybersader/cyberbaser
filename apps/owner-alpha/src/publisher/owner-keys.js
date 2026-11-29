@@ -53,19 +53,19 @@ function validDirectory(directory) {
     && path.dirname(directory) !== '/' && !/[\p{Cc}]/u.test(directory);
 }
 
-async function ensureDirectory(directory, uid) {
+export async function ensureOwnerDirectory(directory, uid) {
   if (!validDirectory(directory)) unsafe();
   const parent = await lstat(path.dirname(directory)).catch(() => null);
   if (parent === null || !parent.isDirectory() || ![0, uid].includes(parent.uid) || (parent.mode & 0o022) !== 0) unsafe();
   let entry = await lstat(directory).catch(() => null);
   if (entry === null) {
-    await mkdir(directory, { mode: 0o700 });
+    await mkdir(directory, { mode: 0o700 }).catch((error) => { if (error?.code !== 'EEXIST') throw error; });
     entry = await lstat(directory);
   }
   if (!entry.isDirectory() || entry.isSymbolicLink() || entry.uid !== uid || (entry.mode & 0o777) !== 0o700) unsafe();
 }
 
-async function readPrivate(file, uid) {
+export async function readPrivate(file, uid) {
   let handle;
   try {
     handle = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
@@ -86,7 +86,7 @@ async function readPrivate(file, uid) {
   }
 }
 
-async function writePrivate(file, value) {
+export async function writePrivate(file, value, { durable = false } = {}) {
   const temporary = `${file}.tmp-${randomBytes(6).toString('hex')}`;
   const handle = await open(temporary, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY | constants.O_NOFOLLOW, 0o600);
   try {
@@ -96,6 +96,10 @@ async function writePrivate(file, value) {
     await handle.close();
   }
   await rename(temporary, file);
+  if (durable) {
+    const parent = await open(path.dirname(file), constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
+    try { await parent.sync(); } finally { await parent.close(); }
+  }
 }
 
 function emptyOwners(publisher) {
@@ -109,7 +113,7 @@ function validOwners(value, publisher) {
 
 /** The publisher's key and current owner list, created on first use. */
 export async function openOwnerState({ directory, uid = process.getuid(), random = randomBytes }) {
-  await ensureDirectory(directory, uid);
+  await ensureOwnerDirectory(directory, uid);
   const keyFile = path.join(directory, OWNER_FILES.key);
   let stored = await readPrivate(keyFile, uid);
   if (stored === null) {

@@ -11,6 +11,7 @@ import { validateOwnerAlphaConfig } from '../../owner-alpha/src/config.js';
 import { createApprovalRelay, publisherSigningFromSocket } from '../../owner-alpha/src/core/approvals.js';
 import { ownerRequest } from '../../owner-alpha/src/publisher/owner-control.js';
 import { startOwnerServices } from '../../owner-alpha/src/publisher/owner-services.js';
+import { issueEnrollmentCode } from '../../owner-alpha/src/publisher/owner-keys.js';
 import { createJobApprovals } from '../../owner-alpha/src/core/job-approvals.js';
 import { gitIn } from '../../owner-alpha/src/signed-publish.js';
 import { createOwnerCommands } from '../../owner-alpha/src/core/commands.js';
@@ -403,7 +404,9 @@ test('real publisher: the plugin enrols with the code from the publisher log and
   const services = await startOwnerServices({ owners: { directory: path.join(root, 'owners'), mode: 'enforce' }, socketPath,
     uid: process.getuid(), log: (line) => lines.push(line) });
   cleanup.push(() => services.close());
-  const scanned = lines.map((line) => /scan: (\S+)$/u.exec(line)?.[1]).find(Boolean);
+  // Codes are never logged; the administrator's enroll-code step issues them.
+  expect(lines.join('\n')).not.toContain('cyberbaser-enrol');
+  const { uri: scanned } = await issueEnrollmentCode({ directory: path.join(root, 'owners') });
   expect(scanned).toStartWith('obsidian://cyberbaser-enrol?');
 
   const store = await openDeviceStore({ directory: path.join(root, 'devices'), ownerId: config.owner.identity, parentDirectory: root });

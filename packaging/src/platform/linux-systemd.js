@@ -44,6 +44,7 @@ export const LAYOUT = Object.freeze({
   mirror: '/var/lib/cyberbaser-shared/mirror/notes.git',
   publisherForge: '/var/lib/cyberbaser-publisher/forge',
   publisherOwners: '/var/lib/cyberbaser-publisher/owners',
+  publisherRingCheckpoint: '/var/lib/cyberbaser-publisher-checkpoint',
   publisherHome: '/var/lib/cyberbaser-publisher',
   publisherRun: '/run/cyberbaser-publisher',
   publisherSocket: '/run/cyberbaser-publisher/publisher.sock',
@@ -87,7 +88,7 @@ function which(name) {
 function parse(args, known) {
   const options = { yes: false, dryRun: false, purge: false, seed: null, port: DEFAULT_PORT, clientId: null, githubOrigin: null, relay: null,
     reach: null, renderer: null, rendererName: null, rendererCommit: null, rendererFingerprint: null, site: null, resume: false,
-    managedSetup: false };
+    managedSetup: false, ownerRing: false };
   for (let i = 0; i < args.length; i += 1) {
     const arg = args[i];
     if (arg === '--yes' && known.includes(arg)) options.yes = true;
@@ -96,6 +97,7 @@ function parse(args, known) {
     // Finish an install that stopped before it wrote its record (made by this installer).
     else if (arg === '--resume' && known.includes(arg)) options.resume = true;
     else if (arg === '--managed-setup' && known.includes(arg)) options.managedSetup = true;
+    else if (arg === '--owner-ring' && known.includes(arg)) options.ownerRing = true;
     else if (arg === '--quartz-seed' && known.includes(arg) && args[i + 1]) options.seed = path.resolve(args[++i]);
     else if (arg === '--port' && known.includes(arg) && /^\d{2,5}$/u.test(args[i + 1] ?? '')) options.port = Number(args[++i]);
     else if (arg === '--github-client-id' && known.includes(arg) && /^[A-Za-z0-9._-]{8,64}$/u.test(args[i + 1] ?? '')) options.clientId = args[++i];
@@ -149,7 +151,9 @@ function resumable() {
 export function survey() {
   const record = readInstallRecord();
   const found = [];
-  for (const target of [LAYOUT.appRoot, LAYOUT.nodeHome, LAYOUT.shared, LAYOUT.publisherHome]) if (exists(target)) found.push(target);
+  for (const target of [LAYOUT.appRoot, LAYOUT.nodeHome, LAYOUT.shared, LAYOUT.publisherHome, LAYOUT.publisherRingCheckpoint]) {
+    if (exists(target)) found.push(target);
+  }
   for (const unit of UNITS) if (exists(path.join(LAYOUT.unitDir, unit))) found.push(path.join(LAYOUT.unitDir, unit));
   for (const name of [ACCOUNTS.node, ACCOUNTS.publisher]) if (userEntry(name)) found.push(`account ${name}`);
   if (groupEntry(ACCOUNTS.group)) found.push(`group ${ACCOUNTS.group}`);
@@ -397,6 +401,7 @@ function plan(options) {
     ...(options.site === 'private' ? ['set up a private site: the node builds and serves it, nothing is deployed to the web'] : []),
     ...(options.reach !== null ? [`set first-run phone and agent reach to ${options.reach}`] : []),
     ...(options.managedSetup ? ['provision an instance identity and issue setup invitations only through private server management'] : []),
+    ...(options.ownerRing ? ['require a client-created owner key ring; store its checkpoint outside publisher history restores'] : []),
     `create owner-only state in ${LAYOUT.nodeHome} and ${LAYOUT.publisherHome}, and the shared job store, notes copy and publisher mirror in ${LAYOUT.shared}`,
     options.clientId ? `sign in to GitHub with the app ${options.clientId} (device code)`
       : 'let setup create your own Cyberbaser GitHub App on github.com (you click Create, then Install)',
@@ -408,7 +413,7 @@ export async function install(args, { programPath, compiled }) {
   let options;
   try {
     options = parse(args, ['--yes', '--dry-run', '--quartz-seed', '--port', '--github-client-id', '--github-origin', '--iroh-relay',
-      '--reach', '--renderer', '--renderer-name', '--renderer-quartz-commit', '--renderer-fingerprint', '--site', '--resume', '--managed-setup']);
+      '--reach', '--renderer', '--renderer-name', '--renderer-quartz-commit', '--renderer-fingerprint', '--site', '--resume', '--managed-setup', '--owner-ring']);
   }
   catch (error) { process.stderr.write(`${error.message}\n`); return 2; }
   // An administrator's private umask (often 077 with sudo or pkexec) must not
@@ -443,6 +448,11 @@ export async function install(args, { programPath, compiled }) {
     process.stderr.write('Managed setup is only supported on a new install. Existing servers need a verified adoption path. Nothing was changed.\n');
     return 1;
   }
+  if (options.ownerRing && ((record !== null && record.ownerRing !== true) || (record === null && found.length > 0))) {
+    process.stderr.write('Owner key rings are supported on fresh installs only. Existing owner authority was not changed.\n');
+    return 1;
+  }
+  const ownerRing = options.ownerRing || record?.ownerRing === true;
   const managedSetup = options.managedSetup || record?.managedSetup === true;
   // Null: setup creates the owner's own GitHub App from a manifest (publisher state).
   const clientId = options.clientId ?? record?.github?.clientId ?? GITHUB_CLIENT_ID;
@@ -484,7 +494,7 @@ export async function install(args, { programPath, compiled }) {
   if (record === null) {
     await writeRecord({ version: 1, state: 'installing', accounts: { node: ACCOUNTS.node, publisher: ACCOUNTS.publisher },
       group: ACCOUNTS.group, appRoot: LAYOUT.appRoot, port: options.port, enrollUid, reach, ...(relay ? { irohRelay: relay } : {}),
-      ...(managedSetup ? { managedSetup } : {}), startedAt: new Date().toISOString() });
+      ...(managedSetup ? { managedSetup } : {}), ...(ownerRing ? { ownerRing } : {}), startedAt: new Date().toISOString() });
   }
   const since = new Date().toISOString().replace('T', ' ').slice(0, 19);
   const currentConfig = exists(LAYOUT.config) ? await Bun.file(LAYOUT.config).json() : null;
@@ -506,16 +516,18 @@ export async function install(args, { programPath, compiled }) {
     if (exists(LAYOUT.config)) say('Setup already finished: the node config keeps its renderer section; edit it to switch renderers.');
   }
   await installState(ids, { port: options.port, clientId, relay, reach, renderer, publication, enrollUid, managedSetup });
+  if (ownerRing) await ensureDirectory(LAYOUT.publisherRingCheckpoint, { owner: ids.publisher, group: ids.publisherGroup, mode: 0o700 });
   const units = await unitTexts();
   for (const [name, text] of Object.entries(units)) await writeOwned(path.join(LAYOUT.unitDir, name), text);
   await writeRecord({ version: 1, state: 'installed', accounts: { node: ACCOUNTS.node, publisher: ACCOUNTS.publisher },
     group: ACCOUNTS.group, appRoot: LAYOUT.appRoot, port: options.port, enrollUid, reach,
     github: { ...(clientId ? { clientId } : {}), ...(githubOrigin ? { origin: githubOrigin } : {}) }, ...(relay ? { irohRelay: relay } : {}),
     ...(publication ? { publication } : {}), ...(renderer ? { renderer } : {}), ...(managedSetup ? { managedSetup } : {}),
-    installedAt: record?.installedAt ?? new Date().toISOString(),
+    ...(ownerRing ? { ownerRing } : {}), installedAt: record?.installedAt ?? new Date().toISOString(),
     updatedAt: new Date().toISOString() });
   systemctl('daemon-reload');
-  printEnrollment(ids, options.port, enrollUid);
+  if (ownerRing) say('Publishing is paused until you pin the first device’s public key-ring history.');
+  else printEnrollment(ids, options.port, enrollUid);
   const enabled = systemctl('enable', '--now', 'cyberbaser-node.service', 'cyberbaser-config.path');
   // The publisher runs from the start: in setup mode (sign-in, repository
   // choice, the mirror, the starter publish.yml) until the node config exists.
@@ -556,7 +568,8 @@ export async function uninstall(args, { programPath }) {
   systemctl('daemon-reload');
   await rm(LAYOUT.appRoot, { recursive: true, force: true });
   if (options.purge) {
-    for (const target of [LAYOUT.nodeHome, LAYOUT.shared, LAYOUT.publisherHome]) await rm(target, { recursive: true, force: true });
+    for (const target of [LAYOUT.nodeHome, LAYOUT.shared, LAYOUT.publisherHome,
+      ...(record.ownerRing === true ? [LAYOUT.publisherRingCheckpoint] : [])]) await rm(target, { recursive: true, force: true });
     for (const name of [ACCOUNTS.publisher, ACCOUNTS.node]) if (userEntry(name)) run('userdel', [name], { allowFail: true });
     if (groupEntry(ACCOUNTS.group)) run('groupdel', [ACCOUNTS.group], { allowFail: true });
     await rm(LAYOUT.recordDir, { recursive: true, force: true });
@@ -605,10 +618,18 @@ export function nodeServiceArgs({ truenas = false } = {}) {
 // Internal: the installed publisher service. Setup mode (no push, sign-in,
 // mirror and the one starter file) until its copy of the node config exists;
 // then the normal publisher. The config path unit restarts it when setup ends.
+export function ownerRingInstalled(record = readInstallRecord()) {
+  if (record?.ownerRing === true) return true;
+  if (exists(LAYOUT.publisherRingCheckpoint)) throw new Error('Owner ring checkpoint exists without its installed ring setting.');
+  return false;
+}
+
 export function publisherServiceMode(record = readInstallRecord()) {
   const github = record?.github ?? {};
   // Signed publish: where the owner keys live (never from the config copy) and the first-device page port.
-  const signed = { owners: LAYOUT.publisherOwners, enrollPort: enrollPagePort(record?.port ?? DEFAULT_PORT) };
+  const signed = { owners: LAYOUT.publisherOwners, ...(ownerRingInstalled(record)
+    ? { checkpointDirectory: LAYOUT.publisherRingCheckpoint }
+    : { enrollPort: enrollPagePort(record?.port ?? DEFAULT_PORT) }) };
   const configFile = record?.state === 'container' ? CONTAINER_CONFIG : LAYOUT.publisherConfig;
   if (existsSync(configFile)) {
     return { mode: 'publisher', configFile, socketPath: LAYOUT.publisherSocket,
@@ -632,8 +653,9 @@ export async function runPublisherService({ appRoot, signal = null }) {
   const publisherCli = await import('../../../apps/owner-alpha/bin/owner-alpha-publisher.js');
   // Signed publish, enforced: the owner-key list is the publisher's own state.
   const enrollUid = record?.state === 'container' ? process.getuid() : desktopEnrollUid(record?.enrollUid);
-  const owners = { directory: plan.owners, mode: 'enforce', enrollPort: plan.enrollPort,
-    authorizedUids: enrollUid === null ? [] : [enrollUid] };
+  const owners = { directory: plan.owners, ...(plan.checkpointDirectory === undefined
+    ? { enrollPort: plan.enrollPort, authorizedUids: enrollUid === null ? [] : [enrollUid] }
+    : { checkpointDirectory: plan.checkpointDirectory }) };
   if (plan.mode === 'publisher') {
     await publisherCli.runPublisherCli({ configFile: plan.configFile, socketPath: plan.socketPath, repository: plan.repository,
       projectRoot: appRoot, socketGroup, owners, signal, ...(http ? { forgeOptions: { http } } : {}) });

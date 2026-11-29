@@ -234,7 +234,8 @@ export async function createIsolatedPush({ repository, checkout, uid, environmen
       // is proven and dropped when this function returns.
       const credential = forgeAccess === null ? null : await forgeAccess.pushCredential(request.remoteUrl);
       const git = (_repository, args, options) => run(args, { ...options, objects: checked, credential });
-      const result = await pushExactCommitFromBare({ ...request, checkout: repository }, { git, mutateGit: git });
+      const push = () => pushExactCommitFromBare({ ...request, checkout: repository }, { git, mutateGit: git });
+      const result = request.withPublish === undefined ? await push() : await request.withPublish(push);
       if (typeof onPushed === 'function') {
         await onPushed({ commit: request.commit, branch: request.branch, pack: `${prefix}-${packId}.pack` }).catch(() => {});
       }

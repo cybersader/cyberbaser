@@ -1,0 +1,25 @@
+---
+title: Owner identity
+description: One key ring for the owner's devices, separate from server sign-in and site publishing.
+---
+
+**Sign in to look. Approve to publish.** The owner has no Cyberbaser password or account. Their **Key ring** is a signed record of their devices' public keys. Each **Device** keeps one private key for all sites covered by the ring. Agents can propose changes but never join the ring.
+
+The **Server** can host several **Sites**. Each Site has a **site app** that shows, drafts and builds it, and a separate **gatekeeper** that holds that site's repository credential. The gatekeeper checks the owner's signature on the exact change. A browser passkey is a sign-in credential certified by the ring, not a ring member. By default, approvals come from an installed client and need a ring device plus its local unlock. The installed client can show the change it actually signs; a browser screen drawn by the server cannot offer the same guarantee.
+
+## Two kinds of setting
+
+- **Signed settings** control publishing: approval strength, strength for key ring changes, the recovery wait, and which sites the ring covers. The best default is already selected. The admin console can propose changes, but a ring device must sign them. Any active device can tighten a setting; loosening must meet the strength already in force. The default for ring changes is a ring device. A local unlock is not proof the server can check.
+- **Server settings** control sign-in and access: name, sign-in provider, session length, reach, and private-site reader access. They can change in the admin console without a ring signature and cannot grant publication. Any future browser approval option would belong in signed settings, not server settings.
+
+## Devices and recovery
+
+Every ring entry links to the previous one. If a history disagrees with the last accepted head or goes backwards, the verifier refuses it. It does not choose a side. The first device creates the **Recovery kit** and shares only its public key. The kit can request replacement of the ring's devices. The default wait is 72 hours from trusted observation of that request, not a timestamp chosen by the kit. Any surviving device can cancel while recovery is pending. After the wait, the replacement device must explicitly complete recovery; the old devices and kit no longer work, and the signed policy stays in force.
+
+## One-site gatekeeper boundary (I1)
+
+The ring-enabled gatekeeper verifies the exact signed change against its own site identity (the public key named by `intent.publisher`), active ring devices, and the ring's signed approval-strength floor. A plain Ed25519 signature proves device possession only. It cannot prove the default local unlock or proven unlock; until an authenticator can prove either, those floors refuse publishing. The synthetic publishing fixture explicitly uses device-only policy. No unsigned client claim or server setting can raise a signature's strength.
+
+The gatekeeper keeps the accepted head and first recovery observations in a publisher-only checkpoint, separate from the restorable ring history. Restoring history behind that checkpoint pauses publishing until valid history at least as recent as the checkpoint is restored. The checkpoint must stay outside history restores; a simultaneous rollback of all trusted storage by the host administrator is outside this protection. Installed publishing has no report-only mode.
+
+The native Linux fixture opts in with `--owner-ring` on a fresh install. Existing owner-key lists are unchanged. `cyberbaser publisher ring-site` reports the site identity. The client creates a device key and offline recovery kit and hands off only the signed public genesis; the administrator compares its fingerprint on the client and pins it using `cyberbaser publisher ring-import <fingerprint>` with the public history on standard input. Later imports carry signed history only, without a new pin or a client-selected timestamp. The server neither creates nor prints the ring recovery secret. The manual pin and the client bootstrap primitive are implementation boundaries, not a shipped Obsidian setup or recovery screen.

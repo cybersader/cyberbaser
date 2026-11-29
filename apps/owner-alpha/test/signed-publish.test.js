@@ -42,7 +42,7 @@ function gitRepo(root) {
   return { dir, base, commit, git: async (args) => run(args) };
 }
 
-async function setup({ mode = 'enforce' } = {}) {
+async function setup() {
   const root = await mkdtemp(path.join(os.tmpdir(), 'oa-signed-'));
   roots.push(root);
   const ipc = path.join(root, 'ipc');
@@ -50,7 +50,7 @@ async function setup({ mode = 'enforce' } = {}) {
   await chmod(ipc, 0o700);
   const socketPath = path.join(ipc, 'publisher.sock');
   const lines = [];
-  const services = await startOwnerServices({ owners: { directory: path.join(root, 'owners'), mode }, socketPath, uid: process.getuid(),
+  const services = await startOwnerServices({ owners: { directory: path.join(root, 'owners') }, socketPath, uid: process.getuid(),
     log: (line) => lines.push(line) });
   closers.push(() => services.close());
   const { code, uri } = await services.ownerKeys.enrollmentDisplay();
@@ -167,13 +167,15 @@ describe('device list changes need an owner signature', () => {
 
 describe('the approval gate before a push', () => {
   async function enrolled(mode = 'enforce') {
-    const fx = await setup({ mode });
+    const fx = await setup();
+    const gate = mode === 'report'
+      ? createApprovalGate({ ownerKeys: fx.services.ownerKeys, mode, log: (line) => fx.lines.push(line) }) : fx.services.gate;
     const phone = createDevice();
     await enroll(phone, { socketPath: fx.socketPath, code: fx.code });
     const sign = (options = {}) => signPublish(phone, { socketPath: fx.socketPath, repository: fx.repo.dir, commit: fx.repo.commit,
       remote: REMOTE, branch: 'main', ...options });
     const authorize = async (record, target = { remote: REMOTE, branch: 'main' }) => {
-      const authorization = await fx.services.gate.authorize(record, target);
+      const authorization = await gate.authorize(record, target);
       await authorization.verifyCommit(fx.repo.git, fx.repo.commit);
       return authorization;
     };

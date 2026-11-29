@@ -25,7 +25,7 @@ Environment=CYBERBASER_SHARED_STORE=group
 RuntimeDirectory=cyberbaser-publisher
 RuntimeDirectoryMode=0710
 BindPaths=/var/lib/cyberbaser-shared/workspace:/opt/cyberbaser/.workspace
-ReadWritePaths=/var/lib/cyberbaser-publisher /var/lib/cyberbaser-shared/mirror
+ReadWritePaths=/var/lib/cyberbaser-publisher /var/lib/cyberbaser-shared/mirror -/var/lib/cyberbaser-publisher-checkpoint
 InaccessiblePaths=-/var/lib/cyberbaser
 @HARDENING@
 RestrictNamespaces=yes

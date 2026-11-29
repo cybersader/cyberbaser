@@ -2,8 +2,7 @@
 // key, which the publisher checks on its own (design/signed-publish.mdx).
 //
 // Format: @cyberbaser/signed-intent v1 (packages/signed-intent/README.md).
-// intent.js there is environment-neutral; everything else here is WebCrypto,
-// so it runs in Obsidian desktop and mobile.
+// The shared helpers use WebCrypto, so they run in Obsidian desktop and mobile.
 //
 // Three rules this file keeps:
 //   - The signing key is its own non-extractable Ed25519 key, separate from the
@@ -11,44 +10,22 @@
 //   - What the owner sees is built here, from the intent and from file bytes
 //     whose SHA-256 the intent fixes. Nothing the node says separately is shown.
 //   - Nothing is signed without a real tap in this plugin's own dialog (tap.js).
-import { canonicalJson, intentBytes, validateIntent } from '../../../../packages/signed-intent/src/intent.js';
-import { fromBase64, hex, toBase64, utf8 } from './wire.js';
+import { canonicalJson, validateIntent } from '../../../../packages/signed-intent/src/intent.js';
+import { b64url, ED25519_APPROVAL_DOMAIN, enrollConfirm, enrollProof, fromB64url, hex, sha256, intentDigest } from '../../../../packages/signed-intent/src/webcrypto.js';
+import { fromBase64, utf8 } from './wire.js';
 import { checkAsset } from '../../../../packages/media-check/src/index.js';
 import { notePublicStatus } from './new-page.js';
 import { parseFrontmatter } from '../../../../packages/publish/src/page-rules.js';
 import { propertyImageRefs, resolvePropertyImage } from '../../../../packages/publish/src/property-refs.js';
 import yaml from 'js-yaml';
 
+export { b64url, ED25519_APPROVAL_DOMAIN, enrollConfirm, enrollProof, fromB64url, intentDigest, sha256 };
 export const ENROL_LINK_ACTION = 'cyberbaser-enrol';
-export const ED25519_APPROVAL_DOMAIN = 'cyberbaser.publish-approval.ed25519.v1\n';
-const ENROLL_PROOF_DOMAIN = 'cyberbaser.enroll-proof.v1';
-const ENROLL_CONFIRM_DOMAIN = 'cyberbaser.enroll-confirm.v1';
 const CROCKFORD = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
 export const ENROL_CODE_BYTES = 20;
 const MAX_LIFETIME_MS = 15 * 60_000;
 
 const subtle = () => globalThis.crypto.subtle;
-
-export function b64url(bytes) {
-  return toBase64(bytes).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/u, '');
-}
-
-export function fromB64url(text, length) {
-  if (typeof text !== 'string' || !/^[A-Za-z0-9_-]*$/u.test(text)) return null;
-  const padded = text.replaceAll('-', '+').replaceAll('_', '/');
-  let bytes;
-  try { bytes = fromBase64(padded + '='.repeat((4 - (padded.length % 4)) % 4)); } catch { return null; }
-  return (length === undefined || bytes.length === length) && b64url(bytes) === text ? bytes : null;
-}
-
-export async function sha256(bytes) {
-  return new Uint8Array(await subtle().digest('SHA-256', bytes));
-}
-
-async function hmac(secret, text) {
-  const key = await subtle().importKey('raw', secret, { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
-  return new Uint8Array(await subtle().sign('HMAC', key, utf8(text)));
-}
 
 function sameBytes(left, right) {
   if (!left || !right || left.length !== right.length) return false;
@@ -99,14 +76,6 @@ export function enrolLink(publisher, code) {
   return `obsidian://${ENROL_LINK_ACTION}?publisher=${publisher}&code=${encodeURIComponent(code)}`;
 }
 
-export function enrollProof(secret, publisher, key) {
-  return hmac(secret, `${ENROLL_PROOF_DOMAIN}\n${publisher}\n${canonicalJson(key)}`).then(b64url);
-}
-
-export function enrollConfirm(secret, publisher, digestHex) {
-  return hmac(secret, `${ENROLL_CONFIRM_DOMAIN}\n${publisher}\n${digestHex}`).then(b64url);
-}
-
 export function confirmMatches(expected, received) {
   return sameBytes(fromB64url(expected, 32), fromB64url(received, 32));
 }
@@ -122,10 +91,6 @@ export async function createSigningKey() {
   const pair = await subtle().generateKey({ name: 'Ed25519' }, false, ['sign', 'verify']);
   const publicKey = b64url(new Uint8Array(await subtle().exportKey('raw', pair.publicKey)));
   return { privateKey: pair.privateKey, publicKey };
-}
-
-export async function intentDigest(intent) {
-  return sha256(intentBytes(intent));
 }
 
 /** { type: 'ed25519', signature } over the approval domain line plus the 32-byte digest. */

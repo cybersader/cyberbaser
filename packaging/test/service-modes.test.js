@@ -22,12 +22,21 @@ test.skipIf(existsSync(LAYOUT.publisherConfig) || existsSync(LAYOUT.config))('be
   expect(LAYOUT.mirror.startsWith(`${LAYOUT.shared}/`)).toBe(true);
 });
 
-test('the publisher unit always starts, in its own mode, and may write only its home and the mirror', () => {
+test('the trusted install setting selects a protected ring checkpoint rather than legacy enrollment', () => {
+  const plan = publisherServiceMode({ version: 1, state: 'installed', ownerRing: true });
+  expect(plan.owners).toBe(LAYOUT.publisherOwners);
+  expect(plan.checkpointDirectory).toBe(LAYOUT.publisherRingCheckpoint);
+  expect(plan.checkpointDirectory.startsWith(`${LAYOUT.publisherHome}/`)).toBe(false);
+  expect(plan.enrollPort).toBeUndefined();
+});
+
+test('the publisher can write the separate checkpoint but the node cannot access it', () => {
   const unit = UNIT_TEXTS['cyberbaser-publisher.service'];
   expect(unit).not.toContain('ConditionPathExists');
   expect(unit).toContain('ExecStart=/opt/cyberbaser/bin/cyberbaser service-publisher');
-  expect(unit).toContain('ReadWritePaths=/var/lib/cyberbaser-publisher /var/lib/cyberbaser-shared/mirror');
+  expect(unit).toContain(`ReadWritePaths=${LAYOUT.publisherHome} ${LAYOUT.mirrorParent} -${LAYOUT.publisherRingCheckpoint}`);
   expect(unit).toContain('InaccessiblePaths=-/var/lib/cyberbaser');
+  expect(UNIT_TEXTS['cyberbaser-node.service']).toContain(`InaccessiblePaths=-${LAYOUT.publisherHome} -${LAYOUT.publisherRingCheckpoint}`);
 });
 
 

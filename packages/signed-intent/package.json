@@ -8,6 +8,8 @@
   "exports": {
     ".": "./src/index.js",
     "./intent": "./src/intent.js",
+    "./webcrypto": "./src/webcrypto.js",
+    "./ring": "./src/ring.js",
     "./vectors.json": "./test/vectors.json"
   },
   "scripts": {

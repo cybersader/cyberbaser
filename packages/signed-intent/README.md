@@ -97,4 +97,30 @@ Receipts and the signed key list: `Ed25519(publisher key, UTF-8("cyberbaser.publ
 
 `validateIntent`, `intentBytes`, `intentDigest`, `ed25519Provider`, `webauthnProvider`, `PROVIDERS`, `createNonceBook`, `admitApproval`, `checkCommit(git, intent, commit)`, `enrollProof`, `enrollConfirm`, `recoveryKeyFromCode`, `formatCode`, `parseCode`, `signStatement`, `verifyStatement`, `keyFingerprint`.
 
-`bun test test` runs the vectors and unit tests; `bun test/make-vectors.js` regenerates the vectors (only when the format version changes).
+`bun test test` runs the vectors and unit tests; `bun test/make-vectors.js` regenerates the signed-intent vectors (only when the format version changes).
+
+## Owner key ring v1 (I0)
+
+`@cyberbaser/signed-intent/ring` and `@cyberbaser/signed-intent/webcrypto` use WebCrypto and do not import Node APIs. The existing signed-intent format and synchronous API above are unchanged. No server uses the ring yet.
+
+- Unsigned entry: `{ v: 1, ringId, seq, prev, kind, body, signer }`. The signing message is UTF-8 `cyberbaser.owner-ring.v1\n` followed by canonical JSON as defined above. The signed entry adds `signature` (unpadded base64url); the chain hash is lowercase hex SHA-256 of the **signed** entry framed with the same domain. Genesis has `seq: 0`, `ringId: null`, and `prev: null`. All later entries have the genesis hash as `ringId`, the previous signed entry hash as `prev`, and an unbroken `seq`.
+- Device keys are exactly `{ type, publicKey }` with canonical unpadded base64url key bytes. `signer` is lowercase hex SHA-256 of the canonical JSON for that typed key. The built-in `ed25519` authenticator uses a 32-byte raw public key and a pure 64-byte signature over the signing message. It proves possession only. Recovery keys are always raw Ed25519, with `type: "ed25519"` included when computing their signer ID. Browser passkeys are not ring keys. The name `siteScope` is reserved for a future version; it **must be absent** in v1.
+- The policy is exactly `{ approvalStrength, ringChangeStrength, recoveryWaitMs, sites }`. The site list is strictly sorted and unique, using the lowercase hex public keys of the sites' gatekeepers. All ring devices cover all listed sites. The wait is a positive integer in milliseconds (default 259,200,000). Strengths are `device`, `device-unlock` (local only, not proof), `proven-unlock`, in that order; `ringChangeStrength` admits only the first and last. A change that lowers a strength, shortens a wait or adds a site needs the current ring-change strength, and lowering approval strength also needs at least the old approval strength. No unsigned unlock flags are accepted. Enforcing local unlock for ordinary publishing is the installed client's responsibility, not part of I0. Weakening that default requires a proof at least as strong as local unlock, which bare Ed25519 cannot supply.
+
+| Kind | Exact body | Signer |
+|---|---|---|
+| `genesis` | `{ device, recoveryKey, policy }` | First device |
+| `add-device` | `{ device }` | Active device, at current ring-change strength |
+| `remove-device` | `{ keyId }` | Active device, at current ring-change strength; cannot remove the last device |
+| `policy` | The full new policy | Active device, with the strength rule above |
+| `recovery-start` | `{ device, recoveryKey }` (both fresh) | Current recovery key |
+| `recovery-cancel` | `{ start }` (hash of pending start) | Any active device, regardless of configured strength |
+| `recovery-complete` | `{ start }` (hash of pending start) | Replacement device, after the snapshotted wait |
+
+`verifyRing(history, { anchor, now, recoveryObservations })` folds the full chain from genesis into a frozen `{ ok: true, state }` or a refusal `{ ok: false, code, at? }` (`at` is the zero-based input position). `anchor` is a trusted `{ ringId, seq, hash }`; `null` explicitly permits an unpinned bootstrap, but does not authenticate the first device. An exact pinned history can be reread; duplicate entries inside a history, stale heads and competing chains cannot advance it. A fork refusal is not itself cryptographic evidence that both branches had valid signatures. Picking, protecting and atomically advancing the anchor are host duties. Rollback of the trusted checkpoint itself cannot be detected by this package.
+
+The host passes trusted `now` (epoch milliseconds) and, for prior starts, a local `Map<startHash, firstObservedAt>`. Persist a verified start's observation alongside the anchor before admitting a later completion. The wait uses the policy in force at the start. A `start` and `complete` first seen in one batch cannot pass the wait. Clocks and observation records are not accepted from carriers or signed entries. For a new verifier without observation history, completed recoveries need a separately designed trusted handover. Completion replaces all device keys and the recovery key, not the signed policy. Cancellation clears the pending request, not the kit; the kit cannot undo the cancellation but can start a new wait. Removed keys and former kits cannot be reused.
+
+`createRingVerifier({ authenticators })` accepts a trusted local registry of additional providers. Each validates its public key bytes and derives strength from a cryptographic proof over the exact signing message. The built-in Ed25519 provider is the only production implementation in I0. A provider failure or an unrecognized key type fails closed. Do not enable proven unlock without a capable, enrolled device.
+
+[Plain-JSON ring vectors](test/ring-vectors.json) include signed entries, canonical preimages, hashes and expected folds and refusals. From the repository root, run `heavy-run --express -- node --test packages/signed-intent/test/ring.test.js` or `heavy-run --express -- bun test packages/signed-intent/test/ring.test.js`. With the plugin and docs test dependencies and Playwright Chromium already installed, `heavy-run --express -- bun apps/obsidian-cyberbaser/test/harness/run-identity-browser.js` checks the same vectors and the unchanged signing bytes in a browser-target bundle.

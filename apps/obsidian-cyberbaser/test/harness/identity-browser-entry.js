@@ -1,0 +1,34 @@
+// Browser-only conformance fixture, bundled like plugin code (no Obsidian UI needed).
+import { ringCases } from '../../../../packages/signed-intent/test/ring-conformance.js';
+import vectors from '../../../../packages/signed-intent/test/vectors.json' with { type: 'json' };
+import * as signing from '../../src/core/signing.js';
+
+const unhex = (value) => Uint8Array.from(value.match(/../gu), (byte) => parseInt(byte, 16));
+const hex = (bytes) => Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('');
+const expect = (actual, expected) => { if (actual !== expected) throw new Error(`expected ${expected}, got ${actual}`); };
+const pluginCases = [
+  ...Object.values(vectors.intents).map(({ intent, digestHex }) => [`plugin intent: ${intent.kind}`, async () => {
+    expect(hex(await signing.intentDigest(intent)), digestHex);
+  }]),
+  ['plugin enrollment proof and confirmation', async () => {
+    const { secretHex, key, proof, confirm } = vectors.enrollment;
+    expect(await signing.enrollProof(unhex(secretHex), vectors.publisher, key), proof);
+    expect(await signing.enrollConfirm(unhex(secretHex), vectors.publisher, vectors.intents.enroll.digestHex), confirm);
+  }],
+  ['plugin publish signature', async () => {
+    // RFC 8410 PKCS#8 for the synthetic seed used by the published vector.
+    const privateKey = await crypto.subtle.importKey('pkcs8', unhex('302e020100300506032b657004220420' + '07'.repeat(32)),
+      'Ed25519', false, ['sign']);
+    const fixture = vectors.approvals.find(({ name }) => name === 'ed25519 valid');
+    const approval = await signing.approvalFor(privateKey, unhex(fixture.digest));
+    expect(approval.type, fixture.approval.type);
+    expect(approval.signature, fixture.approval.signature);
+  }],
+];
+
+export async function run() {
+  for (const [name, check] of [...ringCases, ...pluginCases]) {
+    try { await check(); } catch (error) { throw new Error(`${name}: ${error.message}`, { cause: error }); }
+  }
+  return { ring: ringCases.length, plugin: pluginCases.length };
+}

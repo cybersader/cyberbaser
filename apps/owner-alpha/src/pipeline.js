@@ -543,6 +543,7 @@ export function createJobPublisher({ config, context, pushCommit = pushExactComm
       branch: config.repository.branch, useHooks: config.git.useHooks,
       ...(bindCommitMessage ? { expectedMessage: committed.message } : {}),
       ...(authorization === null ? {} : { verifyCommit: authorization.verifyCommit }),
+      ...(authorization?.withPublish === undefined ? {} : { withPublish: authorization.withPublish }),
     });
     assertPushedReceipt(pushed, committed, config);
     const signed = authorization?.receipt(pushed) ?? null;

@@ -1,0 +1,2068 @@
+{
+  "note": "Synthetic keys only. No production key material.",
+  "domain": "cyberbaser.owner-ring.v1",
+  "unlockDomain": "fixture.proven-unlock.v1\n",
+  "now": 1800000000000,
+  "entries": {
+    "genesis": {
+      "entry": {
+        "v": 1,
+        "ringId": null,
+        "seq": 0,
+        "prev": null,
+        "kind": "genesis",
+        "body": {
+          "device": {
+            "type": "ed25519",
+            "publicKey": "iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w"
+          },
+          "recoveryKey": "ypOsFwUYcHHWe4PH_w7-gQjo7EUwV113JoeTM9vavnw",
+          "policy": {
+            "approvalStrength": "device-unlock",
+            "ringChangeStrength": "device",
+            "recoveryWaitMs": 259200000,
+            "sites": [
+              "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            ]
+          }
+        },
+        "signer": "8e62ab37c8ab46508c6341841bfb3312fb9e69a9ac81ad35807a5d7eaf21a1cd",
+        "signature": "QwPD-vRLtJeu8Gn638aJRHcGO9y721wOD2M22GURj_Cw2OBrIY8ISWbSMEhWT6abDbBfg_udD_xlAnTUjtiTCA"
+      },
+      "canonical": "cyberbaser.owner-ring.v1\n{\"body\":{\"device\":{\"publicKey\":\"iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w\",\"type\":\"ed25519\"},\"policy\":{\"approvalStrength\":\"device-unlock\",\"recoveryWaitMs\":259200000,\"ringChangeStrength\":\"device\",\"sites\":[\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"]},\"recoveryKey\":\"ypOsFwUYcHHWe4PH_w7-gQjo7EUwV113JoeTM9vavnw\"},\"kind\":\"genesis\",\"prev\":null,\"ringId\":null,\"seq\":0,\"signer\":\"8e62ab37c8ab46508c6341841bfb3312fb9e69a9ac81ad35807a5d7eaf21a1cd\",\"v\":1}",
+      "hash": "7f8128b7f3948c49b723d4dbdc8a4a4cb364db966cd706f1315699a5e2745701"
+    },
+    "anotherGenesis": {
+      "entry": {
+        "v": 1,
+        "ringId": null,
+        "seq": 0,
+        "prev": null,
+        "kind": "genesis",
+        "body": {
+          "device": {
+            "type": "ed25519",
+            "publicKey": "iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w"
+          },
+          "recoveryKey": "ypOsFwUYcHHWe4PH_w7-gQjo7EUwV113JoeTM9vavnw",
+          "policy": {
+            "approvalStrength": "device-unlock",
+            "ringChangeStrength": "device",
+            "recoveryWaitMs": 259200000,
+            "sites": []
+          }
+        },
+        "signer": "8e62ab37c8ab46508c6341841bfb3312fb9e69a9ac81ad35807a5d7eaf21a1cd",
+        "signature": "_wJ2Mo_vmpp783hC49TzeCWqsTp1ZMlMhQ7O_KTw-AEqkT5v7SKAkuVqKVnYkq3m2onPUeuipLUXrQD77YCIDg"
+      },
+      "canonical": "cyberbaser.owner-ring.v1\n{\"body\":{\"device\":{\"publicKey\":\"iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w\",\"type\":\"ed25519\"},\"policy\":{\"approvalStrength\":\"device-unlock\",\"recoveryWaitMs\":259200000,\"ringChangeStrength\":\"device\",\"sites\":[]},\"recoveryKey\":\"ypOsFwUYcHHWe4PH_w7-gQjo7EUwV113JoeTM9vavnw\"},\"kind\":\"genesis\",\"prev\":null,\"ringId\":null,\"seq\":0,\"signer\":\"8e62ab37c8ab46508c6341841bfb3312fb9e69a9ac81ad35807a5d7eaf21a1cd\",\"v\":1}",
+      "hash": "1c6930c78d377d9507765d1ba8db60d3ddaf4bf2faa124de1c870bb0fd259944"
+    },
+    "add": {
+      "entry": {
+        "v": 1,
+        "ringId": "7f8128b7f3948c49b723d4dbdc8a4a4cb364db966cd706f1315699a5e2745701",
+        "seq": 1,
+        "prev": "7f8128b7f3948c49b723d4dbdc8a4a4cb364db966cd706f1315699a5e2745701",
+        "kind": "add-device",
+        "body": {
+          "device": {
+            "type": "ed25519",
+            "publicKey": "gTl3Dqh9F19Wo1Rmw0x-zMuNipG07jeiXfYPW4_Js5Q"
+          }
+        },
+        "signer": "8e62ab37c8ab46508c6341841bfb3312fb9e69a9ac81ad35807a5d7eaf21a1cd",
+        "signature": "uGhooUqAXM2wA4s_0kUw0inwBEa9GTXyKXcxs0PyDep95mvkuR5MpRVCuEXHSE5pg9RTolHObjvtX7NHGufNAw"
+      },
+      "canonical": "cyberbaser.owner-ring.v1\n{\"body\":{\"device\":{\"publicKey\":\"gTl3Dqh9F19Wo1Rmw0x-zMuNipG07jeiXfYPW4_Js5Q\",\"type\":\"ed25519\"}},\"kind\":\"add-device\",\"prev\":\"7f8128b7f3948c49b723d4dbdc8a4a4cb364db966cd706f1315699a5e2745701\",\"ringId\":\"7f8128b7f3948c49b723d4dbdc8a4a4cb364db966cd706f1315699a5e2745701\",\"seq\":1,\"signer\":\"8e62ab37c8ab46508c6341841bfb3312fb9e69a9ac81ad35807a5d7eaf21a1cd\",\"v\":1}",
+      "hash": "4b69fa6429fe2454aca4482dbf2492fa97ef09e643805375ecb8a7a8f0d19944"
+    },
+    "otherAdd": {
+      "entry": {
+        "v": 1,
+        "ringId": "7f8128b7f3948c49b723d4dbdc8a4a4cb364db966cd706f1315699a5e2745701",
+        "seq": 1,
+        "prev": "7f8128b7f3948c49b723d4dbdc8a4a4cb364db966cd706f1315699a5e2745701",
+        "kind": "add-device",
+        "body": {
+          "device": {
+            "type": "ed25519",
+            "publicKey": "7UkoxijRwsbq6QM4kFmVYSlZJzpcY_k2NsFGFKyHN9E"
+          }
+        },
+        "signer": "8e62ab37c8ab46508c6341841bfb3312fb9e69a9ac81ad35807a5d7eaf21a1cd",
+        "signature": "juuHD7-hf24c3shTKpGBB-LeLg0b6QbcgIRuEc1jwoCyKEBhjBaGRnC_P0On4K6gpckpB72Mr0zoCOPJbYfCDg"
+      },
+      "canonical": "cyberbaser.owner-ring.v1\n{\"body\":{\"device\":{\"publicKey\":\"7UkoxijRwsbq6QM4kFmVYSlZJzpcY_k2NsFGFKyHN9E\",\"type\":\"ed25519\"}},\"kind\":\"add-device\",\"prev\":\"7f8128b7f3948c49b723d4dbdc8a4a4cb364db966cd706f1315699a5e2745701\",\"ringId\":\"7f8128b7f3948c49b723d4dbdc8a4a4cb364db966cd706f1315699a5e2745701\",\"seq\":1,\"signer\":\"8e62ab37c8ab46508c6341841bfb3312fb9e69a9ac81ad35807a5d7eaf21a1cd\",\"v\":1}",
+      "hash": "bb6be78e13c51f7ce0e2cdba8788745a543192a6eab3a7a3d7252db368b6410a"
+    },
+    "remove": {
+      "entry": {
+        "v": 1,
+        "ringId": "7f8128b7f3948c49b723d4dbdc8a4a4cb364db966cd706f1315699a5e2745701",
+        "seq": 2,
+        "prev": "4b69fa6429fe2454aca4482dbf2492fa97ef09e643805375ecb8a7a8f0d19944",
+        "kind": "remove-device",
+        "body": {
+          "keyId": "8e62ab37c8ab46508c6341841bfb3312fb9e69a9ac81ad35807a5d7eaf21a1cd"
+        },
+        "signer": "b95b58a0f9dde61e378a13dbceab9cd27ed5aaaffefa0c48c5448ccdf1fca1bb",
+        "signature": "3T-yzCijVTGXF5RMpV0iPlmGlhL4ShOuIwWB9MrV0ugTiGSf-vnl0MjRLgXaU_kv-VJyeBsTTqhid9PHuYbqBQ"
+      },
+      "canonical": "cyberbaser.owner-ring.v1\n{\"body\":{\"keyId\":\"8e62ab37c8ab46508c6341841bfb3312fb9e69a9ac81ad35807a5d7eaf21a1cd\"},\"kind\":\"remove-device\",\"prev\":\"4b69fa6429fe2454aca4482dbf2492fa97ef09e643805375ecb8a7a8f0d19944\",\"ringId\":\"7f8128b7f3948c49b723d4dbdc8a4a4cb364db966cd706f1315699a5e2745701\",\"seq\":2,\"signer\":\"b95b58a0f9dde61e378a13dbceab9cd27ed5aaaffefa0c48c5448ccdf1fca1bb\",\"v\":1}",
+      "hash": "6ebffeba5082c6adf94cc0623e129ee47a24d00ffc428583639c5e86c5cdc0d1"
+    },
+    "lastDevice": {
+      "entry": {
+        "v": 1,
+        "ringId": "7f8128b7f3948c49b723d4dbdc8a4a4cb364db966cd706f1315699a5e2745701",
+        "seq": 1,
+        "prev": "7f8128b7f3948c49b723d4dbdc8a4a4cb364db966cd706f1315699a5e2745701",
+        "kind": "remove-device",
+        "body": {
+          "keyId": "8e62ab37c8ab46508c6341841bfb3312fb9e69a9ac81ad35807a5d7eaf21a1cd"
+        },
+        "signer": "8e62ab37c8ab46508c6341841bfb3312fb9e69a9ac81ad35807a5d7eaf21a1cd",
+        "signature": "GlM2ZcevSmq6UabTh56nmjo7fHKjWXVerZGpgybZWLMl9Gze6uhg-C8-8e4FK1eNH5dDn8r4shCoXysuKwevDA"
+      },
+      "canonical": "cyberbaser.owner-ring.v1\n{\"body\":{\"keyId\":\"8e62ab37c8ab46508c6341841bfb3312fb9e69a9ac81ad35807a5d7eaf21a1cd\"},\"kind\":\"remove-device\",\"prev\":\"7f8128b7f3948c49b723d4dbdc8a4a4cb364db966cd706f1315699a5e2745701\",\"ringId\":\"7f8128b7f3948c49b723d4dbdc8a4a4cb364db966cd706f1315699a5e2745701\",\"seq\":1,\"signer\":\"8e62ab37c8ab46508c6341841bfb3312fb9e69a9ac81ad35807a5d7eaf21a1cd\",\"v\":1}",
+      "hash": "8215e5a7441aa9cdbe8bf0b98b2f80414e8c21938a2de744859c6159e2c0ddb3"
+    },
+    "reuse": {
+      "entry": {
+        "v": 1,
+        "ringId": "7f8128b7f3948c49b723d4dbdc8a4a4cb364db966cd706f1315699a5e2745701",
+        "seq": 3,
+        "prev": "6ebffeba5082c6adf94cc0623e129ee47a24d00ffc428583639c5e86c5cdc0d1",
+        "kind": "add-device",
+        "body": {
+          "device": {
+            "type": "ed25519",
+            "publicKey": "iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w"
+          }
+        },
+        "signer": "b95b58a0f9dde61e378a13dbceab9cd27ed5aaaffefa0c48c5448ccdf1fca1bb",
+        "signature": "64Y8MT3DWUmycHKzKwb__Vf4Xwt0qpkYi2zAgodcLsL_Sw4EvM-40JiQluBdIZaS9dAdoC9JUqM7RlUT8gZBCQ"
+      },
+      "canonical": "cyberbaser.owner-ring.v1\n{\"body\":{\"device\":{\"publicKey\":\"iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w\",\"type\":\"ed25519\"}},\"kind\":\"add-device\",\"prev\":\"6ebffeba5082c6adf94cc0623e129ee47a24d00ffc428583639c5e86c5cdc0d1\",\"ringId\":\"7f8128b7f3948c49b723d4dbdc8a4a4cb364db966cd706f1315699a5e2745701\",\"seq\":3,\"signer\":\"b95b58a0f9dde61e378a13dbceab9cd27ed5aaaffefa0c48c5448ccdf1fca1bb\",\"v\":1}",
+      "hash": "68477da7ee4a45da4700be5ba2a52dd09c2e97fbb0843a8e42df906dfe7bf0e1"
+    },
+    "revokedSigner": {
+      "entry": {
+        "v": 1,
+        "ringId": "7f8128b7f3948c49b723d4dbdc8a4a4cb364db966cd706f1315699a5e2745701",
+        "seq": 3,
+        "prev": "6ebffeba5082c6adf94cc0623e129ee47a24d00ffc428583639c5e86c5cdc0d1",
+        "kind": "add-device",
+        "body": {
+          "device": {
+            "type": "ed25519",
+            "publicKey": "7UkoxijRwsbq6QM4kFmVYSlZJzpcY_k2NsFGFKyHN9E"
+          }
+        },
+        "signer": "8e62ab37c8ab46508c6341841bfb3312fb9e69a9ac81ad35807a5d7eaf21a1cd",
+        "signature": "E_34wLneKDT9mso79F2g58ZpyhG2yzuNcGCq4_hbp5yIdUEiEvdjuuPRBxPHkuG7DmIzM-aNED3MCkvlhZRVBg"
+      },
+      "canonical": "cyberbaser.owner-ring.v1\n{\"body\":{\"device\":{\"publicKey\":\"7UkoxijRwsbq6QM4kFmVYSlZJzpcY_k2NsFGFKyHN9E\",\"type\":\"ed25519\"}},\"kind\":\"add-device\",\"prev\":\"6ebffeba5082c6adf94cc0623e129ee47a24d00ffc428583639c5e86c5cdc0d1\",\"ringId\":\"7f8128b7f3948c49b723d4dbdc8a4a4cb364db966cd706f1315699a5e2745701\",\"seq\":3,\"signer\":\"8e62ab37c8ab46508c6341841bfb3312fb9e69a9ac81ad35807a5d7eaf21a1cd\",\"v\":1}",
+      "hash": "332815f5fc171da57ed380abd892ac59aa030282479bc27a3386964b1779102b"
+    },
+    "unknownSigner": {
+      "entry": {
+        "v": 1,
+        "ringId": "7f8128b7f3948c49b723d4dbdc8a4a4cb364db966cd706f1315699a5e2745701",
+        "seq": 1,
+        "prev": "7f8128b7f3948c49b723d4dbdc8a4a4cb364db966cd706f1315699a5e2745701",
+        "kind": "add-device",
+        "body": {
+          "device": {
+            "type": "ed25519",
+            "publicKey": "7UkoxijRwsbq6QM4kFmVYSlZJzpcY_k2NsFGFKyHN9E"
+          }
+        },
+        "signer": "d9d448fe8b6c85ddd9134831a9d704bca554ffd51e70c91b36f349ba3eb74083",
+        "signature": "3T_X5C6YhACdRqQCPLTA-Lmjj09IZbzqiqaseSpOMngzJBpRyHiwHUww1tQEShwAPot-1RbkqfnF7vhBUnJ6DA"
+      },
+      "canonical": "cyberbaser.owner-ring.v1\n{\"body\":{\"device\":{\"publicKey\":\"7UkoxijRwsbq6QM4kFmVYSlZJzpcY_k2NsFGFKyHN9E\",\"type\":\"ed25519\"}},\"kind\":\"add-device\",\"prev\":\"7f8128b7f3948c49b723d4dbdc8a4a4cb364db966cd706f1315699a5e2745701\",\"ringId\":\"7f8128b7f3948c49b723d4dbdc8a4a4cb364db966cd706f1315699a5e2745701\",\"seq\":1,\"signer\":\"d9d448fe8b6c85ddd9134831a9d704bca554ffd51e70c91b36f349ba3eb74083\",\"v\":1}",
+      "hash": "7d391dffe7d98c93305713d4c994c79300761150466b854d4e171e3cdcbb796a"
+    },
+    "wrongSignature": {
+      "entry": {
+        "v": 1,
+        "ringId": "7f8128b7f3948c49b723d4dbdc8a4a4cb364db966cd706f1315699a5e2745701",
+        "seq": 1,
+        "prev": "7f8128b7f3948c49b723d4dbdc8a4a4cb364db966cd706f1315699a5e2745701",
+        "kind": "add-device",
+        "body": {
+          "device": {
+            "type": "ed25519",
+            "publicKey": "7UkoxijRwsbq6QM4kFmVYSlZJzpcY_k2NsFGFKyHN9E"
+          }
+        },
+        "signer": "8e62ab37c8ab46508c6341841bfb3312fb9e69a9ac81ad35807a5d7eaf21a1cd",
+        "signature": "rx_lls40CP1lHQ7bNyHZQQunVrr30k-R03r795ru52pf6-tDwlviE6Pyl_AvDr4PliEhZIeOq1f5LFuSqRP-CA"
+      },
+      "canonical": "cyberbaser.owner-ring.v1\n{\"body\":{\"device\":{\"publicKey\":\"7UkoxijRwsbq6QM4kFmVYSlZJzpcY_k2NsFGFKyHN9E\",\"type\":\"ed25519\"}},\"kind\":\"add-device\",\"prev\":\"7f8128b7f3948c49b723d4dbdc8a4a4cb364db966cd706f1315699a5e2745701\",\"ringId\":\"7f8128b7f3948c49b723d4dbdc8a4a4cb364db966cd706f1315699a5e2745701\",\"seq\":1,\"signer\":\"8e62ab37c8ab46508c6341841bfb3312fb9e69a9ac81ad35807a5d7eaf21a1cd\",\"v\":1}",
+      "hash": "fde5c731fa0e6ebfc70c9ef01f20c23d69a2e7cda9c38282e40866f095659f25"
+    },
+    "addRecoveryKeyAsDevice": {
+      "entry": {
+        "v": 1,
+        "ringId": "7f8128b7f3948c49b723d4dbdc8a4a4cb364db966cd706f1315699a5e2745701",
+        "seq": 1,
+        "prev": "7f8128b7f3948c49b723d4dbdc8a4a4cb364db966cd706f1315699a5e2745701",
+        "kind": "add-device",
+        "body": {
+          "device": {
+            "type": "ed25519",
+            "publicKey": "ypOsFwUYcHHWe4PH_w7-gQjo7EUwV113JoeTM9vavnw"
+          }
+        },
+        "signer": "8e62ab37c8ab46508c6341841bfb3312fb9e69a9ac81ad35807a5d7eaf21a1cd",
+        "signature": "KUgYG6mpE4qmY1mp1Bm8JCseG_18yp6BDeQyILUPyZFgV2GN667agnMmzVK9BNYLrdS0-RmEjKXLqn5DfOZWCg"
+      },
+      "canonical": "cyberbaser.owner-ring.v1\n{\"body\":{\"device\":{\"publicKey\":\"ypOsFwUYcHHWe4PH_w7-gQjo7EUwV113JoeTM9vavnw\",\"type\":\"ed25519\"}},\"kind\":\"add-device\",\"prev\":\"7f8128b7f3948c49b723d4dbdc8a4a4cb364db966cd706f1315699a5e2745701\",\"ringId\":\"7f8128b7f3948c49b723d4dbdc8a4a4cb364db966cd706f1315699a5e2745701\",\"seq\":1,\"signer\":\"8e62ab37c8ab46508c6341841bfb3312fb9e69a9ac81ad35807a5d7eaf21a1cd\",\"v\":1}",
+      "hash": "7cb06a3ab3116b6628b438e33959d068f2def1cc507010f21a92a0bf48655a10"
+    },
+    "wrongPrev": {
+      "entry": {
+        "v": 1,
+        "ringId": "7f8128b7f3948c49b723d4dbdc8a4a4cb364db966cd706f1315699a5e2745701",
+        "seq": 1,
+        "prev": "1111111111111111111111111111111111111111111111111111111111111111",
+        "kind": "add-device",
+        "body": {
+          "device": {
+            "type": "ed25519",
+            "publicKey": "gTl3Dqh9F19Wo1Rmw0x-zMuNipG07jeiXfYPW4_Js5Q"
+          }
+        },
+        "signer": "8e62ab37c8ab46508c6341841bfb3312fb9e69a9ac81ad35807a5d7eaf21a1cd",
+        "signature": "Chp4sckovbXQMMVSN4vW1A_K9N5ixCadEMFJoGqhBGPwmMBeMkCWF8Dyhok2VoVXAnIgHnjI6HYOjfxs13hUCw"
+      },
+      "canonical": "cyberbaser.owner-ring.v1\n{\"body\":{\"device\":{\"publicKey\":\"gTl3Dqh9F19Wo1Rmw0x-zMuNipG07jeiXfYPW4_Js5Q\",\"type\":\"ed25519\"}},\"kind\":\"add-device\",\"prev\":\"1111111111111111111111111111111111111111111111111111111111111111\",\"ringId\":\"7f8128b7f3948c49b723d4dbdc8a4a4cb364db966cd706f1315699a5e2745701\",\"seq\":1,\"signer\":\"8e62ab37c8ab46508c6341841bfb3312fb9e69a9ac81ad35807a5d7eaf21a1cd\",\"v\":1}",
+      "hash": "37135125d785e9014a969a534cc535e7dd74861ca914dcab9e216511b6eb8bd9"
+    },
+    "gap": {
+      "entry": {
+        "v": 1,
+        "ringId": "7f8128b7f3948c49b723d4dbdc8a4a4cb364db966cd706f1315699a5e2745701",
+        "seq": 2,
+        "prev": "7f8128b7f3948c49b723d4dbdc8a4a4cb364db966cd706f1315699a5e2745701",
+        "kind": "add-device",
+        "body": {
+          "device": {
+            "type": "ed25519",
+            "publicKey": "gTl3Dqh9F19Wo1Rmw0x-zMuNipG07jeiXfYPW4_Js5Q"
+          }
+        },
+        "signer": "8e62ab37c8ab46508c6341841bfb3312fb9e69a9ac81ad35807a5d7eaf21a1cd",
+        "signature": "sIghOldbB2QWbAG5T8LGMvbmSHLx5p6QEB9uV8QCjxY43RioMTrCvfdatcE_0qBMvIhi59Z0icggSk_UIiyBCQ"
+      },
+      "canonical": "cyberbaser.owner-ring.v1\n{\"body\":{\"device\":{\"publicKey\":\"gTl3Dqh9F19Wo1Rmw0x-zMuNipG07jeiXfYPW4_Js5Q\",\"type\":\"ed25519\"}},\"kind\":\"add-device\",\"prev\":\"7f8128b7f3948c49b723d4dbdc8a4a4cb364db966cd706f1315699a5e2745701\",\"ringId\":\"7f8128b7f3948c49b723d4dbdc8a4a4cb364db966cd706f1315699a5e2745701\",\"seq\":2,\"signer\":\"8e62ab37c8ab46508c6341841bfb3312fb9e69a9ac81ad35807a5d7eaf21a1cd\",\"v\":1}",
+      "hash": "77f87a698075153fd0b53c32578becc9c1f4500620682338127fde85e7af732a"
+    },
+    "invalidPoint": {
+      "entry": {
+        "v": 1,
+        "ringId": "7f8128b7f3948c49b723d4dbdc8a4a4cb364db966cd706f1315699a5e2745701",
+        "seq": 1,
+        "prev": "7f8128b7f3948c49b723d4dbdc8a4a4cb364db966cd706f1315699a5e2745701",
+        "kind": "add-device",
+        "body": {
+          "device": {
+            "type": "ed25519",
+            "publicKey": "AgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+          }
+        },
+        "signer": "8e62ab37c8ab46508c6341841bfb3312fb9e69a9ac81ad35807a5d7eaf21a1cd",
+        "signature": "_adU3xoXF02nXBlZWisFdVLnnwjzx2BnSDnq91x0ypCbkBO1k-g5kBiU6sjATL8UNDTs0_WPaS09wIYKWLbICQ"
+      },
+      "canonical": "cyberbaser.owner-ring.v1\n{\"body\":{\"device\":{\"publicKey\":\"AgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\",\"type\":\"ed25519\"}},\"kind\":\"add-device\",\"prev\":\"7f8128b7f3948c49b723d4dbdc8a4a4cb364db966cd706f1315699a5e2745701\",\"ringId\":\"7f8128b7f3948c49b723d4dbdc8a4a4cb364db966cd706f1315699a5e2745701\",\"seq\":1,\"signer\":\"8e62ab37c8ab46508c6341841bfb3312fb9e69a9ac81ad35807a5d7eaf21a1cd\",\"v\":1}",
+      "hash": "5a25bd7b9b2341c59873db807e56c0904368d55a8c12f74543ff352abcac9838"
+    },
+    "smallOrder": {
+      "entry": {
+        "v": 1,
+        "ringId": "7f8128b7f3948c49b723d4dbdc8a4a4cb364db966cd706f1315699a5e2745701",
+        "seq": 1,
+        "prev": "7f8128b7f3948c49b723d4dbdc8a4a4cb364db966cd706f1315699a5e2745701",
+        "kind": "add-device",
+        "body": {
+          "device": {
+            "type": "ed25519",
+            "publicKey": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+          }
+        },
+        "signer": "8e62ab37c8ab46508c6341841bfb3312fb9e69a9ac81ad35807a5d7eaf21a1cd",
+        "signature": "OE0ojLtD1Q1JAefJGJ6t9U-qav-BdXt_jvLDrusUYg7cyjUF0atYlTWMJWXnTHLVPtp2eabDzm9mwgYzdUM3Cw"
+      },
+      "canonical": "cyberbaser.owner-ring.v1\n{\"body\":{\"device\":{\"publicKey\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\",\"type\":\"ed25519\"}},\"kind\":\"add-device\",\"prev\":\"7f8128b7f3948c49b723d4dbdc8a4a4cb364db966cd706f1315699a5e2745701\",\"ringId\":\"7f8128b7f3948c49b723d4dbdc8a4a4cb364db966cd706f1315699a5e2745701\",\"seq\":1,\"signer\":\"8e62ab37c8ab46508c6341841bfb3312fb9e69a9ac81ad35807a5d7eaf21a1cd\",\"v\":1}",
+      "hash": "0414f5e1a934a80e1ef3e3a4d2f74403c5bb348ce76be13679a9400df65f54d4"
+    },
+    "addCapable": {
+      "entry": {
+        "v": 1,
+        "ringId": "7f8128b7f3948c49b723d4dbdc8a4a4cb364db966cd706f1315699a5e2745701",
+        "seq": 1,
+        "prev": "7f8128b7f3948c49b723d4dbdc8a4a4cb364db966cd706f1315699a5e2745701",
+        "kind": "add-device",
+        "body": {
+          "device": {
+            "type": "fixture-unlock",
+            "publicKey": "6kpsY-KcUgq-9VB7Ey7F-ZVHdq6-vnuSQh7qaRRG0iw"
+          }
+        },
+        "signer": "8e62ab37c8ab46508c6341841bfb3312fb9e69a9ac81ad35807a5d7eaf21a1cd",
+        "signature": "uk4eUbC_ux9nXbCkQmRZhuDp1JPp5tC8tqKz5Gac5Ja0wUqedLcCxHo7wZlgCSLhIr7HlDgdQO2WKoRN-a8RDQ"
+      },
+      "canonical": "cyberbaser.owner-ring.v1\n{\"body\":{\"device\":{\"publicKey\":\"6kpsY-KcUgq-9VB7Ey7F-ZVHdq6-vnuSQh7qaRRG0iw\",\"type\":\"fixture-unlock\"}},\"kind\":\"add-device\",\"prev\":\"7f8128b7f3948c49b723d4dbdc8a4a4cb364db966cd706f1315699a5e2745701\",\"ringId\":\"7f8128b7f3948c49b723d4dbdc8a4a4cb364db966cd706f1315699a5e2745701\",\"seq\":1,\"signer\":\"8e62ab37c8ab46508c6341841bfb3312fb9e69a9ac81ad35807a5d7eaf21a1cd\",\"v\":1}",
+      "hash": "3a99b5009076e7025e0284b4e48cdf062e0eaad3668ed9a946c5fd40b191611c"
+    },
+    "setStrong": {
+      "entry": {
+        "v": 1,
+        "ringId": "7f8128b7f3948c49b723d4dbdc8a4a4cb364db966cd706f1315699a5e2745701",
+        "seq": 2,
+        "prev": "3a99b5009076e7025e0284b4e48cdf062e0eaad3668ed9a946c5fd40b191611c",
+        "kind": "policy",
+        "body": {
+          "approvalStrength": "proven-unlock",
+          "ringChangeStrength": "proven-unlock",
+          "recoveryWaitMs": 259200000,
+          "sites": [
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          ]
+        },
+        "signer": "8e62ab37c8ab46508c6341841bfb3312fb9e69a9ac81ad35807a5d7eaf21a1cd",
+        "signature": "3txLwsU4yjZ4C-xXTf-ycXbMfq79h4w_pFqW5JCaM8SoL6om4-pIWJW7cfyAnSe59K5nSb8fS4XQSBYWoDzVDg"
+      },
+      "canonical": "cyberbaser.owner-ring.v1\n{\"body\":{\"approvalStrength\":\"proven-unlock\",\"recoveryWaitMs\":259200000,\"ringChangeStrength\":\"proven-unlock\",\"sites\":[\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"]},\"kind\":\"policy\",\"prev\":\"3a99b5009076e7025e0284b4e48cdf062e0eaad3668ed9a946c5fd40b191611c\",\"ringId\":\"7f8128b7f3948c49b723d4dbdc8a4a4cb364db966cd706f1315699a5e2745701\",\"seq\":2,\"signer\":\"8e62ab37c8ab46508c6341841bfb3312fb9e69a9ac81ad35807a5d7eaf21a1cd\",\"v\":1}",
+      "hash": "2bd74b7ef8c5f58a738845e848673df4828a4871eb47491670636ed48a4d60ec"
+    },
+    "tightenFromStrong": {
+      "entry": {
+        "v": 1,
+        "ringId": "7f8128b7f3948c49b723d4dbdc8a4a4cb364db966cd706f1315699a5e2745701",
+        "seq": 3,
+        "prev": "2bd74b7ef8c5f58a738845e848673df4828a4871eb47491670636ed48a4d60ec",
+        "kind": "policy",
+        "body": {
+          "approvalStrength": "proven-unlock",
+          "ringChangeStrength": "proven-unlock",
+          "recoveryWaitMs": 259200000,
+          "sites": []
+        },
+        "signer": "8e62ab37c8ab46508c6341841bfb3312fb9e69a9ac81ad35807a5d7eaf21a1cd",
+        "signature": "-AEmj4Tns7MpJ1HG9o1pagZh1dxlXj1rVgEYNZjQc7kfqQeOcoWCem8sF52qTqUy6MRbGjIZtdSrTeS5nHJrCA"
+      },
+      "canonical": "cyberbaser.owner-ring.v1\n{\"body\":{\"approvalStrength\":\"proven-unlock\",\"recoveryWaitMs\":259200000,\"ringChangeStrength\":\"proven-unlock\",\"sites\":[]},\"kind\":\"policy\",\"prev\":\"2bd74b7ef8c5f58a738845e848673df4828a4871eb47491670636ed48a4d60ec\",\"ringId\":\"7f8128b7f3948c49b723d4dbdc8a4a4cb364db966cd706f1315699a5e2745701\",\"seq\":3,\"signer\":\"8e62ab37c8ab46508c6341841bfb3312fb9e69a9ac81ad35807a5d7eaf21a1cd\",\"v\":1}",
+      "hash": "46f32c4aabe9a009e07c9747ef84a7680fffb8a02f8fbece73f1b0ed31f2c995"
+    },
+    "mixedPolicy": {
+      "entry": {
+        "v": 1,
+        "ringId": "7f8128b7f3948c49b723d4dbdc8a4a4cb364db966cd706f1315699a5e2745701",
+        "seq": 3,
+        "prev": "2bd74b7ef8c5f58a738845e848673df4828a4871eb47491670636ed48a4d60ec",
+        "kind": "policy",
+        "body": {
+          "approvalStrength": "proven-unlock",
+          "ringChangeStrength": "proven-unlock",
+          "recoveryWaitMs": 262800000,
+          "sites": [
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+          ]
+        },
+        "signer": "8e62ab37c8ab46508c6341841bfb3312fb9e69a9ac81ad35807a5d7eaf21a1cd",
+        "signature": "wcJ1f3I78XU3du5lFEF-Epja02bA411d4c2duSwWSKNFe61dSI4QwcoND_cp7bsfvZnG-dZW_bfHLrZhhZaXDA"
+      },
+      "canonical": "cyberbaser.owner-ring.v1\n{\"body\":{\"approvalStrength\":\"proven-unlock\",\"recoveryWaitMs\":262800000,\"ringChangeStrength\":\"proven-unlock\",\"sites\":[\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"]},\"kind\":\"policy\",\"prev\":\"2bd74b7ef8c5f58a738845e848673df4828a4871eb47491670636ed48a4d60ec\",\"ringId\":\"7f8128b7f3948c49b723d4dbdc8a4a4cb364db966cd706f1315699a5e2745701\",\"seq\":3,\"signer\":\"8e62ab37c8ab46508c6341841bfb3312fb9e69a9ac81ad35807a5d7eaf21a1cd\",\"v\":1}",
+      "hash": "ea0b21370341b7f90e0f5f1edd90057adcf4071728b0ed3b98e06f4ec54fea66"
+    },
+    "lowerRingStrength": {
+      "entry": {
+        "v": 1,
+        "ringId": "7f8128b7f3948c49b723d4dbdc8a4a4cb364db966cd706f1315699a5e2745701",
+        "seq": 3,
+        "prev": "2bd74b7ef8c5f58a738845e848673df4828a4871eb47491670636ed48a4d60ec",
+        "kind": "policy",
+        "body": {
+          "approvalStrength": "proven-unlock",
+          "ringChangeStrength": "device",
+          "recoveryWaitMs": 259200000,
+          "sites": [
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          ]
+        },
+        "signer": "8e62ab37c8ab46508c6341841bfb3312fb9e69a9ac81ad35807a5d7eaf21a1cd",
+        "signature": "DoUsi-sXdKZqVF3ApvXk2YvyBH41jWFJhgdgyycOadnPbkX_pli_Sc-tPb_8dx5-JcE-3bwFm0KVDmqqUySuCg"
+      },
+      "canonical": "cyberbaser.owner-ring.v1\n{\"body\":{\"approvalStrength\":\"proven-unlock\",\"recoveryWaitMs\":259200000,\"ringChangeStrength\":\"device\",\"sites\":[\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"]},\"kind\":\"policy\",\"prev\":\"2bd74b7ef8c5f58a738845e848673df4828a4871eb47491670636ed48a4d60ec\",\"ringId\":\"7f8128b7f3948c49b723d4dbdc8a4a4cb364db966cd706f1315699a5e2745701\",\"seq\":3,\"signer\":\"8e62ab37c8ab46508c6341841bfb3312fb9e69a9ac81ad35807a5d7eaf21a1cd\",\"v\":1}",
+      "hash": "1e50c36d12609fd2ca72be2184c542bb46d5c939303df233cad1069b7b1617e9"
+    },
+    "lowerApprovalOnly": {
+      "entry": {
+        "v": 1,
+        "ringId": "7f8128b7f3948c49b723d4dbdc8a4a4cb364db966cd706f1315699a5e2745701",
+        "seq": 1,
+        "prev": "7f8128b7f3948c49b723d4dbdc8a4a4cb364db966cd706f1315699a5e2745701",
+        "kind": "policy",
+        "body": {
+          "approvalStrength": "device",
+          "ringChangeStrength": "device",
+          "recoveryWaitMs": 259200000,
+          "sites": [
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          ]
+        },
+        "signer": "8e62ab37c8ab46508c6341841bfb3312fb9e69a9ac81ad35807a5d7eaf21a1cd",
+        "signature": "ZwoKJSE-7D5k0QlErrXCS3Uy8UBp2lYmDn7r561mnq_djwBPZC_zYy8EEWBE4zH0nsPaP8rGhZOmrFZtt1DdCg"
+      },
+      "canonical": "cyberbaser.owner-ring.v1\n{\"body\":{\"approvalStrength\":\"device\",\"recoveryWaitMs\":259200000,\"ringChangeStrength\":\"device\",\"sites\":[\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"]},\"kind\":\"policy\",\"prev\":\"7f8128b7f3948c49b723d4dbdc8a4a4cb364db966cd706f1315699a5e2745701\",\"ringId\":\"7f8128b7f3948c49b723d4dbdc8a4a4cb364db966cd706f1315699a5e2745701\",\"seq\":1,\"signer\":\"8e62ab37c8ab46508c6341841bfb3312fb9e69a9ac81ad35807a5d7eaf21a1cd\",\"v\":1}",
+      "hash": "bcf37ff8bbc7041e678f8746b7f43537159d9279c91078c516fa4a0585d31867"
+    },
+    "lowerApprovalProperly": {
+      "entry": {
+        "v": 1,
+        "ringId": "7f8128b7f3948c49b723d4dbdc8a4a4cb364db966cd706f1315699a5e2745701",
+        "seq": 3,
+        "prev": "2bd74b7ef8c5f58a738845e848673df4828a4871eb47491670636ed48a4d60ec",
+        "kind": "policy",
+        "body": {
+          "approvalStrength": "device-unlock",
+          "ringChangeStrength": "device",
+          "recoveryWaitMs": 259200000,
+          "sites": [
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          ]
+        },
+        "signer": "6b85b6d18eb647487bf79a78097d9dda882c77f14b9791bd87f52c4ad6f98d29",
+        "signature": "kaE_vVMh7PCFRVxlirIZFWdcH-w4qEbzgs0yLc2ZquprwnQ2U7sm-rBddSJs3IuU9uZHueJsIf6SBCwKqvwtBQ"
+      },
+      "canonical": "cyberbaser.owner-ring.v1\n{\"body\":{\"approvalStrength\":\"device-unlock\",\"recoveryWaitMs\":259200000,\"ringChangeStrength\":\"device\",\"sites\":[\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"]},\"kind\":\"policy\",\"prev\":\"2bd74b7ef8c5f58a738845e848673df4828a4871eb47491670636ed48a4d60ec\",\"ringId\":\"7f8128b7f3948c49b723d4dbdc8a4a4cb364db966cd706f1315699a5e2745701\",\"seq\":3,\"signer\":\"6b85b6d18eb647487bf79a78097d9dda882c77f14b9791bd87f52c4ad6f98d29\",\"v\":1}",
+      "hash": "8db29c55910d0cec79ac34337e249936e2030a639f27122cb34f35363ab4ce2c"
+    },
+    "lowerWithoutUnlock": {
+      "entry": {
+        "v": 1,
+        "ringId": "7f8128b7f3948c49b723d4dbdc8a4a4cb364db966cd706f1315699a5e2745701",
+        "seq": 3,
+        "prev": "2bd74b7ef8c5f58a738845e848673df4828a4871eb47491670636ed48a4d60ec",
+        "kind": "policy",
+        "body": {
+          "approvalStrength": "device-unlock",
+          "ringChangeStrength": "device",
+          "recoveryWaitMs": 259200000,
+          "sites": [
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          ]
+        },
+        "signer": "6b85b6d18eb647487bf79a78097d9dda882c77f14b9791bd87f52c4ad6f98d29",
+        "signature": "xfqh5iIvNuSq1UF46jCpCWZEPKeASO84Vr4-eXFDcxFjs620pfGElJSrEWONuIseue3i3UIsEknzNW2g8757Bg"
+      },
+      "canonical": "cyberbaser.owner-ring.v1\n{\"body\":{\"approvalStrength\":\"device-unlock\",\"recoveryWaitMs\":259200000,\"ringChangeStrength\":\"device\",\"sites\":[\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"]},\"kind\":\"policy\",\"prev\":\"2bd74b7ef8c5f58a738845e848673df4828a4871eb47491670636ed48a4d60ec\",\"ringId\":\"7f8128b7f3948c49b723d4dbdc8a4a4cb364db966cd706f1315699a5e2745701\",\"seq\":3,\"signer\":\"6b85b6d18eb647487bf79a78097d9dda882c77f14b9791bd87f52c4ad6f98d29\",\"v\":1}",
+      "hash": "e4f971a62923b6c119c89c21e1a83720be170048bea5ad74749a0b1be682ed73"
+    },
+    "addWhenStrong": {
+      "entry": {
+        "v": 1,
+        "ringId": "7f8128b7f3948c49b723d4dbdc8a4a4cb364db966cd706f1315699a5e2745701",
+        "seq": 3,
+        "prev": "2bd74b7ef8c5f58a738845e848673df4828a4871eb47491670636ed48a4d60ec",
+        "kind": "add-device",
+        "body": {
+          "device": {
+            "type": "ed25519",
+            "publicKey": "7UkoxijRwsbq6QM4kFmVYSlZJzpcY_k2NsFGFKyHN9E"
+          }
+        },
+        "signer": "8e62ab37c8ab46508c6341841bfb3312fb9e69a9ac81ad35807a5d7eaf21a1cd",
+        "signature": "Xg8BTGOSUTICrNRBrn_3nkjKO7d76kvrIx37GP7DzjVc-5c_lSetSK1PBTtBs2Mt2WD6o6a-6YmPkTjb14clAw"
+      },
+      "canonical": "cyberbaser.owner-ring.v1\n{\"body\":{\"device\":{\"publicKey\":\"7UkoxijRwsbq6QM4kFmVYSlZJzpcY_k2NsFGFKyHN9E\",\"type\":\"ed25519\"}},\"kind\":\"add-device\",\"prev\":\"2bd74b7ef8c5f58a738845e848673df4828a4871eb47491670636ed48a4d60ec\",\"ringId\":\"7f8128b7f3948c49b723d4dbdc8a4a4cb364db966cd706f1315699a5e2745701\",\"seq\":3,\"signer\":\"8e62ab37c8ab46508c6341841bfb3312fb9e69a9ac81ad35807a5d7eaf21a1cd\",\"v\":1}",
+      "hash": "e3f7b3ac29c0f48748d050e876690e4a10f6306d3ac78146376c02d1398e80c2"
+    },
+    "removeWhenStrong": {
+      "entry": {
+        "v": 1,
+        "ringId": "7f8128b7f3948c49b723d4dbdc8a4a4cb364db966cd706f1315699a5e2745701",
+        "seq": 3,
+        "prev": "2bd74b7ef8c5f58a738845e848673df4828a4871eb47491670636ed48a4d60ec",
+        "kind": "remove-device",
+        "body": {
+          "keyId": "8e62ab37c8ab46508c6341841bfb3312fb9e69a9ac81ad35807a5d7eaf21a1cd"
+        },
+        "signer": "6b85b6d18eb647487bf79a78097d9dda882c77f14b9791bd87f52c4ad6f98d29",
+        "signature": "EdLzxW1F_v0_-3CyQXsJoyacZ1RJxi7dAxEjQOQYZeCtRqf-xBlm9hxq1jsWr3nKuJ037Vg2qc5rq61zH1k4AQ"
+      },
+      "canonical": "cyberbaser.owner-ring.v1\n{\"body\":{\"keyId\":\"8e62ab37c8ab46508c6341841bfb3312fb9e69a9ac81ad35807a5d7eaf21a1cd\"},\"kind\":\"remove-device\",\"prev\":\"2bd74b7ef8c5f58a738845e848673df4828a4871eb47491670636ed48a4d60ec\",\"ringId\":\"7f8128b7f3948c49b723d4dbdc8a4a4cb364db966cd706f1315699a5e2745701\",\"seq\":3,\"signer\":\"6b85b6d18eb647487bf79a78097d9dda882c77f14b9791bd87f52c4ad6f98d29\",\"v\":1}",
+      "hash": "07aab35a5fa02bbfcb4433894b5dd711c46e3e4d8d2642ddadb1452d49467656"
+    },
+    "addSiteDefault": {
+      "entry": {
+        "v": 1,
+        "ringId": "7f8128b7f3948c49b723d4dbdc8a4a4cb364db966cd706f1315699a5e2745701",
+        "seq": 1,
+        "prev": "7f8128b7f3948c49b723d4dbdc8a4a4cb364db966cd706f1315699a5e2745701",
+        "kind": "policy",
+        "body": {
+          "approvalStrength": "device-unlock",
+          "ringChangeStrength": "device",
+          "recoveryWaitMs": 259200000,
+          "sites": [
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+          ]
+        },
+        "signer": "8e62ab37c8ab46508c6341841bfb3312fb9e69a9ac81ad35807a5d7eaf21a1cd",
+        "signature": "TRLjlIC576Szw7Hiqi8VaYG6RRLJh5ndwaruXd1ZeuHIV33oQuku_g_kLWNnlwXjGUDqKW5FsEaTf3hWmHofCQ"
+      },
+      "canonical": "cyberbaser.owner-ring.v1\n{\"body\":{\"approvalStrength\":\"device-unlock\",\"recoveryWaitMs\":259200000,\"ringChangeStrength\":\"device\",\"sites\":[\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"]},\"kind\":\"policy\",\"prev\":\"7f8128b7f3948c49b723d4dbdc8a4a4cb364db966cd706f1315699a5e2745701\",\"ringId\":\"7f8128b7f3948c49b723d4dbdc8a4a4cb364db966cd706f1315699a5e2745701\",\"seq\":1,\"signer\":\"8e62ab37c8ab46508c6341841bfb3312fb9e69a9ac81ad35807a5d7eaf21a1cd\",\"v\":1}",
+      "hash": "93e595d97378b57f73c140584bdd1c24c188970e0107b2f31d2b7c5553721028"
+    },
+    "start": {
+      "entry": {
+        "v": 1,
+        "ringId": "7f8128b7f3948c49b723d4dbdc8a4a4cb364db966cd706f1315699a5e2745701",
+        "seq": 2,
+        "prev": "4b69fa6429fe2454aca4482dbf2492fa97ef09e643805375ecb8a7a8f0d19944",
+        "kind": "recovery-start",
+        "body": {
+          "device": {
+            "type": "ed25519",
+            "publicKey": "7UkoxijRwsbq6QM4kFmVYSlZJzpcY_k2NsFGFKyHN9E"
+          },
+          "recoveryKey": "bnoc3Smwt4_ROvTFWY_v9O8qlxZuPKby5Pv8zYBQW_E"
+        },
+        "signer": "90f9f07554f1cab1b9a4a4553caaec74dbfde7bb1f769ffcbf3a2ee2f00f7100",
+        "signature": "TlqX3qkdz9WrWZ4-UMGOgAyUdXoHqpZv3O3NLG0yW5SUH2M77F4l1tOt3svpA2tFdITn6CRy5qhlp0NC3uwvAQ"
+      },
+      "canonical": "cyberbaser.owner-ring.v1\n{\"body\":{\"device\":{\"publicKey\":\"7UkoxijRwsbq6QM4kFmVYSlZJzpcY_k2NsFGFKyHN9E\",\"type\":\"ed25519\"},\"recoveryKey\":\"bnoc3Smwt4_ROvTFWY_v9O8qlxZuPKby5Pv8zYBQW_E\"},\"kind\":\"recovery-start\",\"prev\":\"4b69fa6429fe2454aca4482dbf2492fa97ef09e643805375ecb8a7a8f0d19944\",\"ringId\":\"7f8128b7f3948c49b723d4dbdc8a4a4cb364db966cd706f1315699a5e2745701\",\"seq\":2,\"signer\":\"90f9f07554f1cab1b9a4a4553caaec74dbfde7bb1f769ffcbf3a2ee2f00f7100\",\"v\":1}",
+      "hash": "a5f54d080f0861137ec5aa68865443c3d5429519f5d99f74646f24d129bc873b"
+    },
+    "cancel": {
+      "entry": {
+        "v": 1,
+        "ringId": "7f8128b7f3948c49b723d4dbdc8a4a4cb364db966cd706f1315699a5e2745701",
+        "seq": 3,
+        "prev": "a5f54d080f0861137ec5aa68865443c3d5429519f5d99f74646f24d129bc873b",
+        "kind": "recovery-cancel",
+        "body": {
+          "start": "a5f54d080f0861137ec5aa68865443c3d5429519f5d99f74646f24d129bc873b"
+        },
+        "signer": "b95b58a0f9dde61e378a13dbceab9cd27ed5aaaffefa0c48c5448ccdf1fca1bb",
+        "signature": "oGKZVUbf0wD2KRWfCnYsZkkT0MVJPph-qkug0UwIqpeH31QpZH9A6WsJTRs9N-u4JA1xtEASys5MwvVdbJfeCA"
+      },
+      "canonical": "cyberbaser.owner-ring.v1\n{\"body\":{\"start\":\"a5f54d080f0861137ec5aa68865443c3d5429519f5d99f74646f24d129bc873b\"},\"kind\":\"recovery-cancel\",\"prev\":\"a5f54d080f0861137ec5aa68865443c3d5429519f5d99f74646f24d129bc873b\",\"ringId\":\"7f8128b7f3948c49b723d4dbdc8a4a4cb364db966cd706f1315699a5e2745701\",\"seq\":3,\"signer\":\"b95b58a0f9dde61e378a13dbceab9cd27ed5aaaffefa0c48c5448ccdf1fca1bb\",\"v\":1}",
+      "hash": "d4733c6905e60e5218d8838ff7d03ed93157d494f626c9e2ba3b85e4d6c063a2"
+    },
+    "cancelByKit": {
+      "entry": {
+        "v": 1,
+        "ringId": "7f8128b7f3948c49b723d4dbdc8a4a4cb364db966cd706f1315699a5e2745701",
+        "seq": 3,
+        "prev": "a5f54d080f0861137ec5aa68865443c3d5429519f5d99f74646f24d129bc873b",
+        "kind": "recovery-cancel",
+        "body": {
+          "start": "a5f54d080f0861137ec5aa68865443c3d5429519f5d99f74646f24d129bc873b"
+        },
+        "signer": "90f9f07554f1cab1b9a4a4553caaec74dbfde7bb1f769ffcbf3a2ee2f00f7100",
+        "signature": "-KDrJsb7J453HOTwLVXqze_rWP04wQV-DPFwjDq2g_GgOJeQFjyGXP_lzYClNIFFrKZ63YyhZtW5hvdbLu0NBw"
+      },
+      "canonical": "cyberbaser.owner-ring.v1\n{\"body\":{\"start\":\"a5f54d080f0861137ec5aa68865443c3d5429519f5d99f74646f24d129bc873b\"},\"kind\":\"recovery-cancel\",\"prev\":\"a5f54d080f0861137ec5aa68865443c3d5429519f5d99f74646f24d129bc873b\",\"ringId\":\"7f8128b7f3948c49b723d4dbdc8a4a4cb364db966cd706f1315699a5e2745701\",\"seq\":3,\"signer\":\"90f9f07554f1cab1b9a4a4553caaec74dbfde7bb1f769ffcbf3a2ee2f00f7100\",\"v\":1}",
+      "hash": "a1555c4e5628dcfc2d411ac3aa3e5b2a395d2aa173577026700c2a307f75265a"
+    },
+    "complete": {
+      "entry": {
+        "v": 1,
+        "ringId": "7f8128b7f3948c49b723d4dbdc8a4a4cb364db966cd706f1315699a5e2745701",
+        "seq": 3,
+        "prev": "a5f54d080f0861137ec5aa68865443c3d5429519f5d99f74646f24d129bc873b",
+        "kind": "recovery-complete",
+        "body": {
+          "start": "a5f54d080f0861137ec5aa68865443c3d5429519f5d99f74646f24d129bc873b"
+        },
+        "signer": "d9d448fe8b6c85ddd9134831a9d704bca554ffd51e70c91b36f349ba3eb74083",
+        "signature": "bbCPu6IWnzmuvqXiY_RkLaEed8nm7_NYkCEVpBzy_PwCz9NaLAeOgiUPxvU5yctZ6lr_I_C468UGZl6L9E01BA"
+      },
+      "canonical": "cyberbaser.owner-ring.v1\n{\"body\":{\"start\":\"a5f54d080f0861137ec5aa68865443c3d5429519f5d99f74646f24d129bc873b\"},\"kind\":\"recovery-complete\",\"prev\":\"a5f54d080f0861137ec5aa68865443c3d5429519f5d99f74646f24d129bc873b\",\"ringId\":\"7f8128b7f3948c49b723d4dbdc8a4a4cb364db966cd706f1315699a5e2745701\",\"seq\":3,\"signer\":\"d9d448fe8b6c85ddd9134831a9d704bca554ffd51e70c91b36f349ba3eb74083\",\"v\":1}",
+      "hash": "0113289471656ee44f0e2c0a8882e1da3069c420a21b340cd05dc293002afc55"
+    },
+    "completeByKit": {
+      "entry": {
+        "v": 1,
+        "ringId": "7f8128b7f3948c49b723d4dbdc8a4a4cb364db966cd706f1315699a5e2745701",
+        "seq": 3,
+        "prev": "a5f54d080f0861137ec5aa68865443c3d5429519f5d99f74646f24d129bc873b",
+        "kind": "recovery-complete",
+        "body": {
+          "start": "a5f54d080f0861137ec5aa68865443c3d5429519f5d99f74646f24d129bc873b"
+        },
+        "signer": "90f9f07554f1cab1b9a4a4553caaec74dbfde7bb1f769ffcbf3a2ee2f00f7100",
+        "signature": "rDvwWHT4LnZ5OQqnYTlld8Rmt1DtOhhN-E63JLeGy9yDKzJO5RVY0UsQBjOg4lfwHrBPHyMGk8tg1_BcAyMuAw"
+      },
+      "canonical": "cyberbaser.owner-ring.v1\n{\"body\":{\"start\":\"a5f54d080f0861137ec5aa68865443c3d5429519f5d99f74646f24d129bc873b\"},\"kind\":\"recovery-complete\",\"prev\":\"a5f54d080f0861137ec5aa68865443c3d5429519f5d99f74646f24d129bc873b\",\"ringId\":\"7f8128b7f3948c49b723d4dbdc8a4a4cb364db966cd706f1315699a5e2745701\",\"seq\":3,\"signer\":\"90f9f07554f1cab1b9a4a4553caaec74dbfde7bb1f769ffcbf3a2ee2f00f7100\",\"v\":1}",
+      "hash": "4767b008706909706bdf31d6ee628e597a6bbc0b035bbcff39b516540b39cab9"
+    },
+    "completeAfterCancel": {
+      "entry": {
+        "v": 1,
+        "ringId": "7f8128b7f3948c49b723d4dbdc8a4a4cb364db966cd706f1315699a5e2745701",
+        "seq": 4,
+        "prev": "d4733c6905e60e5218d8838ff7d03ed93157d494f626c9e2ba3b85e4d6c063a2",
+        "kind": "recovery-complete",
+        "body": {
+          "start": "a5f54d080f0861137ec5aa68865443c3d5429519f5d99f74646f24d129bc873b"
+        },
+        "signer": "d9d448fe8b6c85ddd9134831a9d704bca554ffd51e70c91b36f349ba3eb74083",
+        "signature": "kTcw4LO4LdITfDA4mG8sFdnBZu2-Ei-upepoUDUd1WbJcKOaaXfP7BQ9lqseeBCoFV27r9QVKXOG6XLWJnkNDw"
+      },
+      "canonical": "cyberbaser.owner-ring.v1\n{\"body\":{\"start\":\"a5f54d080f0861137ec5aa68865443c3d5429519f5d99f74646f24d129bc873b\"},\"kind\":\"recovery-complete\",\"prev\":\"d4733c6905e60e5218d8838ff7d03ed93157d494f626c9e2ba3b85e4d6c063a2\",\"ringId\":\"7f8128b7f3948c49b723d4dbdc8a4a4cb364db966cd706f1315699a5e2745701\",\"seq\":4,\"signer\":\"d9d448fe8b6c85ddd9134831a9d704bca554ffd51e70c91b36f349ba3eb74083\",\"v\":1}",
+      "hash": "7771480114f6c36ff849814b21c8764b919809e8f332901b60fb62d5e9100558"
+    },
+    "oldDeviceAfterRecovery": {
+      "entry": {
+        "v": 1,
+        "ringId": "7f8128b7f3948c49b723d4dbdc8a4a4cb364db966cd706f1315699a5e2745701",
+        "seq": 4,
+        "prev": "0113289471656ee44f0e2c0a8882e1da3069c420a21b340cd05dc293002afc55",
+        "kind": "policy",
+        "body": {
+          "approvalStrength": "device-unlock",
+          "ringChangeStrength": "device",
+          "recoveryWaitMs": 259200000,
+          "sites": [
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          ]
+        },
+        "signer": "b95b58a0f9dde61e378a13dbceab9cd27ed5aaaffefa0c48c5448ccdf1fca1bb",
+        "signature": "vcVD6xJgG9aWckalRLp1oKP_BjskCtPInYmNLZHYw_P_nG17d5RZwihIe0_Lp9HAo8VbKuyz5TfI7jHAzliIDQ"
+      },
+      "canonical": "cyberbaser.owner-ring.v1\n{\"body\":{\"approvalStrength\":\"device-unlock\",\"recoveryWaitMs\":259200000,\"ringChangeStrength\":\"device\",\"sites\":[\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"]},\"kind\":\"policy\",\"prev\":\"0113289471656ee44f0e2c0a8882e1da3069c420a21b340cd05dc293002afc55\",\"ringId\":\"7f8128b7f3948c49b723d4dbdc8a4a4cb364db966cd706f1315699a5e2745701\",\"seq\":4,\"signer\":\"b95b58a0f9dde61e378a13dbceab9cd27ed5aaaffefa0c48c5448ccdf1fca1bb\",\"v\":1}",
+      "hash": "ddd8311065204cc3394a590b53b2cb00410146ce4397694492fd451843719eac"
+    },
+    "oldKitAfterRecovery": {
+      "entry": {
+        "v": 1,
+        "ringId": "7f8128b7f3948c49b723d4dbdc8a4a4cb364db966cd706f1315699a5e2745701",
+        "seq": 4,
+        "prev": "0113289471656ee44f0e2c0a8882e1da3069c420a21b340cd05dc293002afc55",
+        "kind": "recovery-start",
+        "body": {
+          "device": {
+            "type": "ed25519",
+            "publicKey": "E5j2LG0aRXxRumpLXz29L2n8qTIWIY3ImX5Ba9F9k8o"
+          },
+          "recoveryKey": "iodf_x6zhFFXes1a_uQFRWVo3XyJ4JCGOgVXvHr0nxc"
+        },
+        "signer": "90f9f07554f1cab1b9a4a4553caaec74dbfde7bb1f769ffcbf3a2ee2f00f7100",
+        "signature": "ew6gIqCKqscZGQrm8QxcdBDfI6oOVYtLUc0gE_103D7G5h9KKL98RXQyE3ovLPP-oSQzelwvYpbyt1WRVrRzCQ"
+      },
+      "canonical": "cyberbaser.owner-ring.v1\n{\"body\":{\"device\":{\"publicKey\":\"E5j2LG0aRXxRumpLXz29L2n8qTIWIY3ImX5Ba9F9k8o\",\"type\":\"ed25519\"},\"recoveryKey\":\"iodf_x6zhFFXes1a_uQFRWVo3XyJ4JCGOgVXvHr0nxc\"},\"kind\":\"recovery-start\",\"prev\":\"0113289471656ee44f0e2c0a8882e1da3069c420a21b340cd05dc293002afc55\",\"ringId\":\"7f8128b7f3948c49b723d4dbdc8a4a4cb364db966cd706f1315699a5e2745701\",\"seq\":4,\"signer\":\"90f9f07554f1cab1b9a4a4553caaec74dbfde7bb1f769ffcbf3a2ee2f00f7100\",\"v\":1}",
+      "hash": "23bb4f5be1f2f8ec5b2f1b960448d601808c95747ca7895a21a54fc5b3f697c1"
+    },
+    "newKitAfterRecovery": {
+      "entry": {
+        "v": 1,
+        "ringId": "7f8128b7f3948c49b723d4dbdc8a4a4cb364db966cd706f1315699a5e2745701",
+        "seq": 4,
+        "prev": "0113289471656ee44f0e2c0a8882e1da3069c420a21b340cd05dc293002afc55",
+        "kind": "recovery-start",
+        "body": {
+          "device": {
+            "type": "ed25519",
+            "publicKey": "E5j2LG0aRXxRumpLXz29L2n8qTIWIY3ImX5Ba9F9k8o"
+          },
+          "recoveryKey": "iodf_x6zhFFXes1a_uQFRWVo3XyJ4JCGOgVXvHr0nxc"
+        },
+        "signer": "95514e35b649ee46ce4332cf748e4a1de5aab0668a2bc6b4c3e8ede1439000de",
+        "signature": "mIOMvRzsjDBfzErciSe8sTOrp2LRpRNB6jtk9Ea7ysaLyjAz3A2s5-Q_vVtlUXvFV4x5KaI94ZosU8Mjoh8DDg"
+      },
+      "canonical": "cyberbaser.owner-ring.v1\n{\"body\":{\"device\":{\"publicKey\":\"E5j2LG0aRXxRumpLXz29L2n8qTIWIY3ImX5Ba9F9k8o\",\"type\":\"ed25519\"},\"recoveryKey\":\"iodf_x6zhFFXes1a_uQFRWVo3XyJ4JCGOgVXvHr0nxc\"},\"kind\":\"recovery-start\",\"prev\":\"0113289471656ee44f0e2c0a8882e1da3069c420a21b340cd05dc293002afc55\",\"ringId\":\"7f8128b7f3948c49b723d4dbdc8a4a4cb364db966cd706f1315699a5e2745701\",\"seq\":4,\"signer\":\"95514e35b649ee46ce4332cf748e4a1de5aab0668a2bc6b4c3e8ede1439000de\",\"v\":1}",
+      "hash": "180e48f42d2830a9b40cf7d53cce3019d9339ceb82e5f10141b0bbcaec9935ec"
+    },
+    "duplicatePending": {
+      "entry": {
+        "v": 1,
+        "ringId": "7f8128b7f3948c49b723d4dbdc8a4a4cb364db966cd706f1315699a5e2745701",
+        "seq": 3,
+        "prev": "a5f54d080f0861137ec5aa68865443c3d5429519f5d99f74646f24d129bc873b",
+        "kind": "recovery-start",
+        "body": {
+          "device": {
+            "type": "ed25519",
+            "publicKey": "E5j2LG0aRXxRumpLXz29L2n8qTIWIY3ImX5Ba9F9k8o"
+          },
+          "recoveryKey": "iodf_x6zhFFXes1a_uQFRWVo3XyJ4JCGOgVXvHr0nxc"
+        },
+        "signer": "90f9f07554f1cab1b9a4a4553caaec74dbfde7bb1f769ffcbf3a2ee2f00f7100",
+        "signature": "j6VUU51saZhszOboiGF67LUXFZDWBLACshHCu_KUHINHc22jpvM4031wHBSoyKgIG3jOvDNjSwOlxz8zs0_VCw"
+      },
+      "canonical": "cyberbaser.owner-ring.v1\n{\"body\":{\"device\":{\"publicKey\":\"E5j2LG0aRXxRumpLXz29L2n8qTIWIY3ImX5Ba9F9k8o\",\"type\":\"ed25519\"},\"recoveryKey\":\"iodf_x6zhFFXes1a_uQFRWVo3XyJ4JCGOgVXvHr0nxc\"},\"kind\":\"recovery-start\",\"prev\":\"a5f54d080f0861137ec5aa68865443c3d5429519f5d99f74646f24d129bc873b\",\"ringId\":\"7f8128b7f3948c49b723d4dbdc8a4a4cb364db966cd706f1315699a5e2745701\",\"seq\":3,\"signer\":\"90f9f07554f1cab1b9a4a4553caaec74dbfde7bb1f769ffcbf3a2ee2f00f7100\",\"v\":1}",
+      "hash": "c428961f4cc6b7e0b38d7641fc17cd5add0837363d530b1aec589cbaacdfab84"
+    },
+    "wrongRecoveryStart": {
+      "entry": {
+        "v": 1,
+        "ringId": "7f8128b7f3948c49b723d4dbdc8a4a4cb364db966cd706f1315699a5e2745701",
+        "seq": 3,
+        "prev": "a5f54d080f0861137ec5aa68865443c3d5429519f5d99f74646f24d129bc873b",
+        "kind": "recovery-complete",
+        "body": {
+          "start": "7f8128b7f3948c49b723d4dbdc8a4a4cb364db966cd706f1315699a5e2745701"
+        },
+        "signer": "d9d448fe8b6c85ddd9134831a9d704bca554ffd51e70c91b36f349ba3eb74083",
+        "signature": "-p3JBWVUz63p6sun_6qk9_YFUL_-00_u-puCJNcMEw-1_rscE20FMjV5VS-LJvGkD-vGeEdsP_TmTMOaXrnADw"
+      },
+      "canonical": "cyberbaser.owner-ring.v1\n{\"body\":{\"start\":\"7f8128b7f3948c49b723d4dbdc8a4a4cb364db966cd706f1315699a5e2745701\"},\"kind\":\"recovery-complete\",\"prev\":\"a5f54d080f0861137ec5aa68865443c3d5429519f5d99f74646f24d129bc873b\",\"ringId\":\"7f8128b7f3948c49b723d4dbdc8a4a4cb364db966cd706f1315699a5e2745701\",\"seq\":3,\"signer\":\"d9d448fe8b6c85ddd9134831a9d704bca554ffd51e70c91b36f349ba3eb74083\",\"v\":1}",
+      "hash": "6314eb1fd0c57ab0b215ff4c048c791399090e194e2f0d72df4dc3f194361ab2"
+    },
+    "browserApprovalPolicy": {
+      "entry": {
+        "v": 1,
+        "ringId": "7f8128b7f3948c49b723d4dbdc8a4a4cb364db966cd706f1315699a5e2745701",
+        "seq": 1,
+        "prev": "7f8128b7f3948c49b723d4dbdc8a4a4cb364db966cd706f1315699a5e2745701",
+        "kind": "policy",
+        "body": {
+          "approvalStrength": "device-unlock",
+          "ringChangeStrength": "device",
+          "recoveryWaitMs": 259200000,
+          "sites": [
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          ],
+          "allowBrowserApproval": true
+        },
+        "signer": "8e62ab37c8ab46508c6341841bfb3312fb9e69a9ac81ad35807a5d7eaf21a1cd",
+        "signature": "ldGoIlH1yXOs1-wGkj_Arb-gZqkoiVmE6uI1NfrVUzeTsS7faHKA_7e4E0PwLkIUi8lYyQNs8mPDXB3rHEDSBg"
+      }
+    },
+    "shorterPolicy": {
+      "entry": {
+        "v": 1,
+        "ringId": "7f8128b7f3948c49b723d4dbdc8a4a4cb364db966cd706f1315699a5e2745701",
+        "seq": 3,
+        "prev": "a5f54d080f0861137ec5aa68865443c3d5429519f5d99f74646f24d129bc873b",
+        "kind": "policy",
+        "body": {
+          "approvalStrength": "device-unlock",
+          "ringChangeStrength": "device",
+          "recoveryWaitMs": 3600000,
+          "sites": [
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          ]
+        },
+        "signer": "8e62ab37c8ab46508c6341841bfb3312fb9e69a9ac81ad35807a5d7eaf21a1cd",
+        "signature": "l25G27m-8QdxrIZkpX9rm8KVtFUba8vTYgzZw3D0YuzmchDaHnSGAUQFc1ldmBCNgP3kTYalOqH4E9cjkmhADw"
+      },
+      "canonical": "cyberbaser.owner-ring.v1\n{\"body\":{\"approvalStrength\":\"device-unlock\",\"recoveryWaitMs\":3600000,\"ringChangeStrength\":\"device\",\"sites\":[\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"]},\"kind\":\"policy\",\"prev\":\"a5f54d080f0861137ec5aa68865443c3d5429519f5d99f74646f24d129bc873b\",\"ringId\":\"7f8128b7f3948c49b723d4dbdc8a4a4cb364db966cd706f1315699a5e2745701\",\"seq\":3,\"signer\":\"8e62ab37c8ab46508c6341841bfb3312fb9e69a9ac81ad35807a5d7eaf21a1cd\",\"v\":1}",
+      "hash": "cc90502b9348686109a1e6b8e8f608abdabb80906f06bcc6bfe6af276ccc2a07"
+    },
+    "completeAfterShortening": {
+      "entry": {
+        "v": 1,
+        "ringId": "7f8128b7f3948c49b723d4dbdc8a4a4cb364db966cd706f1315699a5e2745701",
+        "seq": 4,
+        "prev": "cc90502b9348686109a1e6b8e8f608abdabb80906f06bcc6bfe6af276ccc2a07",
+        "kind": "recovery-complete",
+        "body": {
+          "start": "a5f54d080f0861137ec5aa68865443c3d5429519f5d99f74646f24d129bc873b"
+        },
+        "signer": "d9d448fe8b6c85ddd9134831a9d704bca554ffd51e70c91b36f349ba3eb74083",
+        "signature": "ibMdUoPAW8o5jgH-Ecb9y83AAjtsP6KxKLi3yAPGfYKDU-Kv0T2CLNfYeg1bET2TiONXVwzEhjj5LENOoNPlDA"
+      },
+      "canonical": "cyberbaser.owner-ring.v1\n{\"body\":{\"start\":\"a5f54d080f0861137ec5aa68865443c3d5429519f5d99f74646f24d129bc873b\"},\"kind\":\"recovery-complete\",\"prev\":\"cc90502b9348686109a1e6b8e8f608abdabb80906f06bcc6bfe6af276ccc2a07\",\"ringId\":\"7f8128b7f3948c49b723d4dbdc8a4a4cb364db966cd706f1315699a5e2745701\",\"seq\":4,\"signer\":\"d9d448fe8b6c85ddd9134831a9d704bca554ffd51e70c91b36f349ba3eb74083\",\"v\":1}",
+      "hash": "a755d40069dba5918ab29d14ba22fe1f98f7e215049f0428e6726006ef2d95ac"
+    },
+    "strongRecovery": {
+      "entry": {
+        "v": 1,
+        "ringId": "7f8128b7f3948c49b723d4dbdc8a4a4cb364db966cd706f1315699a5e2745701",
+        "seq": 3,
+        "prev": "2bd74b7ef8c5f58a738845e848673df4828a4871eb47491670636ed48a4d60ec",
+        "kind": "recovery-start",
+        "body": {
+          "device": {
+            "type": "ed25519",
+            "publicKey": "7UkoxijRwsbq6QM4kFmVYSlZJzpcY_k2NsFGFKyHN9E"
+          },
+          "recoveryKey": "bnoc3Smwt4_ROvTFWY_v9O8qlxZuPKby5Pv8zYBQW_E"
+        },
+        "signer": "90f9f07554f1cab1b9a4a4553caaec74dbfde7bb1f769ffcbf3a2ee2f00f7100",
+        "signature": "sRMHUEOLMYyR4uouNV61mMenX3zPStb5AGftdqIrDt0ittdQM6A1bq3budlcGEQN8szY2vAtEaNFAlzvO3R6DA"
+      },
+      "canonical": "cyberbaser.owner-ring.v1\n{\"body\":{\"device\":{\"publicKey\":\"7UkoxijRwsbq6QM4kFmVYSlZJzpcY_k2NsFGFKyHN9E\",\"type\":\"ed25519\"},\"recoveryKey\":\"bnoc3Smwt4_ROvTFWY_v9O8qlxZuPKby5Pv8zYBQW_E\"},\"kind\":\"recovery-start\",\"prev\":\"2bd74b7ef8c5f58a738845e848673df4828a4871eb47491670636ed48a4d60ec\",\"ringId\":\"7f8128b7f3948c49b723d4dbdc8a4a4cb364db966cd706f1315699a5e2745701\",\"seq\":3,\"signer\":\"90f9f07554f1cab1b9a4a4553caaec74dbfde7bb1f769ffcbf3a2ee2f00f7100\",\"v\":1}",
+      "hash": "a3bcc003b087644e75843f8e0e8980470138b295b49a69bcf8c5c74bedbfc7c4"
+    },
+    "strongRecoveryCancel": {
+      "entry": {
+        "v": 1,
+        "ringId": "7f8128b7f3948c49b723d4dbdc8a4a4cb364db966cd706f1315699a5e2745701",
+        "seq": 4,
+        "prev": "a3bcc003b087644e75843f8e0e8980470138b295b49a69bcf8c5c74bedbfc7c4",
+        "kind": "recovery-cancel",
+        "body": {
+          "start": "a3bcc003b087644e75843f8e0e8980470138b295b49a69bcf8c5c74bedbfc7c4"
+        },
+        "signer": "8e62ab37c8ab46508c6341841bfb3312fb9e69a9ac81ad35807a5d7eaf21a1cd",
+        "signature": "LhTgRUz5hrTPj1IlNfVMRvz4WdwmzeNrgxT_pkVvUHgaYVGQMGvlmvmHCfvb_r4qs5WUv2Cx2Ty_vWXk5iFzCg"
+      },
+      "canonical": "cyberbaser.owner-ring.v1\n{\"body\":{\"start\":\"a3bcc003b087644e75843f8e0e8980470138b295b49a69bcf8c5c74bedbfc7c4\"},\"kind\":\"recovery-cancel\",\"prev\":\"a3bcc003b087644e75843f8e0e8980470138b295b49a69bcf8c5c74bedbfc7c4\",\"ringId\":\"7f8128b7f3948c49b723d4dbdc8a4a4cb364db966cd706f1315699a5e2745701\",\"seq\":4,\"signer\":\"8e62ab37c8ab46508c6341841bfb3312fb9e69a9ac81ad35807a5d7eaf21a1cd\",\"v\":1}",
+      "hash": "dbb8a4869046914c61ad6aa4df9dfdc7b824f7758a0bf8a47954835e3b793e00"
+    },
+    "unknownField": {
+      "entry": {
+        "v": 1,
+        "ringId": "7f8128b7f3948c49b723d4dbdc8a4a4cb364db966cd706f1315699a5e2745701",
+        "seq": 1,
+        "prev": "7f8128b7f3948c49b723d4dbdc8a4a4cb364db966cd706f1315699a5e2745701",
+        "kind": "add-device",
+        "body": {
+          "device": {
+            "type": "ed25519",
+            "publicKey": "gTl3Dqh9F19Wo1Rmw0x-zMuNipG07jeiXfYPW4_Js5Q"
+          }
+        },
+        "signer": "8e62ab37c8ab46508c6341841bfb3312fb9e69a9ac81ad35807a5d7eaf21a1cd",
+        "signature": "uGhooUqAXM2wA4s_0kUw0inwBEa9GTXyKXcxs0PyDep95mvkuR5MpRVCuEXHSE5pg9RTolHObjvtX7NHGufNAw",
+        "unlocked": true
+      }
+    },
+    "unknownNestedField": {
+      "entry": {
+        "v": 1,
+        "ringId": "7f8128b7f3948c49b723d4dbdc8a4a4cb364db966cd706f1315699a5e2745701",
+        "seq": 1,
+        "prev": "7f8128b7f3948c49b723d4dbdc8a4a4cb364db966cd706f1315699a5e2745701",
+        "kind": "add-device",
+        "body": {
+          "device": {
+            "type": "ed25519",
+            "publicKey": "gTl3Dqh9F19Wo1Rmw0x-zMuNipG07jeiXfYPW4_Js5Q",
+            "label": "phone"
+          }
+        },
+        "signer": "8e62ab37c8ab46508c6341841bfb3312fb9e69a9ac81ad35807a5d7eaf21a1cd",
+        "signature": "uGhooUqAXM2wA4s_0kUw0inwBEa9GTXyKXcxs0PyDep95mvkuR5MpRVCuEXHSE5pg9RTolHObjvtX7NHGufNAw"
+      }
+    },
+    "reservedSiteScope": {
+      "entry": {
+        "v": 1,
+        "ringId": "7f8128b7f3948c49b723d4dbdc8a4a4cb364db966cd706f1315699a5e2745701",
+        "seq": 1,
+        "prev": "7f8128b7f3948c49b723d4dbdc8a4a4cb364db966cd706f1315699a5e2745701",
+        "kind": "add-device",
+        "body": {
+          "device": {
+            "type": "ed25519",
+            "publicKey": "gTl3Dqh9F19Wo1Rmw0x-zMuNipG07jeiXfYPW4_Js5Q",
+            "siteScope": null
+          }
+        },
+        "signer": "8e62ab37c8ab46508c6341841bfb3312fb9e69a9ac81ad35807a5d7eaf21a1cd",
+        "signature": "uGhooUqAXM2wA4s_0kUw0inwBEa9GTXyKXcxs0PyDep95mvkuR5MpRVCuEXHSE5pg9RTolHObjvtX7NHGufNAw"
+      }
+    },
+    "browserPasskey": {
+      "entry": {
+        "v": 1,
+        "ringId": "7f8128b7f3948c49b723d4dbdc8a4a4cb364db966cd706f1315699a5e2745701",
+        "seq": 1,
+        "prev": "7f8128b7f3948c49b723d4dbdc8a4a4cb364db966cd706f1315699a5e2745701",
+        "kind": "add-device",
+        "body": {
+          "device": {
+            "type": "webauthn",
+            "publicKey": "gTl3Dqh9F19Wo1Rmw0x-zMuNipG07jeiXfYPW4_Js5Q"
+          }
+        },
+        "signer": "8e62ab37c8ab46508c6341841bfb3312fb9e69a9ac81ad35807a5d7eaf21a1cd",
+        "signature": "uGhooUqAXM2wA4s_0kUw0inwBEa9GTXyKXcxs0PyDep95mvkuR5MpRVCuEXHSE5pg9RTolHObjvtX7NHGufNAw"
+      }
+    },
+    "badSiteOrder": {
+      "entry": {
+        "v": 1,
+        "ringId": "7f8128b7f3948c49b723d4dbdc8a4a4cb364db966cd706f1315699a5e2745701",
+        "seq": 1,
+        "prev": "7f8128b7f3948c49b723d4dbdc8a4a4cb364db966cd706f1315699a5e2745701",
+        "kind": "policy",
+        "body": {
+          "approvalStrength": "device-unlock",
+          "ringChangeStrength": "device",
+          "recoveryWaitMs": 259200000,
+          "sites": [
+            "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          ]
+        },
+        "signer": "8e62ab37c8ab46508c6341841bfb3312fb9e69a9ac81ad35807a5d7eaf21a1cd",
+        "signature": "TRLjlIC576Szw7Hiqi8VaYG6RRLJh5ndwaruXd1ZeuHIV33oQuku_g_kLWNnlwXjGUDqKW5FsEaTf3hWmHofCQ"
+      }
+    },
+    "missingPolicyField": {
+      "entry": {
+        "v": 1,
+        "ringId": "7f8128b7f3948c49b723d4dbdc8a4a4cb364db966cd706f1315699a5e2745701",
+        "seq": 1,
+        "prev": "7f8128b7f3948c49b723d4dbdc8a4a4cb364db966cd706f1315699a5e2745701",
+        "kind": "policy",
+        "body": {
+          "approvalStrength": "device-unlock",
+          "ringChangeStrength": "device",
+          "sites": [
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          ]
+        },
+        "signer": "8e62ab37c8ab46508c6341841bfb3312fb9e69a9ac81ad35807a5d7eaf21a1cd",
+        "signature": "TRLjlIC576Szw7Hiqi8VaYG6RRLJh5ndwaruXd1ZeuHIV33oQuku_g_kLWNnlwXjGUDqKW5FsEaTf3hWmHofCQ"
+      }
+    },
+    "noncanonicalSignature": {
+      "entry": {
+        "v": 1,
+        "ringId": "7f8128b7f3948c49b723d4dbdc8a4a4cb364db966cd706f1315699a5e2745701",
+        "seq": 1,
+        "prev": "7f8128b7f3948c49b723d4dbdc8a4a4cb364db966cd706f1315699a5e2745701",
+        "kind": "add-device",
+        "body": {
+          "device": {
+            "type": "ed25519",
+            "publicKey": "gTl3Dqh9F19Wo1Rmw0x-zMuNipG07jeiXfYPW4_Js5Q"
+          }
+        },
+        "signer": "8e62ab37c8ab46508c6341841bfb3312fb9e69a9ac81ad35807a5d7eaf21a1cd",
+        "signature": "uGhooUqAXM2wA4s_0kUw0inwBEa9GTXyKXcxs0PyDep95mvkuR5MpRVCuEXHSE5pg9RTolHObjvtX7NHGufNAw="
+      }
+    },
+    "noncanonicalS": {
+      "entry": {
+        "v": 1,
+        "ringId": "7f8128b7f3948c49b723d4dbdc8a4a4cb364db966cd706f1315699a5e2745701",
+        "seq": 1,
+        "prev": "7f8128b7f3948c49b723d4dbdc8a4a4cb364db966cd706f1315699a5e2745701",
+        "kind": "add-device",
+        "body": {
+          "device": {
+            "type": "ed25519",
+            "publicKey": "gTl3Dqh9F19Wo1Rmw0x-zMuNipG07jeiXfYPW4_Js5Q"
+          }
+        },
+        "signer": "8e62ab37c8ab46508c6341841bfb3312fb9e69a9ac81ad35807a5d7eaf21a1cd",
+        "signature": "uGhooUqAXM2wA4s_0kUw0inwBEa9GTXyKXcxs0PyDepqumFB1IFe_ever-ilQi1-g9RTolHObjvtX7NHGufNEw"
+      },
+      "canonical": "cyberbaser.owner-ring.v1\n{\"body\":{\"device\":{\"publicKey\":\"gTl3Dqh9F19Wo1Rmw0x-zMuNipG07jeiXfYPW4_Js5Q\",\"type\":\"ed25519\"}},\"kind\":\"add-device\",\"prev\":\"7f8128b7f3948c49b723d4dbdc8a4a4cb364db966cd706f1315699a5e2745701\",\"ringId\":\"7f8128b7f3948c49b723d4dbdc8a4a4cb364db966cd706f1315699a5e2745701\",\"seq\":1,\"signer\":\"8e62ab37c8ab46508c6341841bfb3312fb9e69a9ac81ad35807a5d7eaf21a1cd\",\"v\":1}",
+      "hash": "fd24772a8c59f355800f5cbedc9ceaaffe7f877be21985e1d9378e6f14dc9439"
+    }
+  },
+  "cases": [
+    {
+      "name": "genesis is a self-signed, separately pinned root",
+      "history": [
+        "genesis"
+      ],
+      "expected": {
+        "ok": true,
+        "state": {
+          "head": {
+            "ringId": "7f8128b7f3948c49b723d4dbdc8a4a4cb364db966cd706f1315699a5e2745701",
+            "seq": 0,
+            "hash": "7f8128b7f3948c49b723d4dbdc8a4a4cb364db966cd706f1315699a5e2745701"
+          },
+          "devices": [
+            {
+              "keyId": "8e62ab37c8ab46508c6341841bfb3312fb9e69a9ac81ad35807a5d7eaf21a1cd",
+              "type": "ed25519",
+              "publicKey": "iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w"
+            }
+          ],
+          "policy": {
+            "approvalStrength": "device-unlock",
+            "ringChangeStrength": "device",
+            "recoveryWaitMs": 259200000,
+            "sites": [
+              "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            ]
+          },
+          "recoveryKey": "ypOsFwUYcHHWe4PH_w7-gQjo7EUwV113JoeTM9vavnw",
+          "pendingRecovery": null
+        }
+      }
+    },
+    {
+      "name": "an enrolled device can add and remove another device",
+      "history": [
+        "genesis",
+        "add",
+        "remove"
+      ],
+      "anchor": {
+        "ringId": "7f8128b7f3948c49b723d4dbdc8a4a4cb364db966cd706f1315699a5e2745701",
+        "seq": 1,
+        "hash": "4b69fa6429fe2454aca4482dbf2492fa97ef09e643805375ecb8a7a8f0d19944"
+      },
+      "expected": {
+        "ok": true,
+        "state": {
+          "head": {
+            "ringId": "7f8128b7f3948c49b723d4dbdc8a4a4cb364db966cd706f1315699a5e2745701",
+            "seq": 2,
+            "hash": "6ebffeba5082c6adf94cc0623e129ee47a24d00ffc428583639c5e86c5cdc0d1"
+          },
+          "devices": [
+            {
+              "keyId": "b95b58a0f9dde61e378a13dbceab9cd27ed5aaaffefa0c48c5448ccdf1fca1bb",
+              "type": "ed25519",
+              "publicKey": "gTl3Dqh9F19Wo1Rmw0x-zMuNipG07jeiXfYPW4_Js5Q"
+            }
+          ],
+          "policy": {
+            "approvalStrength": "device-unlock",
+            "ringChangeStrength": "device",
+            "recoveryWaitMs": 259200000,
+            "sites": [
+              "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            ]
+          },
+          "recoveryKey": "ypOsFwUYcHHWe4PH_w7-gQjo7EUwV113JoeTM9vavnw",
+          "pendingRecovery": null
+        }
+      }
+    },
+    {
+      "name": "an exact pinned history can be reread",
+      "history": [
+        "genesis",
+        "add"
+      ],
+      "anchor": {
+        "ringId": "7f8128b7f3948c49b723d4dbdc8a4a4cb364db966cd706f1315699a5e2745701",
+        "seq": 1,
+        "hash": "4b69fa6429fe2454aca4482dbf2492fa97ef09e643805375ecb8a7a8f0d19944"
+      },
+      "expected": {
+        "ok": true,
+        "state": {
+          "head": {
+            "ringId": "7f8128b7f3948c49b723d4dbdc8a4a4cb364db966cd706f1315699a5e2745701",
+            "seq": 1,
+            "hash": "4b69fa6429fe2454aca4482dbf2492fa97ef09e643805375ecb8a7a8f0d19944"
+          },
+          "devices": [
+            {
+              "keyId": "8e62ab37c8ab46508c6341841bfb3312fb9e69a9ac81ad35807a5d7eaf21a1cd",
+              "type": "ed25519",
+              "publicKey": "iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w"
+            },
+            {
+              "keyId": "b95b58a0f9dde61e378a13dbceab9cd27ed5aaaffefa0c48c5448ccdf1fca1bb",
+              "type": "ed25519",
+              "publicKey": "gTl3Dqh9F19Wo1Rmw0x-zMuNipG07jeiXfYPW4_Js5Q"
+            }
+          ],
+          "policy": {
+            "approvalStrength": "device-unlock",
+            "ringChangeStrength": "device",
+            "recoveryWaitMs": 259200000,
+            "sites": [
+              "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            ]
+          },
+          "recoveryKey": "ypOsFwUYcHHWe4PH_w7-gQjo7EUwV113JoeTM9vavnw",
+          "pendingRecovery": null
+        }
+      }
+    },
+    {
+      "name": "default policy lets a device adopt a second site",
+      "history": [
+        "genesis",
+        "addSiteDefault"
+      ],
+      "expected": {
+        "ok": true,
+        "state": {
+          "head": {
+            "ringId": "7f8128b7f3948c49b723d4dbdc8a4a4cb364db966cd706f1315699a5e2745701",
+            "seq": 1,
+            "hash": "93e595d97378b57f73c140584bdd1c24c188970e0107b2f31d2b7c5553721028"
+          },
+          "devices": [
+            {
+              "keyId": "8e62ab37c8ab46508c6341841bfb3312fb9e69a9ac81ad35807a5d7eaf21a1cd",
+              "type": "ed25519",
+              "publicKey": "iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w"
+            }
+          ],
+          "policy": {
+            "approvalStrength": "device-unlock",
+            "ringChangeStrength": "device",
+            "recoveryWaitMs": 259200000,
+            "sites": [
+              "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+            ]
+          },
+          "recoveryKey": "ypOsFwUYcHHWe4PH_w7-gQjo7EUwV113JoeTM9vavnw",
+          "pendingRecovery": null
+        }
+      }
+    },
+    {
+      "name": "a device alone can tighten even when ring changes require proven unlock",
+      "history": [
+        "genesis",
+        "addCapable",
+        "setStrong",
+        "tightenFromStrong"
+      ],
+      "authenticator": "fixture-unlock",
+      "expected": {
+        "ok": true,
+        "state": {
+          "head": {
+            "ringId": "7f8128b7f3948c49b723d4dbdc8a4a4cb364db966cd706f1315699a5e2745701",
+            "seq": 3,
+            "hash": "46f32c4aabe9a009e07c9747ef84a7680fffb8a02f8fbece73f1b0ed31f2c995"
+          },
+          "devices": [
+            {
+              "keyId": "8e62ab37c8ab46508c6341841bfb3312fb9e69a9ac81ad35807a5d7eaf21a1cd",
+              "type": "ed25519",
+              "publicKey": "iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w"
+            },
+            {
+              "keyId": "6b85b6d18eb647487bf79a78097d9dda882c77f14b9791bd87f52c4ad6f98d29",
+              "type": "fixture-unlock",
+              "publicKey": "6kpsY-KcUgq-9VB7Ey7F-ZVHdq6-vnuSQh7qaRRG0iw"
+            }
+          ],
+          "policy": {
+            "approvalStrength": "proven-unlock",
+            "ringChangeStrength": "proven-unlock",
+            "recoveryWaitMs": 259200000,
+            "sites": []
+          },
+          "recoveryKey": "ypOsFwUYcHHWe4PH_w7-gQjo7EUwV113JoeTM9vavnw",
+          "pendingRecovery": null
+        }
+      }
+    },
+    {
+      "name": "a proven unlock can loosen policy",
+      "history": [
+        "genesis",
+        "addCapable",
+        "setStrong",
+        "lowerApprovalProperly"
+      ],
+      "authenticator": "fixture-unlock",
+      "expected": {
+        "ok": true,
+        "state": {
+          "head": {
+            "ringId": "7f8128b7f3948c49b723d4dbdc8a4a4cb364db966cd706f1315699a5e2745701",
+            "seq": 3,
+            "hash": "8db29c55910d0cec79ac34337e249936e2030a639f27122cb34f35363ab4ce2c"
+          },
+          "devices": [
+            {
+              "keyId": "8e62ab37c8ab46508c6341841bfb3312fb9e69a9ac81ad35807a5d7eaf21a1cd",
+              "type": "ed25519",
+              "publicKey": "iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w"
+            },
+            {
+              "keyId": "6b85b6d18eb647487bf79a78097d9dda882c77f14b9791bd87f52c4ad6f98d29",
+              "type": "fixture-unlock",
+              "publicKey": "6kpsY-KcUgq-9VB7Ey7F-ZVHdq6-vnuSQh7qaRRG0iw"
+            }
+          ],
+          "policy": {
+            "approvalStrength": "device-unlock",
+            "ringChangeStrength": "device",
+            "recoveryWaitMs": 259200000,
+            "sites": [
+              "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            ]
+          },
+          "recoveryKey": "ypOsFwUYcHHWe4PH_w7-gQjo7EUwV113JoeTM9vavnw",
+          "pendingRecovery": null
+        }
+      }
+    },
+    {
+      "name": "a proven unlock can remove the other device",
+      "history": [
+        "genesis",
+        "addCapable",
+        "setStrong",
+        "removeWhenStrong"
+      ],
+      "authenticator": "fixture-unlock",
+      "expected": {
+        "ok": true,
+        "state": {
+          "head": {
+            "ringId": "7f8128b7f3948c49b723d4dbdc8a4a4cb364db966cd706f1315699a5e2745701",
+            "seq": 3,
+            "hash": "07aab35a5fa02bbfcb4433894b5dd711c46e3e4d8d2642ddadb1452d49467656"
+          },
+          "devices": [
+            {
+              "keyId": "6b85b6d18eb647487bf79a78097d9dda882c77f14b9791bd87f52c4ad6f98d29",
+              "type": "fixture-unlock",
+              "publicKey": "6kpsY-KcUgq-9VB7Ey7F-ZVHdq6-vnuSQh7qaRRG0iw"
+            }
+          ],
+          "policy": {
+            "approvalStrength": "proven-unlock",
+            "ringChangeStrength": "proven-unlock",
+            "recoveryWaitMs": 259200000,
+            "sites": [
+              "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            ]
+          },
+          "recoveryKey": "ypOsFwUYcHHWe4PH_w7-gQjo7EUwV113JoeTM9vavnw",
+          "pendingRecovery": null
+        }
+      }
+    },
+    {
+      "name": "a pending start initially leaves all devices and the policy intact",
+      "history": [
+        "genesis",
+        "add",
+        "start"
+      ],
+      "expected": {
+        "ok": true,
+        "state": {
+          "head": {
+            "ringId": "7f8128b7f3948c49b723d4dbdc8a4a4cb364db966cd706f1315699a5e2745701",
+            "seq": 2,
+            "hash": "a5f54d080f0861137ec5aa68865443c3d5429519f5d99f74646f24d129bc873b"
+          },
+          "devices": [
+            {
+              "keyId": "8e62ab37c8ab46508c6341841bfb3312fb9e69a9ac81ad35807a5d7eaf21a1cd",
+              "type": "ed25519",
+              "publicKey": "iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w"
+            },
+            {
+              "keyId": "b95b58a0f9dde61e378a13dbceab9cd27ed5aaaffefa0c48c5448ccdf1fca1bb",
+              "type": "ed25519",
+              "publicKey": "gTl3Dqh9F19Wo1Rmw0x-zMuNipG07jeiXfYPW4_Js5Q"
+            }
+          ],
+          "policy": {
+            "approvalStrength": "device-unlock",
+            "ringChangeStrength": "device",
+            "recoveryWaitMs": 259200000,
+            "sites": [
+              "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            ]
+          },
+          "recoveryKey": "ypOsFwUYcHHWe4PH_w7-gQjo7EUwV113JoeTM9vavnw",
+          "pendingRecovery": {
+            "start": "a5f54d080f0861137ec5aa68865443c3d5429519f5d99f74646f24d129bc873b",
+            "observedAt": 1800000000000,
+            "notBefore": 1800259200000
+          }
+        }
+      }
+    },
+    {
+      "name": "a surviving device cancels within the wait",
+      "history": [
+        "genesis",
+        "add",
+        "start",
+        "cancel"
+      ],
+      "observations": {
+        "a5f54d080f0861137ec5aa68865443c3d5429519f5d99f74646f24d129bc873b": 1800000000000
+      },
+      "now": 1800003600000,
+      "anchor": {
+        "ringId": "7f8128b7f3948c49b723d4dbdc8a4a4cb364db966cd706f1315699a5e2745701",
+        "seq": 2,
+        "hash": "a5f54d080f0861137ec5aa68865443c3d5429519f5d99f74646f24d129bc873b"
+      },
+      "expected": {
+        "ok": true,
+        "state": {
+          "head": {
+            "ringId": "7f8128b7f3948c49b723d4dbdc8a4a4cb364db966cd706f1315699a5e2745701",
+            "seq": 3,
+            "hash": "d4733c6905e60e5218d8838ff7d03ed93157d494f626c9e2ba3b85e4d6c063a2"
+          },
+          "devices": [
+            {
+              "keyId": "8e62ab37c8ab46508c6341841bfb3312fb9e69a9ac81ad35807a5d7eaf21a1cd",
+              "type": "ed25519",
+              "publicKey": "iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w"
+            },
+            {
+              "keyId": "b95b58a0f9dde61e378a13dbceab9cd27ed5aaaffefa0c48c5448ccdf1fca1bb",
+              "type": "ed25519",
+              "publicKey": "gTl3Dqh9F19Wo1Rmw0x-zMuNipG07jeiXfYPW4_Js5Q"
+            }
+          ],
+          "policy": {
+            "approvalStrength": "device-unlock",
+            "ringChangeStrength": "device",
+            "recoveryWaitMs": 259200000,
+            "sites": [
+              "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            ]
+          },
+          "recoveryKey": "ypOsFwUYcHHWe4PH_w7-gQjo7EUwV113JoeTM9vavnw",
+          "pendingRecovery": null
+        }
+      }
+    },
+    {
+      "name": "cancellation does not require the configured proven unlock",
+      "history": [
+        "genesis",
+        "addCapable",
+        "setStrong",
+        "strongRecovery",
+        "strongRecoveryCancel"
+      ],
+      "authenticator": "fixture-unlock",
+      "expected": {
+        "ok": true,
+        "state": {
+          "head": {
+            "ringId": "7f8128b7f3948c49b723d4dbdc8a4a4cb364db966cd706f1315699a5e2745701",
+            "seq": 4,
+            "hash": "dbb8a4869046914c61ad6aa4df9dfdc7b824f7758a0bf8a47954835e3b793e00"
+          },
+          "devices": [
+            {
+              "keyId": "8e62ab37c8ab46508c6341841bfb3312fb9e69a9ac81ad35807a5d7eaf21a1cd",
+              "type": "ed25519",
+              "publicKey": "iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w"
+            },
+            {
+              "keyId": "6b85b6d18eb647487bf79a78097d9dda882c77f14b9791bd87f52c4ad6f98d29",
+              "type": "fixture-unlock",
+              "publicKey": "6kpsY-KcUgq-9VB7Ey7F-ZVHdq6-vnuSQh7qaRRG0iw"
+            }
+          ],
+          "policy": {
+            "approvalStrength": "proven-unlock",
+            "ringChangeStrength": "proven-unlock",
+            "recoveryWaitMs": 259200000,
+            "sites": [
+              "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            ]
+          },
+          "recoveryKey": "ypOsFwUYcHHWe4PH_w7-gQjo7EUwV113JoeTM9vavnw",
+          "pendingRecovery": null
+        }
+      }
+    },
+    {
+      "name": "explicit completion at the wait boundary rotates all keys",
+      "history": [
+        "genesis",
+        "add",
+        "start",
+        "complete"
+      ],
+      "observations": {
+        "a5f54d080f0861137ec5aa68865443c3d5429519f5d99f74646f24d129bc873b": 1800000000000
+      },
+      "now": 1800259200000,
+      "anchor": {
+        "ringId": "7f8128b7f3948c49b723d4dbdc8a4a4cb364db966cd706f1315699a5e2745701",
+        "seq": 2,
+        "hash": "a5f54d080f0861137ec5aa68865443c3d5429519f5d99f74646f24d129bc873b"
+      },
+      "expected": {
+        "ok": true,
+        "state": {
+          "head": {
+            "ringId": "7f8128b7f3948c49b723d4dbdc8a4a4cb364db966cd706f1315699a5e2745701",
+            "seq": 3,
+            "hash": "0113289471656ee44f0e2c0a8882e1da3069c420a21b340cd05dc293002afc55"
+          },
+          "devices": [
+            {
+              "keyId": "d9d448fe8b6c85ddd9134831a9d704bca554ffd51e70c91b36f349ba3eb74083",
+              "type": "ed25519",
+              "publicKey": "7UkoxijRwsbq6QM4kFmVYSlZJzpcY_k2NsFGFKyHN9E"
+            }
+          ],
+          "policy": {
+            "approvalStrength": "device-unlock",
+            "ringChangeStrength": "device",
+            "recoveryWaitMs": 259200000,
+            "sites": [
+              "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            ]
+          },
+          "recoveryKey": "bnoc3Smwt4_ROvTFWY_v9O8qlxZuPKby5Pv8zYBQW_E",
+          "pendingRecovery": null
+        }
+      }
+    },
+    {
+      "name": "the replacement kit can start the next recovery",
+      "history": [
+        "genesis",
+        "add",
+        "start",
+        "complete",
+        "newKitAfterRecovery"
+      ],
+      "observations": {
+        "a5f54d080f0861137ec5aa68865443c3d5429519f5d99f74646f24d129bc873b": 1800000000000
+      },
+      "now": 1800259200000,
+      "expected": {
+        "ok": true,
+        "state": {
+          "head": {
+            "ringId": "7f8128b7f3948c49b723d4dbdc8a4a4cb364db966cd706f1315699a5e2745701",
+            "seq": 4,
+            "hash": "180e48f42d2830a9b40cf7d53cce3019d9339ceb82e5f10141b0bbcaec9935ec"
+          },
+          "devices": [
+            {
+              "keyId": "d9d448fe8b6c85ddd9134831a9d704bca554ffd51e70c91b36f349ba3eb74083",
+              "type": "ed25519",
+              "publicKey": "7UkoxijRwsbq6QM4kFmVYSlZJzpcY_k2NsFGFKyHN9E"
+            }
+          ],
+          "policy": {
+            "approvalStrength": "device-unlock",
+            "ringChangeStrength": "device",
+            "recoveryWaitMs": 259200000,
+            "sites": [
+              "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            ]
+          },
+          "recoveryKey": "bnoc3Smwt4_ROvTFWY_v9O8qlxZuPKby5Pv8zYBQW_E",
+          "pendingRecovery": {
+            "start": "180e48f42d2830a9b40cf7d53cce3019d9339ceb82e5f10141b0bbcaec9935ec",
+            "observedAt": 1800259200000,
+            "notBefore": 1800518400000
+          }
+        }
+      }
+    },
+    {
+      "name": "pinned rollback",
+      "history": [
+        "genesis"
+      ],
+      "anchor": {
+        "ringId": "7f8128b7f3948c49b723d4dbdc8a4a4cb364db966cd706f1315699a5e2745701",
+        "seq": 1,
+        "hash": "4b69fa6429fe2454aca4482dbf2492fa97ef09e643805375ecb8a7a8f0d19944"
+      },
+      "expected": {
+        "ok": false,
+        "code": "rollback"
+      }
+    },
+    {
+      "name": "different valid branch at the pinned sequence",
+      "history": [
+        "genesis",
+        "otherAdd"
+      ],
+      "anchor": {
+        "ringId": "7f8128b7f3948c49b723d4dbdc8a4a4cb364db966cd706f1315699a5e2745701",
+        "seq": 1,
+        "hash": "4b69fa6429fe2454aca4482dbf2492fa97ef09e643805375ecb8a7a8f0d19944"
+      },
+      "expected": {
+        "ok": false,
+        "code": "fork",
+        "at": 1
+      }
+    },
+    {
+      "name": "two distinct entries at the same sequence",
+      "history": [
+        "genesis",
+        "add",
+        "otherAdd"
+      ],
+      "expected": {
+        "ok": false,
+        "code": "fork",
+        "at": 2
+      }
+    },
+    {
+      "name": "cross-ring replay of a valid signed entry",
+      "history": [
+        "anotherGenesis",
+        "add"
+      ],
+      "expected": {
+        "ok": false,
+        "code": "wrong-ring",
+        "at": 1
+      }
+    },
+    {
+      "name": "different root under a pinned head",
+      "history": [
+        "anotherGenesis"
+      ],
+      "anchor": {
+        "ringId": "7f8128b7f3948c49b723d4dbdc8a4a4cb364db966cd706f1315699a5e2745701",
+        "seq": 0,
+        "hash": "7f8128b7f3948c49b723d4dbdc8a4a4cb364db966cd706f1315699a5e2745701"
+      },
+      "expected": {
+        "ok": false,
+        "code": "wrong-ring",
+        "at": 0
+      }
+    },
+    {
+      "name": "replayed signed entry",
+      "history": [
+        "genesis",
+        "add",
+        "add"
+      ],
+      "expected": {
+        "ok": false,
+        "code": "replay",
+        "at": 2
+      }
+    },
+    {
+      "name": "entry without genesis",
+      "history": [
+        "add"
+      ],
+      "expected": {
+        "ok": false,
+        "code": "missing-genesis",
+        "at": 0
+      }
+    },
+    {
+      "name": "unknown active signer",
+      "history": [
+        "genesis",
+        "unknownSigner"
+      ],
+      "expected": {
+        "ok": false,
+        "code": "wrong-signer",
+        "at": 1
+      }
+    },
+    {
+      "name": "signature made by the wrong key",
+      "history": [
+        "genesis",
+        "wrongSignature"
+      ],
+      "expected": {
+        "ok": false,
+        "code": "bad-signature",
+        "at": 1
+      }
+    },
+    {
+      "name": "removed device cannot sign",
+      "history": [
+        "genesis",
+        "add",
+        "remove",
+        "revokedSigner"
+      ],
+      "expected": {
+        "ok": false,
+        "code": "wrong-signer",
+        "at": 3
+      }
+    },
+    {
+      "name": "cannot remove the last device",
+      "history": [
+        "genesis",
+        "lastDevice"
+      ],
+      "expected": {
+        "ok": false,
+        "code": "last-device",
+        "at": 1
+      }
+    },
+    {
+      "name": "cannot reuse a revoked key",
+      "history": [
+        "genesis",
+        "add",
+        "remove",
+        "reuse"
+      ],
+      "expected": {
+        "ok": false,
+        "code": "key-reused",
+        "at": 3
+      }
+    },
+    {
+      "name": "recovery kit cannot be enrolled as a device",
+      "history": [
+        "genesis",
+        "addRecoveryKeyAsDevice"
+      ],
+      "expected": {
+        "ok": false,
+        "code": "key-reused",
+        "at": 1
+      }
+    },
+    {
+      "name": "missing sequence",
+      "history": [
+        "genesis",
+        "gap"
+      ],
+      "expected": {
+        "ok": false,
+        "code": "sequence-gap",
+        "at": 1
+      }
+    },
+    {
+      "name": "wrong previous hash",
+      "history": [
+        "genesis",
+        "wrongPrev"
+      ],
+      "expected": {
+        "ok": false,
+        "code": "fork",
+        "at": 1
+      }
+    },
+    {
+      "name": "off-curve device key",
+      "history": [
+        "genesis",
+        "invalidPoint"
+      ],
+      "expected": {
+        "ok": false,
+        "code": "invalid-key",
+        "at": 1
+      }
+    },
+    {
+      "name": "small-order device key",
+      "history": [
+        "genesis",
+        "smallOrder"
+      ],
+      "expected": {
+        "ok": false,
+        "code": "invalid-key",
+        "at": 1
+      }
+    },
+    {
+      "name": "non-canonical Ed25519 S",
+      "history": [
+        "genesis",
+        "noncanonicalS"
+      ],
+      "expected": {
+        "ok": false,
+        "code": "bad-signature",
+        "at": 1
+      }
+    },
+    {
+      "name": "unknown, unregistered authenticator",
+      "history": [
+        "genesis",
+        "addCapable"
+      ],
+      "expected": {
+        "ok": false,
+        "code": "invalid-key",
+        "at": 1
+      }
+    },
+    {
+      "name": "strength does not come from the provider type name",
+      "history": [
+        "genesis",
+        "addCapable",
+        "setStrong",
+        "lowerWithoutUnlock"
+      ],
+      "authenticator": "fixture-unlock",
+      "expected": {
+        "ok": false,
+        "code": "insufficient-strength",
+        "at": 3
+      }
+    },
+    {
+      "name": "mixed policy is still a loosening",
+      "history": [
+        "genesis",
+        "addCapable",
+        "setStrong",
+        "mixedPolicy"
+      ],
+      "authenticator": "fixture-unlock",
+      "expected": {
+        "ok": false,
+        "code": "insufficient-strength",
+        "at": 3
+      }
+    },
+    {
+      "name": "lowering the ring strength requires the old strength",
+      "history": [
+        "genesis",
+        "addCapable",
+        "setStrong",
+        "lowerRingStrength"
+      ],
+      "authenticator": "fixture-unlock",
+      "expected": {
+        "ok": false,
+        "code": "insufficient-strength",
+        "at": 3
+      }
+    },
+    {
+      "name": "plain Ed25519 cannot prove the old unlock strength",
+      "history": [
+        "genesis",
+        "lowerApprovalOnly"
+      ],
+      "expected": {
+        "ok": false,
+        "code": "insufficient-strength",
+        "at": 1
+      }
+    },
+    {
+      "name": "ordinary ring updates use the current strength",
+      "history": [
+        "genesis",
+        "addCapable",
+        "setStrong",
+        "addWhenStrong"
+      ],
+      "authenticator": "fixture-unlock",
+      "expected": {
+        "ok": false,
+        "code": "insufficient-strength",
+        "at": 3
+      }
+    },
+    {
+      "name": "the recovery kit cannot cancel",
+      "history": [
+        "genesis",
+        "add",
+        "start",
+        "cancelByKit"
+      ],
+      "observations": {
+        "a5f54d080f0861137ec5aa68865443c3d5429519f5d99f74646f24d129bc873b": 1800000000000
+      },
+      "expected": {
+        "ok": false,
+        "code": "wrong-signer",
+        "at": 3
+      }
+    },
+    {
+      "name": "the recovery kit cannot complete in place of the new device",
+      "history": [
+        "genesis",
+        "add",
+        "start",
+        "completeByKit"
+      ],
+      "observations": {
+        "a5f54d080f0861137ec5aa68865443c3d5429519f5d99f74646f24d129bc873b": 1800000000000
+      },
+      "now": 1800259200000,
+      "expected": {
+        "ok": false,
+        "code": "wrong-signer",
+        "at": 3
+      }
+    },
+    {
+      "name": "a matching cancellation defeats a later completion",
+      "history": [
+        "genesis",
+        "add",
+        "start",
+        "cancel",
+        "completeAfterCancel"
+      ],
+      "observations": {
+        "a5f54d080f0861137ec5aa68865443c3d5429519f5d99f74646f24d129bc873b": 1800000000000
+      },
+      "now": 1800259200000,
+      "expected": {
+        "ok": false,
+        "code": "wrong-recovery-start",
+        "at": 4
+      }
+    },
+    {
+      "name": "the replaced device cannot sign",
+      "history": [
+        "genesis",
+        "add",
+        "start",
+        "complete",
+        "oldDeviceAfterRecovery"
+      ],
+      "observations": {
+        "a5f54d080f0861137ec5aa68865443c3d5429519f5d99f74646f24d129bc873b": 1800000000000
+      },
+      "now": 1800259200000,
+      "expected": {
+        "ok": false,
+        "code": "wrong-signer",
+        "at": 4
+      }
+    },
+    {
+      "name": "the replaced kit cannot start recovery",
+      "history": [
+        "genesis",
+        "add",
+        "start",
+        "complete",
+        "oldKitAfterRecovery"
+      ],
+      "observations": {
+        "a5f54d080f0861137ec5aa68865443c3d5429519f5d99f74646f24d129bc873b": 1800000000000
+      },
+      "now": 1800259200000,
+      "expected": {
+        "ok": false,
+        "code": "wrong-signer",
+        "at": 4
+      }
+    },
+    {
+      "name": "recovery start cannot be overwritten",
+      "history": [
+        "genesis",
+        "add",
+        "start",
+        "duplicatePending"
+      ],
+      "observations": {
+        "a5f54d080f0861137ec5aa68865443c3d5429519f5d99f74646f24d129bc873b": 1800000000000
+      },
+      "expected": {
+        "ok": false,
+        "code": "recovery-pending",
+        "at": 3
+      }
+    },
+    {
+      "name": "completion must name the pending start",
+      "history": [
+        "genesis",
+        "add",
+        "start",
+        "wrongRecoveryStart"
+      ],
+      "observations": {
+        "a5f54d080f0861137ec5aa68865443c3d5429519f5d99f74646f24d129bc873b": 1800000000000
+      },
+      "now": 1800259200000,
+      "expected": {
+        "ok": false,
+        "code": "wrong-recovery-start",
+        "at": 3
+      }
+    },
+    {
+      "name": "a start and completion first seen together do not wait",
+      "history": [
+        "genesis",
+        "add",
+        "start",
+        "complete"
+      ],
+      "now": 1800259200000,
+      "expected": {
+        "ok": false,
+        "code": "recovery-wait",
+        "at": 3
+      }
+    },
+    {
+      "name": "completion one millisecond early",
+      "history": [
+        "genesis",
+        "add",
+        "start",
+        "complete"
+      ],
+      "observations": {
+        "a5f54d080f0861137ec5aa68865443c3d5429519f5d99f74646f24d129bc873b": 1800000000000
+      },
+      "now": 1800259199999,
+      "expected": {
+        "ok": false,
+        "code": "recovery-wait",
+        "at": 3
+      }
+    },
+    {
+      "name": "shorter new wait does not shorten a pending wait",
+      "history": [
+        "genesis",
+        "add",
+        "start",
+        "shorterPolicy",
+        "completeAfterShortening"
+      ],
+      "observations": {
+        "a5f54d080f0861137ec5aa68865443c3d5429519f5d99f74646f24d129bc873b": 1800000000000
+      },
+      "now": 1800003600000,
+      "expected": {
+        "ok": false,
+        "code": "recovery-wait",
+        "at": 4
+      }
+    },
+    {
+      "name": "future trusted observation is invalid",
+      "history": [
+        "genesis",
+        "add",
+        "start"
+      ],
+      "observations": {
+        "a5f54d080f0861137ec5aa68865443c3d5429519f5d99f74646f24d129bc873b": 1800000000001
+      },
+      "expected": {
+        "ok": false,
+        "code": "invalid-recovery-observation",
+        "at": 2
+      }
+    },
+    {
+      "name": "unknownField",
+      "history": [
+        "genesis",
+        "unknownField"
+      ],
+      "expected": {
+        "ok": false,
+        "code": "invalid-entry",
+        "at": 1
+      }
+    },
+    {
+      "name": "unknownNestedField",
+      "history": [
+        "genesis",
+        "unknownNestedField"
+      ],
+      "expected": {
+        "ok": false,
+        "code": "invalid-entry",
+        "at": 1
+      }
+    },
+    {
+      "name": "reservedSiteScope",
+      "history": [
+        "genesis",
+        "reservedSiteScope"
+      ],
+      "expected": {
+        "ok": false,
+        "code": "invalid-entry",
+        "at": 1
+      }
+    },
+    {
+      "name": "browserPasskey",
+      "history": [
+        "genesis",
+        "browserPasskey"
+      ],
+      "expected": {
+        "ok": false,
+        "code": "invalid-entry",
+        "at": 1
+      }
+    },
+    {
+      "name": "badSiteOrder",
+      "history": [
+        "genesis",
+        "badSiteOrder"
+      ],
+      "expected": {
+        "ok": false,
+        "code": "invalid-entry",
+        "at": 1
+      }
+    },
+    {
+      "name": "missingPolicyField",
+      "history": [
+        "genesis",
+        "missingPolicyField"
+      ],
+      "expected": {
+        "ok": false,
+        "code": "invalid-entry",
+        "at": 1
+      }
+    },
+    {
+      "name": "noncanonicalSignature",
+      "history": [
+        "genesis",
+        "noncanonicalSignature"
+      ],
+      "expected": {
+        "ok": false,
+        "code": "invalid-entry",
+        "at": 1
+      }
+    },
+    {
+      "name": "signed v1 policy with allowBrowserApproval is refused",
+      "history": [
+        "genesis",
+        "browserApprovalPolicy"
+      ],
+      "expected": {
+        "ok": false,
+        "code": "invalid-entry",
+        "at": 1
+      }
+    }
+  ]
+}

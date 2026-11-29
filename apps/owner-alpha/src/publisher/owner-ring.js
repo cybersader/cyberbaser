@@ -1,0 +1,181 @@
+// I1: the publisher's ring authority. Candidate histories never supply a
+// trust anchor, a clock, or recovery observations. The checkpoint is kept out
+// of restores of the ordinary history directory.
+import { spawn } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
+import { constants } from 'node:fs';
+import { open, realpath } from 'node:fs/promises';
+import path from 'node:path';
+import { admitApproval, createNonceBook, signStatement } from '../../../../packages/signed-intent/src/index.js';
+import { ringEntryHash, verifyRing } from '../../../../packages/signed-intent/src/ring.js';
+import { OwnerAlphaError } from '../errors.js';
+import { APPROVAL_PROBLEMS, ensureOwnerDirectory, openOwnerState, readPrivate, writePrivate } from './owner-keys.js';
+
+export const RING_FILES = Object.freeze({ history: 'ring-history.json', checkpoint: 'ring-checkpoint.json' });
+const HASH = /^[0-9a-f]{64}$/u;
+const MAX_ENTRIES = 1024;
+const MAX_HISTORY_BYTES = 1024 * 1024;
+const EXPIRED = new Set(['expired', 'not-yet-valid', 'nonce-unknown-or-used']);
+const encloses = (parent, child) => child === parent || child.startsWith(`${parent}${path.sep}`);
+const isHash = (value) => typeof value === 'string' && HASH.test(value);
+const isTime = (value) => Number.isSafeInteger(value) && value >= 0;
+const approvalError = (code, reason) => new OwnerAlphaError(code, APPROVAL_PROBLEMS[code], { reason });
+const invalid = (reason) => approvalError('owner-approval-invalid', reason);
+const ringRefusal = (reason) => new OwnerAlphaError('owner-ring-refused', 'The gatekeeper did not accept that key ring.', { reason });
+const sameHead = (a, b) => a.ringId === b.ringId && a.hash === b.hash && a.seq === b.seq;
+
+function unsafe() {
+  throw new OwnerAlphaError('publisher-unsafe-owner-state', 'the ring requires separate, private history and checkpoint directories');
+}
+
+async function lock(file, uid, task) {
+  // The inherited file description owns the lock after flock exits. Closing
+  // the handle (including on process death) releases it, with no stale lock.
+  const handle = await open(file, constants.O_CREAT | constants.O_RDWR | constants.O_NOFOLLOW | constants.O_NONBLOCK, 0o600);
+  try {
+    const info = await handle.stat();
+    if (!info.isFile() || info.nlink !== 1 || info.uid !== uid || (info.mode & 0o7777) !== 0o600) unsafe();
+    const status = await new Promise((resolve, reject) => {
+      const child = spawn('flock', ['--exclusive', '--timeout', '10', '--conflict-exit-code', '75', '3'], {
+        stdio: ['ignore', 'ignore', 'ignore', handle.fd],
+      });
+      child.once('error', reject);
+      child.once('exit', resolve);
+    });
+    if (status !== 0) throw approvalError('owner-busy', 'ring-lock');
+    return await task();
+  } finally { await handle.close(); }
+}
+
+function validHistory(entries) {
+  return Array.isArray(entries) && entries.length > 0 && entries.length <= MAX_ENTRIES;
+}
+
+/** Used by the service and the administrator's signed-history import, not by the site app. */
+export async function createOwnerRing({ directory, checkpointDirectory, uid = process.getuid(), now = Date.now, random = randomBytes }) {
+  if (typeof directory !== 'string' || typeof checkpointDirectory !== 'string'
+    || encloses(directory, checkpointDirectory) || encloses(checkpointDirectory, directory)) unsafe();
+  await ensureOwnerDirectory(directory, uid);
+  await ensureOwnerDirectory(checkpointDirectory, uid);
+  if (await realpath(directory) !== directory || await realpath(checkpointDirectory) !== checkpointDirectory) unsafe();
+  const exclusive = (task) => lock(path.join(checkpointDirectory, 'lock'), uid, task);
+  const owner = await exclusive(async () => {
+    const state = await openOwnerState({ directory, uid, random });
+    // The publisher key must survive before we durably pin a ring to it.
+    const parent = await open(directory, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
+    try { await parent.sync(); } finally { await parent.close(); }
+    return state;
+  });
+  const publisher = owner.publisher;
+  const historyFile = path.join(directory, RING_FILES.history);
+  const checkpointFile = path.join(checkpointDirectory, RING_FILES.checkpoint);
+  const nonces = createNonceBook({ random });
+
+  async function readCheckpoint() {
+    const value = await readPrivate(checkpointFile, uid);
+    if (value === null) return null;
+    if (value?.v !== 1 || value.publisher !== publisher || !isHash(value.head?.ringId) || !isHash(value.head?.hash)
+      || !isTime(value.head?.seq) || !Array.isArray(value.observations) || value.observations.length > MAX_ENTRIES) unsafe();
+    const observations = new Map();
+    for (const entry of value.observations) {
+      if (!Array.isArray(entry) || entry.length !== 2 || !isHash(entry[0]) || !isTime(entry[1]) || observations.has(entry[0])) unsafe();
+      observations.set(...entry);
+    }
+    return { head: value.head, observations };
+  }
+
+  async function current() {
+    const checkpoint = await readCheckpoint();
+    const entries = await readPrivate(historyFile, uid);
+    if (checkpoint === null) throw invalid(entries === null ? 'ring-not-enrolled' : 'ring-checkpoint-missing');
+    if (entries === null) throw invalid('ring-history-missing');
+    if (!validHistory(entries)) throw invalid('ring-invalid-history');
+    const folded = await verifyRing(entries, { anchor: checkpoint.head, now: now(), recoveryObservations: checkpoint.observations });
+    if (!folded.ok) throw invalid(`ring-${folded.code}`);
+    if (!sameHead(checkpoint.head, folded.state.head)) throw invalid('ring-uncheckpointed');
+    const pending = folded.state.pendingRecovery;
+    if (pending !== null && !checkpoint.observations.has(pending.start)) throw invalid('ring-observation-missing');
+    return folded.state;
+  }
+
+  return Object.freeze({
+    publisher,
+    challenge: () => {
+      const issued = nonces.issue(now());
+      if (issued === null) throw approvalError('owner-busy', 'too-many-pending');
+      return { publisher, ...issued };
+    },
+    status: () => exclusive(async () => {
+      const state = await current().catch((error) => {
+        if (error.code === 'owner-approval-invalid') return null;
+        throw error;
+      });
+      return { publisher, identity: 'ring', devices: state?.devices.length ?? 0, recovery: state !== null,
+        enrollmentOpen: false, ...(state === null ? {} : { head: state.head, pendingRecovery: state.pendingRecovery }) };
+    }),
+    async list() {
+      const state = await exclusive(current);
+      const body = { v: 1, kind: 'owner-keys', publisher, at: now(), recovery: true,
+        keys: state.devices.map(({ keyId, type }) => ({ keyId, type, label: keyId.slice(0, 16), revokedAt: null })) };
+      return { body, signature: signStatement(body, owner.seed) };
+    },
+    enrollmentDisplay: async () => null,
+    ensureEnrollment: async () => null,
+    enroll: async () => { throw approvalError('owner-enrollment-closed', 'ring-bootstrap-is-administrative'); },
+    change: async () => { throw approvalError('owner-key-refused', 'use-signed-ring-history'); },
+    importHistory: (history, { pin = null } = {}) => {
+      if (!validHistory(history)) throw ringRefusal('invalid-history');
+      const source = JSON.stringify(history, null, 2);
+      if (Buffer.byteLength(source) + 1 > MAX_HISTORY_BYTES) throw ringRefusal('history-too-large');
+      const entries = JSON.parse(source);
+      return exclusive(async () => {
+        const checkpoint = await readCheckpoint();
+        if (checkpoint === null) {
+          if (!isHash(pin) || entries.length !== 1 || await readPrivate(historyFile, uid) !== null) throw ringRefusal('genesis-pin-required');
+          const legacy = await owner.owners();
+          if (legacy.keys.length !== 0) throw ringRefusal('legacy-keys-present');
+        } else if (pin !== null) throw ringRefusal('already-pinned');
+        const observedAt = now();
+        const observations = checkpoint?.observations ?? new Map();
+        const folded = await verifyRing(entries, { anchor: checkpoint?.head ?? null, now: observedAt, recoveryObservations: observations });
+        if (!folded.ok) throw ringRefusal(folded.code);
+        const { head, pendingRecovery } = folded.state;
+        if (checkpoint === null && head.ringId !== pin) throw ringRefusal('wrong-genesis-pin');
+        for (const entry of entries.slice((checkpoint?.head.seq ?? -1) + 1)) {
+          if (entry.kind === 'recovery-start') observations.set(await ringEntryHash(entry), observedAt);
+        }
+        // Durably advance the watermark first. A crash before updating the
+        // history pauses publishing; resubmitting the pinned history repairs it.
+        if (checkpoint === null || !sameHead(checkpoint.head, head)) {
+          await writePrivate(checkpointFile, { v: 1, publisher, head, observations: [...observations] }, { durable: true });
+        }
+        await writePrivate(historyFile, entries, { durable: true });
+        return { head, pendingRecovery };
+      });
+    },
+    admitPublish: (record, { remote, branch }) => exclusive(async () => {
+      if (record == null) throw approvalError('owner-approval-missing', 'missing');
+      const state = await current();
+      if (!state.policy.sites.includes(publisher)) throw invalid('ring-site-not-covered');
+      if (record.intent?.kind !== 'publish') throw invalid('intent-invalid');
+      // Only Ed25519 is available in I1. A claimed client unlock is not proof.
+      if (state.policy.approvalStrength !== 'device') throw invalid('ring-insufficient-strength');
+      const roster = new Map(state.devices.filter(({ type }) => type === 'ed25519')
+        .map((device) => [device.keyId, { ...device, may: ['publish'] }]));
+      const result = admitApproval({ intent: record.intent, approval: record.approval, roster, publisherId: publisher, nonces, now: now() });
+      if (!result.ok) throw approvalError(EXPIRED.has(result.code) ? 'owner-approval-expired' : 'owner-approval-invalid', result.code);
+      if (result.intent.target.remote !== remote || result.intent.target.branch !== branch) {
+        throw approvalError('owner-approval-mismatch', 'target');
+      }
+      return { ...result, ringHead: state.head };
+    }),
+    // Recheck under the checkpoint lock at the actual push. An import cannot
+    // report a removal applied while a push under the old head is in flight.
+    withPublish: (admitted, push) => exclusive(async () => {
+      if (!sameHead((await current()).head, admitted.ringHead)) throw invalid('ring-head-changed');
+      if (now() >= admitted.intent.expiresAt) throw approvalError('owner-approval-expired', 'expired');
+      return push();
+    }),
+    signStatement: (body) => signStatement(body, owner.seed),
+  });
+}

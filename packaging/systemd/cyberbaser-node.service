@@ -26,7 +26,7 @@ RuntimeDirectory=cyberbaser
 RuntimeDirectoryMode=0700
 BindPaths=/var/lib/cyberbaser-shared/workspace:/opt/cyberbaser/.workspace
 ReadWritePaths=/var/lib/cyberbaser /var/lib/cyberbaser-shared
-InaccessiblePaths=-/var/lib/cyberbaser-publisher
+InaccessiblePaths=-/var/lib/cyberbaser-publisher -/var/lib/cyberbaser-publisher-checkpoint
 @HARDENING@
 # Only user and network namespaces: a configured renderer builds in a fresh
 # network namespace with no network (/usr/bin/unshare --user --net).

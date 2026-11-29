@@ -6,7 +6,8 @@ import { startForgeControl } from '../src/publisher/forge-control.js';
 import { createMirror } from '../src/publisher/mirror.js';
 import { startPublisher } from '../src/publisher/server.js';
 import { issueEnrollmentCode, resetOwners } from '../src/publisher/owner-keys.js';
-import { startOwnerServices } from '../src/publisher/owner-services.js';
+import { requireEnforcedOwners, startOwnerServices } from '../src/publisher/owner-services.js';
+import { createOwnerRing } from '../src/publisher/owner-ring.js';
 import { qrMatrix } from '../src/qr.js';
 
 // A QR code drawn with half blocks, two modules per character row.
@@ -32,6 +33,7 @@ import { storeContextFromConfig } from '../src/store.js';
 // directory is the publisher's own state, given here, never read from the config.
 export async function runPublisherCli({ configFile, socketPath, repository, projectRoot = DEFAULT_OWNER_ALPHA_PROJECT_ROOT, socketGroup = null,
   forgeOptions = undefined, owners = null, signal = null }) {
+  requireEnforcedOwners(owners);
   const lifecycle = publisherLifecycle(signal);
   let publisher;
   try {
@@ -83,6 +85,7 @@ export async function saveTokenCli({ configFile, repository, input = process.std
 // here, before the node has any config.
 export async function runSetupForgeCli({ socketPath, stateDirectory, clientId, mirror = null, checkout = null, socketGroup = null,
   http = undefined, uid = process.getuid(), owners = null, signal = null }) {
+  requireEnforcedOwners(owners);
   const access = createGithubAppAccess({ clientId, stateDirectory, remoteUrl: null, ...(http === undefined ? {} : { http }) });
   const lifecycle = publisherLifecycle(signal);
   let control;
@@ -90,7 +93,7 @@ export async function runSetupForgeCli({ socketPath, stateDirectory, clientId, m
   try {
     const held = mirror === null ? null : await createMirror({ directory: mirror, uid, forgeAccess: access });
     control = await startForgeControl({ socketPath, forgeAccess: access, uid, socketGroup, mirror: held, starterCheckout: checkout,
-      starterSigned: owners !== null && (owners.mode ?? 'enforce') === 'enforce' });
+      starterSigned: owners !== null });
     ownerServices = owners === null ? null
       : await startOwnerServices({ owners, socketPath, uid, socketGroup, mirror: held, starterCheckout: checkout });
     if (!lifecycle.stopped()) process.stdout.write('owner-alpha publisher ready for setup\n');
@@ -122,6 +125,25 @@ export async function enrollCodeCli({ directory, reset = false, out = (line) => 
   }
   out('');
   return issued;
+}
+
+// Standard input is the public signed history only. The administrator obtains
+// the first pin independently from the installed client, not from the site app.
+export async function importOwnerRingCli({ directory, checkpointDirectory, pin = null, input = process.stdin,
+  out = (line) => process.stdout.write(`${line}\n`) }) {
+  let size = 0;
+  const chunks = [];
+  for await (const chunk of input) {
+    const bytes = Buffer.from(chunk);
+    size += bytes.length;
+    if (size > 1024 * 1024) throw new Error('ring history exceeds the input limit');
+    chunks.push(bytes);
+  }
+  const history = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks)));
+  const ring = await createOwnerRing({ directory, checkpointDirectory });
+  const { head } = await ring.importHistory(history, { pin });
+  out(`Accepted key ring ${head.ringId}, entry ${head.seq}.`);
+  return head;
 }
 
 if (import.meta.main && process.argv[2] === 'setup') {

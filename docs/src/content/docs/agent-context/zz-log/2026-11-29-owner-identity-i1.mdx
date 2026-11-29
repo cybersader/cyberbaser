@@ -1,0 +1,15 @@
+---
+title: Owner identity I1
+slug: agent-context/zz-log/2026-11-29-owner-identity-i1
+description: One opt-in native gatekeeper enforces the signed owner key ring.
+---
+
+I1 connects the [owner key ring](/cyberbaser/design/owner-identity/) to the gatekeeper that holds a site's forge credential. The gatekeeper checks the signed site list, current device membership and approval-strength floor, retains the existing exact Git-object check and nonce, and rechecks the ring head before the push under the same lock used by ring imports. Job, starter and bundle publishing all use the enforcing path. Native `--owner-ring` is a fresh-install flag; legacy lists and enrollment remain on existing installs. `report` cannot be selected by installed config or startup.
+
+The checkpoint stores the site's accepted head and first recovery observations, outside the ordinary publisher-history restore path. It is synced before history replacement, so an interrupted write or an older restored history pauses publishing rather than lowering the retained head. The clock is the gatekeeper's. A whole-host rollback including the protected checkpoint is outside this guarantee.
+
+First trust is an administrator pin of the client-generated genesis fingerprint. The installed-client bootstrap primitive makes a non-extractable device key and an offline recovery kit; only signed public history goes to the server. The fixture deliberately selects `device` strength. Existing Ed25519 only proves device possession, so the gate refuses both higher floors rather than trusting a self-reported unlock or pretending to enforce the default.
+
+**Evidence:** 79 tests passed in three consecutive express runs: 63 ring acceptance, legacy signed publishing, page bundles and config checks; 12 publisher-process checks; and four native service-plan checks. The new process fixture waited without pushing, then the real ring-enabled publisher pushed exactly one approved commit to a disposable local remote. Deterministic acceptance also covered the wrong site, removed signer, in-flight head change, insufficient strength, restart after history rollback, recovery observation across restart, public-only bootstrap, and installed report refusal. No live install, repository, TrueNAS app or production deployment was touched. The I0 vectors and wire format are unchanged.
+
+**Next:** add the installed-client bootstrap and approval ceremony and a suitable proof provider, then test ring adoption at a second site.

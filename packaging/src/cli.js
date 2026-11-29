@@ -44,7 +44,7 @@ Usage: cyberbaser <mode> [arguments]
 
 Run "cyberbaser <mode> --help" for one mode.`,
   node: 'Usage: cyberbaser node <config-file>\nRuns the owner node from one owner-only JSON config. Installed: runs as the "cyberbaser" account.',
-  publisher: 'Usage: cyberbaser publisher <config-file> <socket-path> <bare-repository> [--socket-group <group>]\n       cyberbaser publisher save-token <config-file> <owner/name>   (token on standard input)\n       cyberbaser publisher enroll-code | reset-owners   (as administrator: the first-device code, or start over)\nThe only process that holds forge credentials. Installed: runs as the "cyberbaser-publisher" account.',
+  publisher: 'Usage: cyberbaser publisher <config-file> <socket-path> <bare-repository> [--socket-group <group>]\n       cyberbaser publisher save-token <config-file> <owner/name>   (token on standard input)\n       cyberbaser publisher enroll-code | reset-owners   (administrator; legacy installs only)\n       cyberbaser publisher ring-site | ring-import [<genesis fingerprint>]   (administrator; ring installs only, public history on standard input)\nThe only process that holds forge credentials. Installed: runs as the "cyberbaser-publisher" account.',
   intake: 'Usage: cyberbaser intake --config <absolute-config-file>\nThe suggestion intake. The node starts it beside itself; it runs as the node account.',
   pair: 'Usage: cyberbaser pair <code or obsidian:// link> [--state <absolute new file>]\nPairs an agent on this machine with an owner node; confirm the four words on the owner screen.',
   install: `Usage: cyberbaser install [--yes] [--dry-run] [--quartz-seed <archive>] [--port <n>] [--github-client-id <id>] [--github-origin <url>] [--iroh-relay none|n0|<https url>|http://127.0.0.1:<port>/]
@@ -55,6 +55,7 @@ Creates the accounts "cyberbaser" (node) and "cyberbaser-publisher" (publisher),
 --reach: phone/agent ingress for first-run setup and the installed node (default: direct).
 --site private: the website is the node's own private site; nothing is deployed to the web.
 --managed-setup: experimental native fixture mode for a new install; setup invitations use private management only.
+--owner-ring: experimental native fixture mode for a fresh install; publishing requires a client-created key ring.
 --renderer: the site's own renderer, copied into the node's state and owned by the node account.`,
   uninstall: 'Usage: cyberbaser uninstall [--purge] [--yes] [--dry-run]\nStops and removes the services and program files. Keeps your data and accounts unless --purge.',
   status: 'Usage: cyberbaser status\nShows what is installed, which services run, and the local address.',
@@ -126,13 +127,29 @@ async function runPublisherWithGroup(args) {
 
 // Signed publish administration, as the publisher account. Root re-runs itself
 // as that account, so the files stay the publisher's own.
-async function runOwnerAdmin(args) {
-  const { LAYOUT } = await import('./platform/linux-systemd.js');
-  const directory = args[1] ?? LAYOUT.publisherOwners;
-  if (args.length > 2) { process.stderr.write(`${HELP.publisher}\n`); process.exitCode = 1; return; }
-  const { enrollCodeCli } = await import('../../apps/owner-alpha/bin/owner-alpha-publisher.js');
-  try { await enrollCodeCli({ directory, reset: args[0] === 'reset-owners' }); }
-  catch (error) { process.stderr.write(`no code issued${error?.code ? `: ${error.code}` : ''}\n`); process.exitCode = 1; }
+const OWNER_ADMIN = new Set(['enroll-code', 'reset-owners', 'ring-site', 'ring-import']);
+
+async function runOwnerAdmin([command, parameter, ...extra]) {
+  try {
+    const { LAYOUT, ownerRingInstalled } = await import('./platform/linux-systemd.js');
+    if (extra.length > 0 || (command === 'ring-site' && parameter !== undefined)) throw new Error('invalid owner arguments');
+    const ring = ownerRingInstalled();
+    if (ring !== command.startsWith('ring-')) throw new Error('wrong installed owner authority');
+    const { enrollCodeCli, importOwnerRingCli } = await import('../../apps/owner-alpha/bin/owner-alpha-publisher.js');
+    const ringOptions = { directory: LAYOUT.publisherOwners, checkpointDirectory: LAYOUT.publisherRingCheckpoint };
+    if (command === 'ring-site') {
+      const { createOwnerRing } = await import('../../apps/owner-alpha/src/publisher/owner-ring.js');
+      out((await createOwnerRing(ringOptions)).publisher);
+    } else if (command === 'ring-import') {
+      await importOwnerRingCli({ ...ringOptions, pin: parameter });
+    } else {
+      await enrollCodeCli({ directory: parameter ?? LAYOUT.publisherOwners, reset: command === 'reset-owners' });
+    }
+  } catch (error) {
+    const reason = error?.code === 'owner-ring-refused' ? error.details?.reason : error?.code;
+    process.stderr.write(`Owner administration refused${reason ? `: ${reason}` : ''}. Check the installed key authority and arguments.\n`);
+    process.exitCode = 1;
+  }
 }
 
 export async function main(argv) {
@@ -263,7 +280,7 @@ export async function main(argv) {
     process.exitCode = await syncPublisherConfig();
     return;
   }
-  if (mode === 'publisher' && ['enroll-code', 'reset-owners'].includes(args[0]) && process.getuid?.() === 0) {
+  if (mode === 'publisher' && OWNER_ADMIN.has(args[0]) && process.getuid?.() === 0) {
     // The administrator: run the same command as the publisher account.
     const { userEntry, groupEntry, DEFAULT_ACCOUNTS } = await import('./accounts.js');
     const account = userEntry(DEFAULT_ACCOUNTS.publisher);
@@ -291,7 +308,7 @@ async function guarded(mode, args) {
     return;
   }
   if (mode === 'publisher' && args.includes('--socket-group')) return runPublisherWithGroup(args);
-  if (mode === 'publisher' && ['enroll-code', 'reset-owners'].includes(args[0])) return runOwnerAdmin(args);
+  if (mode === 'publisher' && OWNER_ADMIN.has(args[0])) return runOwnerAdmin(args);
   return runEntry(mode, args);
 }
 

@@ -190,12 +190,14 @@ export async function createMirror({ directory, uid = process.getuid(), forgeAcc
       if (parseStarterPublishYml(bytes) === null) throw starterRefused();
       if (authorization !== null) await authorization.verifyCommit((args) => run(args, { objects: checked }), commit);
       const bound = await credential();
+      const push = () => run(['push', '--porcelain', '--no-follow-tags', '--recurse-submodules=no', '--no-verify', '--', bound.remoteUrl,
+        `${commit}:refs/heads/${fetched.branch}`], { objects: checked, credential: bound, encoding: 'utf8' }).catch(() => {
+        throw new OwnerAlphaError('github-unreachable', 'the starter publish.yml was not pushed');
+      });
       try {
         // Not forced: if the remote moved since the fetch, GitHub refuses it.
-        await run(['push', '--porcelain', '--no-follow-tags', '--recurse-submodules=no', '--no-verify', '--', bound.remoteUrl,
-          `${commit}:refs/heads/${fetched.branch}`], { objects: checked, credential: bound, encoding: 'utf8' });
-      } catch {
-        throw new OwnerAlphaError('github-unreachable', 'the starter publish.yml was not pushed');
+        if (authorization?.withPublish === undefined) await push();
+        else await authorization.withPublish(push);
       } finally {
         bound.password = null;
       }
@@ -238,11 +240,13 @@ export async function createMirror({ directory, uid = process.getuid(), forgeAcc
       await verifyBundleForPush({ git: (args) => run(args, { objects: checked }), head: fetched.head, commit,
         admitted: authorization.admitted });
       const bound = await credential();
-      try {
-        await run(['push', '--porcelain', '--no-follow-tags', '--recurse-submodules=no', '--no-verify', '--', bound.remoteUrl,
-          `${commit}:refs/heads/${fetched.branch}`], { objects: checked, credential: bound, encoding: 'utf8' });
-      } catch {
+      const push = () => run(['push', '--porcelain', '--no-follow-tags', '--recurse-submodules=no', '--no-verify', '--', bound.remoteUrl,
+        `${commit}:refs/heads/${fetched.branch}`], { objects: checked, credential: bound, encoding: 'utf8' }).catch(() => {
         throw new OwnerAlphaError('github-unreachable', 'the page was not pushed');
+      });
+      try {
+        if (authorization.withPublish === undefined) await push();
+        else await authorization.withPublish(push);
       } finally {
         bound.password = null;
       }

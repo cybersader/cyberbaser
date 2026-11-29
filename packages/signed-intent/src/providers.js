@@ -5,8 +5,10 @@
 import { createHash, createPublicKey, timingSafeEqual, verify } from 'node:crypto';
 import { acceptableEd25519PublicKey, ed25519PublicKeyObject, fromB64url } from './crypto.js';
 
+import { ED25519_APPROVAL_DOMAIN } from './signing-wire.js';
+
+export { ED25519_APPROVAL_DOMAIN };
 const ORDER = 2n ** 252n + 27742317777372353535851937790883648493n;
-export const ED25519_APPROVAL_DOMAIN = 'cyberbaser.publish-approval.ed25519.v1\n';
 const ED_DOMAIN = Buffer.from(ED25519_APPROVAL_DOMAIN, 'utf8');
 
 const refuse = (code) => Object.freeze({ ok: false, code });

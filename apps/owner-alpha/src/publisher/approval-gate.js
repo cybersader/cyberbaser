@@ -3,8 +3,8 @@
 // with the signed intent field by field, from Git objects alone.
 //
 // mode 'enforce': any problem refuses the push with a plain reason.
-// mode 'report':  the same checks run and are logged; the push goes ahead.
-//                 Only for rollout and tests; the installed publisher enforces.
+// mode 'report':  fixture only. Installed services cannot select it; a ring
+//                 gate cannot run with it even when directly constructed.
 import { checkCommit, receiptBody } from '../../../../packages/signed-intent/src/index.js';
 import { OwnerAlphaError } from '../errors.js';
 import { APPROVAL_PROBLEMS } from './owner-keys.js';
@@ -12,7 +12,8 @@ import { APPROVAL_PROBLEMS } from './owner-keys.js';
 export const APPROVAL_MODES = Object.freeze(['report', 'enforce']);
 
 export function createApprovalGate({ ownerKeys, mode = 'enforce', log = () => {}, now = Date.now }) {
-  if (!APPROVAL_MODES.includes(mode) || ownerKeys === null || typeof ownerKeys?.admitPublish !== 'function') {
+  if (!APPROVAL_MODES.includes(mode) || typeof ownerKeys?.admitPublish !== 'function'
+    || (mode === 'report' && typeof ownerKeys.withPublish === 'function')) {
     throw new TypeError('approval gate needs owner keys and a mode');
   }
   const report = (what, code) => log(`signed publish (report only): ${what}: ${code}`);
@@ -38,6 +39,7 @@ export function createApprovalGate({ ownerKeys, mode = 'enforce', log = () => {}
         if (mode === 'report') { report('commit', result.code); return; }
         throw new OwnerAlphaError('owner-approval-mismatch', APPROVAL_PROBLEMS['owner-approval-mismatch'], { reason: result.code });
       },
+      ...(typeof ownerKeys.withPublish === 'function' ? { withPublish: (push) => ownerKeys.withPublish(admitted, push) } : {}),
       receipt(pushed) {
         if (admitted === null) return null;
         const body = receiptBody({ intentDigest: admitted.digest, keyId: admitted.keyId, provider: admitted.provider,

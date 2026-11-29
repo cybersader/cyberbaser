@@ -1,4 +1,7 @@
 import { createOwnerKeys } from '../src/publisher/owner-keys.js';
+import { createOwnerRing } from '../src/publisher/owner-ring.js';
+import { createFirstOwnerRing } from '../../obsidian-cyberbaser/src/core/ring-bootstrap.js';
+import { b64url, ED25519_APPROVAL_DOMAIN, intentDigest } from '../../../packages/signed-intent/src/webcrypto.js';
 import { afterEach, expect, test } from 'bun:test';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
@@ -150,7 +153,7 @@ exec "$OA_REAL_GIT" "\${globals[@]}" "$@"
   const publisherRunner = path.join(root, 'start-publisher.mjs');
   await writeFile(publisherRunner, `import { runPublisherCli } from ${JSON.stringify(pathToFileURL(CLI).href)};
 await runPublisherCli({ configFile: process.argv[2], socketPath: process.argv[3], repository: process.argv[4], projectRoot: import.meta.dir,
-  owners: process.argv[5] ? { directory: process.argv[5], mode: 'enforce' } : null });
+  owners: process.argv[5] ? { directory: process.argv[5], checkpointDirectory: process.argv[6] } : null });
 `);
   const appRunner = path.join(root, 'start-app.mjs');
   const moduleUrl = (name) => JSON.stringify(pathToFileURL(path.join(APP, 'src', `${name}.js`)).href);
@@ -174,9 +177,10 @@ process.stdout.write(JSON.stringify({ result, credentialPresent: Object.hasOwn(p
     secret: `fixture-credential-${randomUUID()}` };
 }
 
-async function runPublisher(fx, { pushGate, owners = null } = {}) {
+async function runPublisher(fx, { pushGate, owners = null, checkpointDirectory = null } = {}) {
   const env = { ...fx.env, [SECRET_KEY]: fx.secret, ...(pushGate ? { OA_TEST_PUSH_GATE: pushGate } : {}) };
-  const child = launch([process.execPath, fx.publisherRunner, fx.configFile, fx.socketPath, fx.repository, ...(owners ? [owners] : [])],
+  const child = launch([process.execPath, fx.publisherRunner, fx.configFile, fx.socketPath, fx.repository,
+    ...(owners ? [owners] : []), ...(checkpointDirectory ? [checkpointDirectory] : [])],
     { cwd: fx.root, env });
   await waitUntil(() => {
     if (child.exit) throw new Error(`publisher exited before reporting readiness: ${child.stderr}`);
@@ -499,6 +503,30 @@ test('signed publish: waits for approval without pushing, then pushes exactly wh
   expect(signed.body).toMatchObject({ commit, keyId: 'phone', remoteHeadBefore: fx.baseCommit, remoteHeadAfter: commit });
   expect(pushed.ownerApproval.keyId).toBe('phone');
   expect(await pushes(fx)).toHaveLength(1);
+}, 20_000);
+
+test('ring-enabled publisher process pushes exactly one commit signed by the first ring device', async () => {
+  const fx = await fixture();
+  const owners = path.join(fx.root, 'owners');
+  const checkpointDirectory = path.join(fx.root, 'checkpoint');
+  const publisher = await runPublisher(fx, { owners, checkpointDirectory });
+  const ring = await createOwnerRing({ directory: owners, checkpointDirectory });
+  const jobId = 'OA-RING-SIGNED';
+  expect((await appResult(runApp(fx, jobId))).result.state).toBe('awaiting-approval');
+  expect(await pushes(fx)).toEqual([]);
+  const { publicHandoff, device } = await createFirstOwnerRing({ sites: [ring.publisher], approvalStrength: 'device' });
+  await ring.importHistory(publicHandoff.history, { pin: publicHandoff.fingerprint });
+  const phone = { keyId: device.keyId, publisher: ring.publisher, approve: (intent) => intent };
+  const commit = await committedCommit(fx, jobId);
+  const { intent } = await signPublish(phone, { socketPath: fx.socketPath, repository: fx.checkout, commit,
+    remote: fx.config.repository.remote.url, branch: fx.config.repository.branch });
+  const message = new Uint8Array([...new TextEncoder().encode(ED25519_APPROVAL_DOMAIN), ...await intentDigest(intent)]);
+  const signature = b64url(new Uint8Array(await crypto.subtle.sign('Ed25519', device.privateKey, message)));
+  await attachOwnerApproval({ context: fx.context, config: fx.config, jobId, record: { intent, approval: { type: 'ed25519', signature } } });
+  expect((await appResult(runApp(fx, jobId, { action: 'resume' }))).result.state).toBe('completed');
+  expect(await pushes(fx)).toHaveLength(1);
+  expect(await git(fx.remote, 'rev-parse', 'refs/heads/main')).toBe(commit);
+  expect(publisher.stdout).not.toContain('setup code');
 }, 20_000);
 
 test('signed publish: a node-forged approval never pushes and fails closed with a plain reason', async () => {

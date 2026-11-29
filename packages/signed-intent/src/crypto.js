@@ -2,6 +2,9 @@
 // recovery key. Pure: node:crypto only, no I/O, no clock reads.
 import { createHash, createHmac, createPrivateKey, createPublicKey, hkdfSync, sign, timingSafeEqual, verify } from 'node:crypto';
 import { canonicalJson, intentBytes } from './intent.js';
+import { enrollConfirmText, enrollProofText } from './signing-wire.js';
+
+export { ENROLL_CONFIRM_DOMAIN, ENROLL_PROOF_DOMAIN } from './signing-wire.js';
 
 const PKCS8_ED25519 = Buffer.from('302e020100300506032b657004220420', 'hex');
 const SPKI_ED25519 = Buffer.from('302a300506032b6570032100', 'hex');
@@ -16,8 +19,6 @@ const SMALL_ORDER = [
 ];
 
 export const STATEMENT_DOMAIN = 'cyberbaser.publisher-statement.v1';
-export const ENROLL_PROOF_DOMAIN = 'cyberbaser.enroll-proof.v1';
-export const ENROLL_CONFIRM_DOMAIN = 'cyberbaser.enroll-confirm.v1';
 export const RECOVERY_INFO = 'cyberbaser.recovery-key.v1';
 const CROCKFORD = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
 
@@ -76,17 +77,17 @@ export function verifyStatement(body, signature, publisherHex) {
 
 // Enrollment: the device proves it read the one-time code the publisher
 // showed, bound to the publisher's key and the device's own key record.
-function enrollMac(domain, secret, publisherHex, payload) {
-  return createHmac('sha256', secret).update(`${domain}\n${publisherHex}\n${payload}`, 'utf8').digest();
+function enrollMac(secret, text) {
+  return b64url(createHmac('sha256', secret).update(text, 'utf8').digest());
 }
 
 export function enrollProof(secret, publisherHex, key) {
-  return b64url(enrollMac(ENROLL_PROOF_DOMAIN, secret, publisherHex, canonicalJson(key)));
+  return enrollMac(secret, enrollProofText(publisherHex, key));
 }
 
 /** The publisher's answer, so the device knows the real publisher (not a node) holds the code. */
 export function enrollConfirm(secret, publisherHex, digestHex) {
-  return b64url(enrollMac(ENROLL_CONFIRM_DOMAIN, secret, publisherHex, digestHex));
+  return enrollMac(secret, enrollConfirmText(publisherHex, digestHex));
 }
 
 export function macEqual(left, right) {
