@@ -28,6 +28,7 @@ import {
   suggestionFormOrigin,
   verifyRetainedPublication as verifyRetainedPublicationDefault,
 } from './suggestions.js';
+import { removeTree } from './safe-remove.js';
 
 export const OWNER_SITE_SCHEMA_VERSION = 1;
 export const OWNER_SITE_ARTIFACT_TYPE = 'owner-alpha-site-manifest';
@@ -553,7 +554,7 @@ async function publishCandidate({ projectRoot, workspaceRoot, candidateSite, sit
       cause: error?.code ?? error?.message ?? 'unknown',
     });
   }
-  if (oldMoved) await rm(backupRoot, { recursive: true, force: false });
+  if (oldMoved) await removeTree(backupRoot, { force: false });
   return { replacedExisting: hadExisting };
 }
 
@@ -1076,9 +1077,9 @@ export async function rebuildOwnerSite({
     });
   } finally {
     if (!published) {
-      await rm(candidateSite, { recursive: true, force: true });
+      await removeTree(candidateSite);
     }
-    await rm(buildRoot, { recursive: true, force: true });
+    await removeTree(buildRoot);
   }
 }
 

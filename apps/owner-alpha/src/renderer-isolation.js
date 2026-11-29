@@ -1,7 +1,8 @@
 import { constants } from 'node:fs';
-import { access, lstat, mkdir, mkdtemp, rm } from 'node:fs/promises';
+import { access, lstat, mkdir, mkdtemp } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { removeTree } from './safe-remove.js';
 
 const installed = fileURLToPath(new URL('../../../libexec/render-offline', import.meta.url));
 const restrictedBin = fileURLToPath(new URL('../../../renderers/quartz-cyberbase/restricted-bin', import.meta.url));
@@ -49,6 +50,6 @@ export async function withIsolatedRenderer({ workspace, output, outputWriteRoot 
       CYBERBASER_RESTRICTED_RENDER: '1',
     });
   } finally {
-    await rm(scratch, { recursive: true, force: true });
+    await removeTree(scratch);
   }
 }

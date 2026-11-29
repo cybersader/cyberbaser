@@ -7,6 +7,7 @@ import { fail } from './errors.js';
 import { validatePrivateNetworkHttpOrigin } from './network.js';
 import { containerRendererIsolation, rendererLauncher, withIsolatedRenderer } from './renderer-isolation.js';
 import { readSiteFile } from './site-files.js';
+import { removeTree } from './safe-remove.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -252,6 +253,6 @@ export async function renderPinnedQuartz({ contentDir, outputDir, workspaceDir, 
       },
     };
   } finally {
-    await Promise.all([invocation, bootstrap].filter(Boolean).map((root) => rm(root, { recursive: true, force: true })));
+    await Promise.all([invocation, bootstrap].filter(Boolean).map((root) => removeTree(root)));
   }
 }

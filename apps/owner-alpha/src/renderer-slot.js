@@ -20,6 +20,7 @@ import {
   PROVENANCE_REPORT_FILE,
   readProvenanceReport,
 } from './quartz-renderer.js';
+import { removeTree } from './safe-remove.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -185,7 +186,7 @@ export function createConfiguredRenderer(renderer, { launcher } = {}) {
           stderr: String(error?.stderr ?? '').slice(-4_000),
         });
       } finally {
-        await rm(copy, { recursive: true, force: true });
+        await removeTree(copy);
       }
       return {
         renderer: identity.name,

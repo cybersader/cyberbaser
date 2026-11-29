@@ -20,7 +20,7 @@
 // renderer addresses pages differently: the preview answers
 // { refused: 'address-mismatch' } so the bundle is refused rather than signed
 // for an address the site will not have.
-import { lstat, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, mkdtemp, readdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { project as projectContent, verifyProjection } from '@cyberbaser/projection';
 import { addressFor, parseFrontmatter, readAddressStyle, renderSlug, select } from '@cyberbaser/publish';
@@ -31,6 +31,7 @@ import { copySiteOutput } from './site-files.js';
 import { verifyBytePreservingProjection } from './site.js';
 import { assertCheckoutReady } from './source.js';
 import { readBuiltSitePage, sitePageSlug } from './site-review-page.js';
+import { removeTree } from './safe-remove.js';
 
 const BUNDLE_ID_RE = /^bundle-[0-9a-f-]{36}$/u;
 const COMMIT_RE = /^[0-9a-f]{40}$/u;
@@ -141,7 +142,7 @@ export function createBundlePreview({ config, projectRoot, render = null, depend
       return await readBuiltSitePage({ siteRoot: site, slug, colorScheme, imageLimits: IMAGE_LIMITS,
         banner: { label: 'New page at', address: addition.address } });
     } finally {
-      await rm(root, { recursive: true, force: true });
+      await removeTree(root);
     }
   }
 

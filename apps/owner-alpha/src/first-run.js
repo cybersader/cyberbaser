@@ -12,7 +12,7 @@
 // a private repository.
 import { execFile, spawn } from 'node:child_process';
 import { constants } from 'node:fs';
-import { lstat, mkdir, open, readdir, readFile, rename, rm, stat } from 'node:fs/promises';
+import { lstat, mkdir, open, readdir, readFile, rename, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
@@ -26,6 +26,7 @@ import { handleForgeSetup } from './forge-setup.js';
 import { STARTER_COMMIT_MESSAGE, STARTER_PATH, starterPublishYml, validStarterFolder } from './starter-publish.js';
 import { handleDeviceRoutes, ownerHttpTools, pairFormHtml } from './server.js';
 import { READY_SCRIPT, READY_STYLE, readyCsp } from './setup-ready.js';
+import { removeTree } from './safe-remove.js';
 
 const exec = promisify(execFile);
 
@@ -322,7 +323,7 @@ export function createNotesPreparer({ state, directory, checkout = path.join(dir
     }
     if (await existingCopyMatches(fullName, wanted)) return;
     const temporary = path.join(path.dirname(checkout), `.notes-${Date.now().toString(36)}`);
-    await rm(checkout, { recursive: true, force: true });
+    await removeTree(checkout);
     try {
       await git(path.dirname(checkout), [...local, 'clone', '--quiet', '--no-local', '--no-tags', '--origin', 'origin', '--', source, temporary]);
       // The node's checkout always names the canonical remote, whatever it was copied from.
@@ -333,7 +334,7 @@ export function createNotesPreparer({ state, directory, checkout = path.join(dir
       await git(temporary, ['config', 'user.email', `${owner}@users.noreply.github.com`]);
       await rename(temporary, checkout);
     } finally {
-      await rm(temporary, { recursive: true, force: true });
+      await removeTree(temporary);
     }
   }
 

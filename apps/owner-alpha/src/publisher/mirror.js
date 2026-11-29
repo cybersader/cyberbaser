@@ -16,7 +16,7 @@
 // repository has none. Anything else is refused.
 import { randomBytes } from 'node:crypto';
 import { constants } from 'node:fs';
-import { chmod, copyFile, lstat, mkdir, mkdtemp, readdir, rm } from 'node:fs/promises';
+import { chmod, copyFile, lstat, mkdir, mkdtemp, readdir } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { OwnerAlphaError, fail } from '../errors.js';
@@ -24,6 +24,7 @@ import { STARTER_COMMIT_MESSAGE, STARTER_PATH, parseStarterPublishYml } from '..
 import { validFullName } from './forge-access.js';
 import { makeRunner, snapshotObjects } from './repository.js';
 import { verifyBundleForPush } from './bundle-publish.js';
+import { removeTree } from '../safe-remove.js';
 
 const OID = /^[0-9a-f]{40}$/u;
 const BRANCH = /^[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)*$/u;
@@ -93,7 +94,7 @@ export async function createMirror({ directory, uid = process.getuid(), forgeAcc
 
   // A different repository than the one held: start the mirror over.
   async function reset() {
-    await rm(directory, { recursive: true, force: true });
+    await removeTree(directory);
     await prepare();
   }
 
@@ -208,7 +209,7 @@ export async function createMirror({ directory, uid = process.getuid(), forgeAcc
       if (error instanceof OwnerAlphaError) throw error;
       throw starterRefused();
     } finally {
-      await rm(scratch, { recursive: true, force: true });
+      await removeTree(scratch);
     }
   }
 
@@ -257,7 +258,7 @@ export async function createMirror({ directory, uid = process.getuid(), forgeAcc
       if (error instanceof OwnerAlphaError) throw error;
       throw new OwnerAlphaError('owner-approval-mismatch', 'the page bundle was not published');
     } finally {
-      await rm(scratch, { recursive: true, force: true });
+      await removeTree(scratch);
     }
   }
 

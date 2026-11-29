@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { findFrontmatter } from '../../../packages/correction/src/frontmatter.js';
 import { applyOwnerChangeSet, validateChangeSetCorrection, proveChangeSetOutsideBytes } from './change-set-operation.js';
 import { TextDecoder } from 'node:util';
-import { cp, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises';
+import { cp, lstat, mkdir, mkdtemp, readFile, readdir, realpath, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { applyCorrection } from '@cyberbaser/correction';
@@ -16,6 +16,7 @@ import { fail, OwnerAlphaError } from './errors.js';
 import { deepFreeze } from './json.js';
 import { ownerPropertyEditsAllowed } from './operation.js';
 import { renderPinnedQuartz } from './quartz-renderer.js';
+import { removeTree } from './safe-remove.js';
 
 const UTF8_DECODER = new TextDecoder('utf-8', { fatal: true });
 const COPY_IGNORES = new Set(['.git', '.obsidian', '.trash', '.workspace', 'node_modules']);
@@ -802,7 +803,7 @@ export async function runPreApplyChecks({
   const createTemporaryRoot = dependencyOverrides.createTemporaryRoot
     ?? (() => mkdtemp(path.join(os.tmpdir(), 'cyberbaser-owner-alpha-checks-')));
   const cleanupTemporaryRoot = dependencyOverrides.cleanupTemporaryRoot
-    ?? ((root) => rm(root, { recursive: true, force: true }));
+    ?? ((root) => removeTree(root));
   const copy = dependencyOverrides.copyCheckout ?? copyCheckout;
   const render = rendererFunction(renderer);
 

@@ -1,10 +1,11 @@
 import { execFile } from 'node:child_process';
 import { constants } from 'node:fs';
-import { lstat, mkdir, mkdtemp, open, readFile, readdir, rm } from 'node:fs/promises';
+import { lstat, mkdir, mkdtemp, open, readFile, readdir } from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { fail } from '../errors.js';
 import { pushExactCommitFromBare } from '../git-publish.js';
+import { removeTree } from '../safe-remove.js';
 
 const exec = promisify(execFile);
 const OID = /^[0-9a-f]{40}$/u;
@@ -241,7 +242,7 @@ export async function createIsolatedPush({ repository, checkout, uid, environmen
       }
       return result;
     } finally {
-      await rm(scratch, { recursive: true, force: true });
+      await removeTree(scratch);
     }
   };
 }

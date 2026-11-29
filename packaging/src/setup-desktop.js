@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process';
 import { constants } from 'node:fs';
-import { access, mkdir, mkdtemp, open, rm } from 'node:fs/promises';
+import { access, mkdir, mkdtemp, open } from 'node:fs/promises';
 import path from 'node:path';
 import { dlopen, FFIType } from 'bun:ffi';
 import { privateDirectory, recordKey } from '../../apps/owner-alpha/src/setup-management.js';
@@ -9,6 +9,7 @@ import { startServerSetup } from './setup-session.js';
 import { tailscaleCheck } from './setup-transport.js';
 import { installServerRecord, loadPairedSetupRecords, readInstallerRecord } from './setup-record-install.js';
 import { discoverVaults } from './setup-vault.js';
+import { removeTree } from '../../apps/owner-alpha/src/safe-remove.js';
 
 export { loadPairedSetupRecords } from './setup-record-install.js';
 const TITLE = 'Cyberbaser';
@@ -21,6 +22,14 @@ function dialog(mode, text, buttons = []) {
   return launch('/usr/bin/zenity', [mode, `--title=${TITLE}`, '--no-markup', `--text=${text}`, ...buttons]);
 }
 const actions = (yes, no) => [`--ok-label=${yes}`, `--cancel-label=${no}`];
+// A reason for the log that can never carry a link, code or path: only a
+// short machine code survives, anything else is reduced to the error class.
+export function failureReason(error) {
+  const code = typeof error?.code === 'string' && /^[A-Za-z0-9_-]{1,64}$/u.test(error.code) ? error.code : null;
+  const message = typeof error?.message === 'string' && /^[a-z0-9-]{1,64}$/u.test(error.message) ? error.message : null;
+  return [message, code].filter(Boolean).join(' ') || (error?.name === 'Error' ? 'error' : String(error?.name ?? 'error').slice(0, 64));
+}
+const logFailure = (step, error) => process.stderr.write(`cyberbaser setup: ${step} failed: ${failureReason(error)}\n`);
 
 async function choose(records) {
   if (records.length === 1) return records[0];
@@ -101,7 +110,7 @@ async function authorizationBrowser(chromium, root, url, signal) {
     await run.exit;
   } finally {
     signal.removeEventListener('abort', abort);
-    await rm(directory, { recursive: true, force: true });
+    await removeTree(directory);
   }
 }
 
@@ -152,7 +161,7 @@ export async function desktopAddServer() {
     return false;
   } finally {
     await accessCheck?.close();
-    if (root) await rm(root, { recursive: true, force: true });
+    if (root) await removeTree(root);
   }
 }
 
@@ -213,7 +222,7 @@ export async function desktopServerSetup({ worker }) {
     directory = path.join(root, key);
     lock = await takeLock(root, key);
     if (!lock) { await focusExisting(directory); return; }
-    try { await privateDirectory(directory); await rm(directory, { recursive: true }); }
+    try { await privateDirectory(directory); await removeTree(directory, { force: false }); }
     catch (error) { if (error.code !== 'ENOENT') throw error; }
     await mkdir(directory, { mode: 0o700 });
     owned = true;
@@ -251,7 +260,8 @@ export async function desktopServerSetup({ worker }) {
           pendingDialog = dialog('--question', copy, actions('Reconnect', 'Close'));
           retry = await pendingDialog.exit === 0;
         }
-      } catch {
+      } catch (error) {
+        logFailure('open', error);
         if (!controller.signal.aborted) {
           pendingDialog = dialog('--question', 'Cyberbaser couldn’t verify and open this server. No weaker connection was tried. If the server changed, use the trusted installer to repair the record.',
             actions('Reconnect', 'Close'));
@@ -264,14 +274,15 @@ export async function desktopServerSetup({ worker }) {
         pendingDialog = null;
       }
     } while (retry && !stop.signal.aborted);
-  } catch {
+  } catch (error) {
+    logFailure('start', error);
     if (!stop.signal.aborted) await dialog('--error', 'Set up my server needs a supported local browser and a private runtime. Nothing was opened in your normal browser.').exit;
   } finally {
     process.removeListener('SIGINT', cancel);
     process.removeListener('SIGTERM', cancel);
     try {
       await stopFocus?.();
-      if (owned) await rm(directory, { recursive: true, force: true });
+      if (owned) await removeTree(directory);
     } finally { await lock?.close(); }
   }
 }

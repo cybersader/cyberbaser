@@ -26,6 +26,7 @@ import { DEFAULT_ACCOUNTS, INSTALL_RECORD, groupEntry, readInstallRecord, userEn
 import { resolveReach } from '../../../apps/owner-alpha/src/core/reach.js';
 import { CONTAINER_CONFIG } from './container-config.js';
 import { validEnrollUid } from '../../../apps/owner-alpha/src/publisher/owner-control.js';
+import { removeTree } from '../../../apps/owner-alpha/src/safe-remove.js';
 
 export const LAYOUT = Object.freeze({
   appRoot: '/opt/cyberbaser',
@@ -238,7 +239,7 @@ async function probeStagedRenderer(fresh, custom) {
       ...(custom ? ['/usr/bin/unshare', '--user', '--map-root-user', '--net', '--'] : []),
       launcher, workspace, output, '--', '/usr/bin/true']);
   } finally {
-    await rm(scratch, { recursive: true, force: true });
+    await removeTree(scratch);
   }
 }
 
@@ -284,10 +285,10 @@ async function installProgram(programPath, seed, { beforeSwap, custom }) {
     }
     if (exists(LAYOUT.appRoot)) await rename(LAYOUT.appRoot, previous);
     await rename(fresh, LAYOUT.appRoot);
-    await rm(previous, { recursive: true, force: true });
+    await removeTree(previous);
     return seedNote;
   } catch (error) {
-    await rm(fresh, { recursive: true, force: true });
+    await removeTree(fresh);
     throw error;
   }
 }
@@ -567,13 +568,13 @@ export async function uninstall(args, { programPath }) {
   systemctl('disable', '--now', ...UNITS);
   for (const unit of UNITS) await rm(path.join(LAYOUT.unitDir, unit), { force: true });
   systemctl('daemon-reload');
-  await rm(LAYOUT.appRoot, { recursive: true, force: true });
+  await removeTree(LAYOUT.appRoot);
   if (options.purge) {
     for (const target of [LAYOUT.nodeHome, LAYOUT.shared, LAYOUT.publisherHome,
-      ...(record.ownerRing === true ? [LAYOUT.publisherRingCheckpoint] : [])]) await rm(target, { recursive: true, force: true });
+      ...(record.ownerRing === true ? [LAYOUT.publisherRingCheckpoint] : [])]) await removeTree(target);
     for (const name of [ACCOUNTS.publisher, ACCOUNTS.node]) if (userEntry(name)) run('userdel', [name], { allowFail: true });
     if (groupEntry(ACCOUNTS.group)) run('groupdel', [ACCOUNTS.group], { allowFail: true });
-    await rm(LAYOUT.recordDir, { recursive: true, force: true });
+    await removeTree(LAYOUT.recordDir);
     say('Cyberbaser and all its data were removed.');
   } else {
     await writeRecord({ ...record, state: 'removed', removedAt: new Date().toISOString() });

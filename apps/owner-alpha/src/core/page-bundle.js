@@ -8,13 +8,14 @@
 // equal to the base. No ref moves, the working tree and every existing file
 // stay untouched, and the publisher re-checks the commit on its own.
 import { spawn } from 'node:child_process';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { bundleCandidates, validatePageBundle } from '../../../../packages/proposal/src/page-bundle.js';
 import { caseKey, fileSlug, lintPath, publicAddress, readAddressStyle, selectTree, slugKey } from '../../../../packages/publish/src/index.js';
 import { checkAsset, remoteImageEmbeds } from '../../../../packages/media-check/src/index.js';
 import { fail } from '../errors.js';
+import { removeTree } from '../safe-remove.js';
 
 export const BUNDLE_CODES = Object.freeze([
   'create-path-refused', 'selection-config-change-refused', 'create-path-exists', 'create-path-case-collision',
@@ -335,7 +336,7 @@ export async function buildBundleCommit({ git, checked, message, author, committ
     if (!OID.test(commit)) throw new Error('commit-tree');
     return commit;
   } finally {
-    await rm(scratch, { recursive: true, force: true });
+    await removeTree(scratch);
   }
 }
 

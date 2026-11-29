@@ -1,9 +1,10 @@
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp } from 'node:fs/promises';
 import path from 'node:path';
 import { exactKeys, isToken, PROOF_PATH, token, verifySetupProof } from '../../apps/owner-alpha/src/setup-management.js';
 import { bridgeStream, githubConnect, socketBridge } from './setup-browser.js';
 import { setupProviders, setupRecord } from './setup-transport.js';
 import { addComputerAction, isFresh } from './setup-pair-computer.js';
+import { removeTree } from '../../apps/owner-alpha/src/safe-remove.js';
 
 const seconds = (n) => n * 1000;
 
@@ -60,7 +61,7 @@ export async function verifyServerRecord(value, { runtime, providers = setupProv
     if (signal.aborted || proof.mode !== 'normal-ready') throw new Error('server-not-ready');
   } finally {
     try { await session?.close(); }
-    finally { await rm(directory, { recursive: true, force: true }); }
+    finally { await removeTree(directory); }
   }
   return record;
 }
@@ -88,7 +89,7 @@ export async function startServerSetup(value, { runtime, providers = setupProvid
     } finally {
       cancel.abort();
       try { await session?.close(); }
-      finally { try { await rm(directory, { recursive: true, force: true }); } finally { resolveDone(reason); } }
+      finally { try { await removeTree(directory); } finally { resolveDone(reason); } }
     }
   })();
   const abort = () => { if (gate) void close('cancelled').catch(() => {}); else cancel.abort(); };

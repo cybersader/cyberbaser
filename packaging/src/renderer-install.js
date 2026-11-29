@@ -11,8 +11,9 @@
 import { spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { lstatSync, readFileSync, readdirSync, readlinkSync, realpathSync } from 'node:fs';
-import { rename, rm } from 'node:fs/promises';
+import { rename } from 'node:fs/promises';
 import path from 'node:path';
+import { removeTree } from '../../apps/owner-alpha/src/safe-remove.js';
 
 export const RENDERER_NAME_RE = /^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/u;
 const MAX_FINGERPRINT = 64;
@@ -112,9 +113,9 @@ export async function installRenderer({ source, name, quartzCommit, fingerprint,
     if (after < 1) throw new Error('the renderer copy is empty');
     if (lstatSync(target, { throwIfNoEntry: false })) await rename(target, previous);
     await rename(stage, target);
-    await rm(previous, { recursive: true, force: true });
+    await removeTree(previous);
   } catch (error) {
-    await rm(stage, { recursive: true, force: true });
+    await removeTree(stage);
     throw error;
   }
   return Object.freeze({ name, directory: target, quartzCommit, fingerprint });
