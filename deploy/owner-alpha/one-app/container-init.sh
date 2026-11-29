@@ -26,8 +26,9 @@ record=/etc/cyberbaser/install.json
 [[ -f "$record" && ! -L "$record" && $(stat -c '%u:%g:%a:%h' "$record") == 0:0:644:1 ]] || fail 'Unsafe install record.'
 layout=$(mktemp /tmp/cyberbaser-layout.XXXXXX)
 trap 'rm -f -- "$layout"' EXIT
-jq -e --arg reachOverride "${CYBERBASER_CONTAINER_REACH:-}" '
-  select(type == "object" and ((keys - ["version","state","accounts","group","appRoot","port","publication","reach","irohRelay","github"]) == []))
+jq -e --arg reachOverride "${CYBERBASER_CONTAINER_REACH:-}" --arg mode "$1" '
+  select(type == "object" and ((keys - ["version","state","accounts","group","appRoot","port","publication","reach","irohRelay","github","managedSetup"]) == []))
+  | select((has("managedSetup") | not) or ($mode == "truenas-node" and .managedSetup == true))
   | select(.version == 1 and .state == "container" and .accounts == {node:"cyberbaser",publisher:"cyberbaser-publisher"}
     and .group == "cyberbaser-share" and .appRoot == "/opt/cyberbaser" and .publication == "private-site")
   | select(.port | type == "number" and . == floor and . >= 1024 and . <= 65533)
@@ -39,6 +40,7 @@ jq -e --arg reachOverride "${CYBERBASER_CONTAINER_REACH:-}" '
     configFile:"/var/lib/cyberbaser/config/owner-alpha.json", checkout:"/var/lib/cyberbaser-shared/notes/notes",
     mirror:"/var/lib/cyberbaser-shared/mirror/notes.git", clientId:null, publication,
     relay:(.irohRelay // "n0"), reach:(if $reachOverride != "" then $reachOverride else (.reach // "direct") end)}
+    + (if .managedSetup == true then {managedSetup:true} else {} end)
 ' "$record" > "$layout" || fail 'Invalid container install record.'
 reach=$(jq -r '.reach' "$layout")
 "$program" validate-reach "$reach" >/dev/null || fail 'Invalid reach in container install record.'

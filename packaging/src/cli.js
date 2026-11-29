@@ -162,7 +162,11 @@ export async function main(argv) {
         const { LAYOUT } = await import('./platform/linux-systemd.js');
         const { connectManagementSocket, provisionSetupIdentity, runSetupConnector } = await import('../../apps/owner-alpha/src/setup-management.js');
         const directory = path.join(LAYOUT.setup, 'management');
-        if (accountProblem('node') !== null || process.getuid() === 0) throw new Error('wrong-node-account');
+        const install = readInstallRecord();
+        if (accountProblem('node', { record: install }) !== null || process.getuid() === 0) throw new Error('wrong-node-account');
+        if (install?.state === 'container' && (install.managedSetup !== true || process.getuid() !== 65532 || process.getgid() !== 65530)) {
+          throw new Error('wrong-container-setup-profile');
+        }
         if (action === 'provision') out(JSON.stringify(await provisionSetupIdentity(directory)));
         else if (action === 'hold') {
           const stream = await connectManagementSocket(directory, 'service');
@@ -184,8 +188,12 @@ export async function main(argv) {
   if (mode === 'service-node') {
     // The installed node service: first-run setup until the config exists.
     const { nodeServiceArgs } = await import('./platform/linux-systemd.js');
-    const truenas = args.length === 1 && args[0] === '--truenas' && readInstallRecord()?.state === 'container';
-    if (!truenas && args.length !== 0) { process.exitCode = 2; return; }
+    const install = readInstallRecord();
+    const truenas = args.length === 1 && args[0] === '--truenas' && install?.state === 'container';
+    if (!truenas && (args.length !== 0 || (install?.state === 'container' && install.managedSetup === true))) {
+      process.exitCode = 2;
+      return;
+    }
     const next = nodeServiceArgs({ truenas });
     return guarded(next.mode, next.args);
   }

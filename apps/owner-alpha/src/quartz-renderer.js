@@ -199,6 +199,13 @@ export async function renderPinnedQuartz({ contentDir, outputDir, workspaceDir, 
       setupEnvironment.QUARTZ_OFFLINE = '1';
     }
     await mkdir(buildWorkspace, { mode: 0o700 });
+    // Managed rendering uses a disposable HOME, so it cannot see the node's
+    // Git config. Trust only the fixed, installer-verified seed here; the
+    // source bootstrap's temporary seed is already owned by this process.
+    if (setupEnvironment.QUARTZ_SEED_DIR === PINNED_QUARTZ_SEED_DIR) {
+      Object.assign(setupEnvironment, { GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'safe.directory',
+        GIT_CONFIG_VALUE_0: PINNED_QUARTZ_SEED_DIR });
+    }
     const reportEnvironment = await provenanceReportEnvironment(buildWorkspace, formEnvironment);
     const setup = await runFixed([SETUP_SCRIPT, quartzDir], {
       cwd: buildWorkspace,

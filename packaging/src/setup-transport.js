@@ -3,6 +3,7 @@ import { spawn } from 'node:child_process';
 import { writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { exactKeys, isToken } from '../../apps/owner-alpha/src/setup-management.js';
+import { TRUENAS_SETUP_PORT, trueNasSetupApp, trueNasSetupCommands } from './setup-truenas.js';
 
 const dnsName = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)*[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 const validPort = (v) => Number.isInteger(v) && v > 1023 && v < 65534;
@@ -15,7 +16,9 @@ export function setupRecord(value) {
   if (!exactKeys(value, 'version,name,id,publicKey,port,transport,app') || value.version !== 1
     || typeof value.name !== 'string' || !/^[\p{L}\p{N}][\p{L}\p{N} ._-]{0,63}$/u.test(value.name)
     || !isToken(value.id) || !/^MCowBQYDK2VwAyEA[A-Za-z0-9_-]{43}$/.test(value.publicKey)
-    || !validPort(value.port) || value.app !== 'native') throw new Error('invalid-setup-record');
+    || !validPort(value.port)) throw new Error('invalid-setup-record');
+  const app = value.app === 'native' ? value.app : trueNasSetupApp(value.app);
+  if (app !== 'native' && value.port !== TRUENAS_SETUP_PORT) throw new Error('invalid-truenas-setup-port');
   const t = value.transport;
   if (!t || !['ssh', 'tailscale-ssh'].includes(t.provider) || !hostKey(t.hostKey)
     || typeof t.login !== 'string' || !/^[a-z_][a-z0-9_-]{0,31}$/.test(t.login)) throw new Error('invalid-setup-route');
@@ -27,7 +30,7 @@ export function setupRecord(value) {
   } else if (!exactKeys(t, 'provider,tailnet,peer,hostKey,login,credential') || typeof t.tailnet !== 'string'
     || !dnsName.test(t.tailnet) || !t.tailnet.endsWith('.ts.net') || typeof t.peer !== 'string'
     || !/^[A-Za-z0-9]{8,64}$/.test(t.peer) || t.credential !== 'tailnet') throw new Error('invalid-tailnet-route');
-  return Object.freeze({ ...value, transport: Object.freeze({ ...t }) });
+  return Object.freeze({ ...value, app, transport: Object.freeze({ ...t }) });
 }
 
 export function tailscaleCheck(line) {
@@ -77,7 +80,7 @@ export async function selectTailscalePeer(route, signal, query = command) {
   const [address] = addresses;
   const { Node: node } = await query(['/usr/bin/tailscale', 'whois', '--json', address], signal);
   if (node?.StableID !== route.peer || node.Key !== peer.PublicKey || !node.Addresses?.includes(`${address}/32`)
-    || !node.Hostinfo?.SSH_HostKeys?.includes(route.hostKey)) throw new Error('wrong-tailnet-host-key');
+    || !Array.isArray(node.Hostinfo?.sshHostKeys) || !node.Hostinfo.sshHostKeys.includes(route.hostKey)) throw new Error('wrong-tailnet-host-key');
   return address;
 }
 
@@ -164,7 +167,8 @@ async function pinnedSession(route, address, port, directory, onCheck, signal, s
 
 export function setupProviders({ spawn, query, remote } = {}) {
   const connect = (record, address, port, { directory, onCheck, signal }) =>
-    pinnedSession(record.transport, address, port, directory, onCheck, signal, spawn, remote);
+    pinnedSession(record.transport, address, port, directory, onCheck, signal, spawn,
+      record.app === 'native' ? remote : trueNasSetupCommands(record.app));
   return Object.freeze({
     ssh: { connect: (record, options) => connect(record, record.transport.host, record.transport.port, options) },
     'tailscale-ssh': { async connect(record, options) {

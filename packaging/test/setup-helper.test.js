@@ -328,12 +328,16 @@ test('Tailscale peer and advertised pin must agree; only the exact approval URL 
   const ip = '100.65.10.20';
   const status = { BackendState: 'Running', CurrentTailnet: { MagicDNSSuffix: route.tailnet }, Peer: {
     abc: { ID: route.peer, Online: true, TailscaleIPs: [ip], PublicKey: 'nodekey:fixture' } } };
-  const whois = { Node: { StableID: route.peer, Key: 'nodekey:fixture', Addresses: [`${ip}/32`], Hostinfo: { SSH_HostKeys: [route.hostKey] } } };
+  const whois = { Node: { StableID: route.peer, Key: 'nodekey:fixture', Addresses: [`${ip}/32`], Hostinfo: { sshHostKeys: [route.hostKey] } } };
   const query = async ([, operation]) => operation === 'status' ? status : whois;
   expect(await selectTailscalePeer(route, null, query)).toBe(ip);
   await expect(selectTailscalePeer({ ...route, peer: 'otherPeer' }, null, query)).rejects.toThrow();
   await expect(selectTailscalePeer({ ...route, tailnet: 'other.ts.net' }, null, query)).rejects.toThrow();
   await expect(selectTailscalePeer({ ...route, hostKey: 'other key' }, null, query)).rejects.toThrow();
+  for (const bad of [{}, { SSH_HostKeys: [route.hostKey] }, { sshHostKeys: route.hostKey }]) {
+    const badQuery = async ([, op]) => op === 'status' ? status : { Node: { ...whois.Node, Hostinfo: bad } };
+    await expect(selectTailscalePeer(route, null, badQuery)).rejects.toThrow('wrong-tailnet-host-key');
+  }
   expect(tailscaleCheck('  https://login.tailscale.com/a/abcd1234  ')).toBe('https://login.tailscale.com/a/abcd1234');
   for (const url of ['https://login.tailscale.com/a/a', 'https://login.tailscale.com:443/a/abcd1234',
     'https://not-login.tailscale.com/a/abcd1234', 'https://x@login.tailscale.com/a/abcd1234',
@@ -354,7 +358,7 @@ test('Tailscale peer and advertised pin must agree; only the exact approval URL 
       return { child, done };
     } });
     let accepted = false;
-    const pending = providers['tailscale-ssh'].connect({ transport: route }, { directory: scratch, signal: controller.signal,
+    const pending = providers['tailscale-ssh'].connect({ app: 'native', transport: route }, { directory: scratch, signal: controller.signal,
       onCheck: (link) => checks.push(link) }).then((session) => { accepted = true; return session; });
     await until(() => child, 'fake Tailscale process');
     child.stderr.write('https://login.tailscale.com/a/abcd');

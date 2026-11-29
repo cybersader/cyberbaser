@@ -1,0 +1,8 @@
+---
+title: The desktop helper can verify the appliance's SSH host key
+description: Live read-only Tailscale peer-selection and SSH evidence, the field-name correction, and what remains unverified about remote setup.
+---
+
+The first live peer check refused the expected server. The fixture called the host-key field `SSH_HostKeys`; the installed Tailscale CLI emits `Node.Hostinfo.sshHostKeys` in `whois --json`. Corrected the provider and fixture, retaining exact pinned-key matching and rejecting an absent field, the fixture-only spelling, or a string instead of an array. The focused test passed with 20 assertions.
+
+The corrected provider then verified the real peer using the existing saved SSH host-key pin. A separate read-only `tailscale ssh` invocation reached the expected Linux account and hostname on the existing appliance and exited successfully without requesting a new sign-in. Neither check opened a port forward, issued a setup invitation, inspected application data or changed the installation. This is not proof of an interactive re-check, a passkey ceremony, or the desktop helper speaking to the installed TrueNAS app. The running appliance is already configured; do not reset it to manufacture first-run evidence.

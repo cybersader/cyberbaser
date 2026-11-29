@@ -4,6 +4,7 @@
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <linux/audit.h>
 #include <linux/filter.h>
 #include <linux/landlock.h>
@@ -70,12 +71,40 @@ static int add_path(int ruleset, int fd, uint64_t access) {
     return syscall(SYS_landlock_add_rule, ruleset, LANDLOCK_RULE_PATH_BENEATH, &path, 0U);
 }
 
+// systemd RestrictSUIDSGID=yes makes openat2 return ENOSYS. Under that
+// profile, walk from a pinned root, opening each directory without following
+// links. No relative path or upward traversal is allowed in this fallback.
+static int open_directory_components(const char *dir) {
+    const int flags = O_PATH | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC;
+    int fd = open("/", flags);
+    if (fd < 0) return -1;
+    for (const char *part = dir + 1; *part;) {
+        const size_t length = strcspn(part, "/");
+        if (length == 0 || length > NAME_MAX || (part[0] == '.' &&
+                (length == 1 || (length == 2 && part[1] == '.')))) {
+            close(fd);
+            return -1;
+        }
+        char name[NAME_MAX + 1];
+        memcpy(name, part, length);
+        name[length] = '\0';
+        const int next = openat(fd, name, flags);
+        close(fd);
+        if (next < 0) return -1;
+        fd = next;
+        part += length;
+        if (*part == '/') part++;
+    }
+    return fd;
+}
+
 static int writable_tree(int ruleset, const char *dir, uint64_t access) {
     if (dir[0] != '/' || dir[1] == '\0') return -1;
     // Refuse all symlink components, not merely the final component. Hold the
     // opened inode while adding the rule instead of looking up the path again.
     struct open_how how = { .flags = O_PATH | O_DIRECTORY | O_CLOEXEC, .resolve = RESOLVE_NO_SYMLINKS };
     int fd = syscall(SYS_openat2, AT_FDCWD, dir, &how, sizeof(how));
+    if (fd < 0 && errno == ENOSYS) fd = open_directory_components(dir);
     if (fd < 0) return -1;
     int result = add_path(ruleset, fd, access);
     close(fd);

@@ -138,7 +138,10 @@ export async function runBrowserWorker({ directory, port, chromium }) {
     `--proxy-server=http://127.0.0.1:${loops.proxyPort}`, '--disable-extensions', '--disable-sync',
     '--disable-background-networking', '--disable-crash-reporter', '--disable-dev-shm-usage', '--no-first-run', '--no-default-browser-check',
     '--disable-session-crashed-bubble', '--password-store=basic', 'about:blank'],
-  { stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe'] });
+  // Chromium can initialize platform state (including Crashpad) before it
+  // reads the nominated user-data directory. Keep that state private too.
+  { env: { ...process.env, XDG_CONFIG_HOME: path.join(profile, 'config') },
+    stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe'] });
   browser.on('error', () => {});
   const ended = new Promise((resolve) => browser.once('close', resolve));
   let sequence = 0, buffer = '', attached;

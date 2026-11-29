@@ -596,7 +596,7 @@ export async function status() {
 export function nodeServiceArgs({ truenas = false } = {}) {
   const record = readInstallRecord();
   return existsSync(LAYOUT.config)
-    ? { mode: 'node', args: [LAYOUT.config, ...(!truenas && record?.managedSetup === true
+    ? { mode: 'node', args: [LAYOUT.config, ...(record?.managedSetup === true
       ? ['--managed-setup', path.join(LAYOUT.setup, 'management'), String(record.port)] : [])] }
     : { mode: 'setup', args: [LAYOUT.setup, String(record?.port ?? DEFAULT_PORT), LAYOUT.publisherSocket,
       truenas ? `${LAYOUT.nodeRun}/layout.json` : LAYOUT.layoutFile] };
