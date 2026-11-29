@@ -489,6 +489,24 @@ export function createOwnerCommands({
       const { intent, approval } = closedInput(input, 'intent', ['approval']);
       return approvals.enroll({ intent, approval });
     }, { preserveCode: true }),
+    readOwnerRing: command(signingGrant, 'ring-unavailable', async (input) => {
+      const request = closedInput(input, 'challenge', ['nonce']);
+      try { return await approvals.ringView(request); }
+      catch (error) {
+        if (error?.code === 'owner-approval-expired') fail('ring-approval-stale', 'the current key ring requires a new approval challenge');
+        fail('ring-unavailable', 'the gatekeeper did not return a key ring');
+      }
+    }),
+    readOwnerRingPage: command(signingGrant, 'ring-unavailable', async (input) => {
+      const request = closedInput(input, 'head', ['offset']);
+      try { return await approvals.ringPage(request); }
+      catch { fail('ring-unavailable', 'the gatekeeper did not return this key ring page'); }
+    }),
+    updateOwnerRing: command(signingGrant, 'ring-update-refused', async (input) => {
+      const request = closedInput(input, 'entry');
+      try { return await approvals.ringUpdate(request); }
+      catch { fail('ring-update-refused', 'the gatekeeper refused this key ring change'); }
+    }),
     listApprovals: command(signingGrant, 'approval-not-found', async (input) => {
       if (closedInput(input, 'waiting').waiting !== true) fail('invalid-command-input', 'waiting must be true');
       return { waiting: await approvals.list() };

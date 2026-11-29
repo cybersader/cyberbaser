@@ -13,7 +13,9 @@ import { ownerRequest } from '../../owner-alpha/src/publisher/owner-control.js';
 import { startOwnerServices } from '../../owner-alpha/src/publisher/owner-services.js';
 import { issueEnrollmentCode } from '../../owner-alpha/src/publisher/owner-keys.js';
 import { createJobApprovals } from '../../owner-alpha/src/core/job-approvals.js';
-import { gitIn } from '../../owner-alpha/src/signed-publish.js';
+import { describePublish, gitIn, publishIntent as intentForGit } from '../../owner-alpha/src/signed-publish.js';
+import { DEFAULT_RING_POLICY } from '../../../packages/signed-intent/src/ring.js';
+import { signRingEntry } from '../src/core/ring-bootstrap.js';
 import { createOwnerCommands } from '../../owner-alpha/src/core/commands.js';
 import { openDeviceStore } from '../../owner-alpha/src/core/device-store.js';
 import * as nodePairing from '../../owner-alpha/src/core/pairing.js';
@@ -461,3 +463,140 @@ test('relay: the node refuses requests whose bytes disagree with the intent, and
     .toThrow(expect.objectContaining({ code: 'approval-mismatch' }));
   expect(new NodeError('refused', 'approval-mismatch').reason).toBe('approval-mismatch');
 });
+
+
+test('installed ring: bootstrap, compare four words, approve exact Git bytes with local unlock, and remove a device', async () => {
+  const example = await Bun.file(new URL('../../owner-alpha/owner-alpha.example.json', import.meta.url)).json();
+  const root = await tempDir();
+  const checkout = path.join(root, 'vault');
+  await mkdir(checkout);
+  const git = (...args) => execFileSync('git', ['-C', checkout, '-c', 'commit.gpgSign=false', ...args]).toString().trim();
+  git('init', '-q', '--initial-branch=main');
+  git('config', 'user.name', 'Owner');
+  git('config', 'user.email', 'owner@example.invalid');
+  const before = Buffer.from('# Garden\n\nWater daily.\n');
+  const after = Buffer.from('# Garden\n\nWater weekly.\n');
+  await writeFile(path.join(checkout, 'garden.md'), before);
+  git('add', '-A'); git('commit', '-q', '-m', 'base');
+  await writeFile(path.join(checkout, 'garden.md'), after);
+  git('add', '-A'); git('commit', '-q', '-m', 'Edit garden.md');
+  const commit = git('rev-parse', 'HEAD');
+  const config = validateOwnerAlphaConfig({ ...example, repository: { ...example.repository, checkout } });
+  const target = { remote: config.repository.remote.url, branch: config.repository.branch };
+  const description = await describePublish({ git: gitIn(checkout), commit, ...target });
+  const ipc = path.join(root, 'ipc');
+  await mkdir(ipc, { mode: 0o700 });
+  const socketPath = path.join(ipc, 'publisher.sock');
+  const service = await startOwnerServices({ owners: { directory: path.join(root, 'owners'), checkpointDirectory: path.join(root, 'checkpoint') }, socketPath });
+  cleanup.push(() => service.close());
+  const publisher = service.ownerKeys.publisher;
+  const approvals = createApprovalRelay({ publisher: publisherSigningFromSocket({ socketPath, ownerRequest }) });
+  const offer = async () => approvals.request({
+    intent: intentForGit({ challenge: await approvals.challenge(), keyId: 'signing-device', description }), askedBy: 'Your node',
+    files: [{ path: 'garden.md', before: before.toString('base64'), after: after.toString('base64') }],
+  });
+
+  const store = await openDeviceStore({ directory: path.join(root, 'devices'), ownerId: config.owner.identity, parentDirectory: root });
+  const pairing = nodePairing.createPairingManager({ ownerId: config.owner.identity, store });
+  const endpoint = await bindEndpoint({ secretKey: randomBytes(32), relay: 'none', bindAddress: '127.0.0.1:0', alpns: [CMD_ALPN, PAIR_ALPN] });
+  const nodeId = endpoint.id().toString();
+  const verifier = createDevicePrincipalAdapter({ registry: store.registry, audience: irohAudience(nodeId), requireChannelBinding: true });
+  const commands = createOwnerCommands({ config, devicePrincipalAdapter: verifier, approvals });
+  const carrier = startIrohCarrier({ endpoint, commands, verifier, pairing, relay: 'none' });
+  pairing.attachNode({ nodeId, ticket: carrier.ticket });
+  cleanup.push(() => carrier.close());
+
+  const make = (ringScope) => {
+    const unlocks = [];
+    const ringStore = memoryBackend();
+    const options = { client: createNodeClient({ carrier: nodeBindingsCarrier() }), store: createDeviceStore(memoryBackend(), ringScope),
+      ringStore, ringScope, tapGate: testGate(), unlock: async (purpose) => { unlocks.push(purpose); return true; } };
+    return { unlocks, ringStore, options, device: createController(options) };
+  };
+  const phone = make('vault:ring-phone');
+  const tablet = make('vault:ring-tablet');
+  await pairedDevice({ pairing, controller: phone.device, access: 'full' });
+  await pairedDevice({ pairing, controller: tablet.device, access: 'full' });
+  const first = await phone.device.ring.bootstrap(publisher, finger());
+  const { publicHandoff: { history, fingerprint }, recoveryKit } = first;
+  expect(phone.unlocks).toEqual(['create your Cyberbaser key ring']);
+  expect(history[0].body.policy).toEqual({ ...DEFAULT_RING_POLICY, sites: [publisher] });
+  expect(phone.ringStore.map.get(phone.options.ringScope).device.privateKey.extractable).toBe(false);
+  expect(await phone.device.signingDevice()).toBeNull();
+  expect(recoveryKit.length).toBeGreaterThan(40);
+  expect(JSON.stringify([...phone.ringStore.map.values(), first.publicHandoff])).not.toContain(recoveryKit);
+  await expect(phone.device.ring.bootstrap(publisher, finger())).rejects.toMatchObject({ reason: 'ring-already-configured' });
+  await expect(service.ownerKeys.importHistory(history)).rejects.toMatchObject({ details: { reason: 'genesis-pin-required' } });
+  await service.ownerKeys.importHistory(history, { pin: fingerprint });
+  expect((await phone.device.ring.refresh()).active).toBe(true);
+  expect((await phone.device.ring.identity()).handoff).toBeNull();
+
+  const invitation = await tablet.device.ring.beginJoin({ publisher, fingerprint });
+  expect(invitation.words).toHaveLength(4);
+  expect(await tablet.device.ring.joinCode()).toEqual(invitation);
+  expect((await tablet.device.ring.refresh()).active).toBe(false);
+  await expect(phone.device.ring.add(invitation.code, Array(4).fill('wrong').join(' '), finger())).rejects.toMatchObject({ reason: 'ring-words-mismatch' });
+  expect((await service.ownerKeys.status()).devices).toBe(1);
+  await expect(phone.device.ring.remove(history[0].signer, finger())).rejects.toMatchObject({ reason: 'ring-last-device' });
+  const added = await phone.device.ring.add(invitation.code, invitation.words.join(' '), finger());
+  expect(added.state.devices).toHaveLength(2);
+  expect((await tablet.device.ring.refresh()).active).toBe(true);
+  expect(await tablet.device.ring.joinCode()).toBeNull();
+
+  const waiting = await offer();
+  for (const [extra, reason, tap] of [
+    [{ tapGate: null }, 'ring-unlock-unavailable', finger()],
+    [{ unlock: null }, 'ring-unlock-unavailable', finger()],
+    [{ unlock: async () => false }, 'ring-unlock-not-confirmed', finger()],
+    [{}, 'tap-required', { isTrusted: true }],
+  ]) {
+    const unable = createController({ ...tablet.options, ...extra });
+    const preview = await unable.readApproval(waiting.requestId);
+    expect(preview.ringPolicy.requireLocalUnlock).toBe(true);
+    await expect(unable.approve(preview, tap)).rejects.toMatchObject({ reason });
+    expect((await tablet.device.waitingApprovals()).map(({ requestId }) => requestId)).toContain(waiting.requestId);
+  }
+  const { intent: waitingIntent } = approvals.read({ requestId: waiting.requestId });
+  const oldProof = await ownerRequest({ socketPath, op: 'ring-view', challenge: Buffer.alloc(32).toString('base64url'), nonce: waitingIntent.nonce });
+  const replayed = createController({ ...tablet.options, random: (size) => new Uint8Array(size).fill(1), client: {
+    request: (pairing, name, payload) => name === 'readOwnerRing' ? Promise.resolve(oldProof)
+      : tablet.options.client.request(pairing, name, payload),
+  } });
+  await expect(replayed.readApproval(waiting.requestId)).rejects.toMatchObject({ reason: 'ring-unverified' });
+  const prepared = await tablet.device.readApproval(waiting.requestId);
+  expect(prepared.summary.files[0].preview.filter(({ kind }) => kind === 'added')).toEqual([{ kind: 'added', text: 'weekly.' }]);
+  await expect(tablet.device.approve({ ...prepared }, finger())).rejects.toMatchObject({ reason: 'approval-invalid' });
+  await tablet.device.approve(prepared, finger());
+  const signed = await waiting.result;
+  const tabletId = (await tablet.device.ring.identity()).keyId;
+  expect(signed.intent.keyId).toBe(tabletId);
+  const admitted = await service.gate.authorize(signed, target);
+  await admitted.verifyCommit(gitIn(checkout), commit);
+  expect(tablet.unlocks).toEqual(['approve this Cyberbaser publish']);
+
+  const beforeRemoval = await offer();
+  const stale = await tablet.device.readApproval(beforeRemoval.requestId);
+  const removed = await phone.device.ring.remove(tabletId, finger());
+  expect(removed.state.devices.map(({ keyId }) => keyId)).toEqual([history[0].signer]);
+  await expect(tablet.device.approve(stale, finger())).rejects.toMatchObject({ reason: 'ring-approval-stale' });
+  expect(tablet.unlocks).toHaveLength(1);
+  const afterRemoval = await offer();
+  await expect(tablet.device.readApproval(afterRemoval.requestId)).rejects.toMatchObject({ reason: 'ring-device-inactive' });
+  expect((await tablet.device.ring.refresh()).active).toBe(false);
+  expect(phone.unlocks).toEqual(['create your Cyberbaser key ring', 'add a Cyberbaser device', 'remove a Cyberbaser device']);
+
+  // The gatekeeper consumes the signed setting, not a client flag. A genuine
+  // policy change to false permits a tap without an OS unlock.
+  const { device: signer } = phone.ringStore.map.get(phone.options.ringScope);
+  const { entries } = await ownerRequest({ socketPath, op: 'ring-page', head: removed.state.head.hash, offset: 0 });
+  const policy = { ...removed.state.policy, requireLocalUnlock: false };
+  const entry = await signRingEntry({ v: 1, ringId: fingerprint, seq: 3, prev: removed.state.head.hash, kind: 'policy',
+    signer: signer.keyId, body: policy }, signer.privateKey);
+  await service.ownerKeys.importHistory([...entries, entry]);
+  const allowed = createController({ ...phone.options, unlock: null });
+  const changed = await offer();
+  const relaxed = await allowed.readApproval(changed.requestId);
+  expect(relaxed.ringPolicy.requireLocalUnlock).toBe(false);
+  await allowed.approve(relaxed, finger());
+  await (await service.gate.authorize(await changed.result, target)).verifyCommit(gitIn(checkout), commit);
+}, 90_000);

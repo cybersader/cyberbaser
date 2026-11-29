@@ -6,6 +6,7 @@ import {
 import { statusFor, textDigests } from './status.js';
 import { draftPublishPlan, newPageProblem, notePublicStatus, withDraftOff, withFirstPublishDates } from './new-page.js';
 import { fromBase64, hex, sha256, toBase64 } from './wire.js';
+import { createOwnerRingClient } from './owner-ring.js';
 import { createTapGate, TapRequired } from './tap.js';
 
 export const STAGE_CHUNK_BYTES = 256 * 1024;
@@ -39,6 +40,25 @@ const MESSAGES = Object.freeze({
   'enroll-publisher-mismatch': 'The answer did not come from your publisher. This device was not set up to approve.',
   'not-paired': 'Pair this device with your node first.',
   'not-enrolled': 'This device is not set up to approve publishing yet.',
+  'ring-not-configured': 'Set up this device in Owner key ring first.',
+  'ring-already-configured': 'This device already has a key for a ring. Open Owner key ring to continue.',
+  'ring-pin-invalid': 'Enter the full gatekeeper identity and, when joining, the full key ring fingerprint.',
+  'ring-unverified': "This device couldn't verify the current key ring. Nothing was signed.",
+  'ring-unavailable': 'The key ring is not reachable. Nothing was signed.',
+  'ring-approval-stale': 'The key ring changed or this approval expired. Open a new approval.',
+  'ring-site-not-covered': 'Your key ring does not let this device publish to this site.',
+  'ring-device-inactive': 'This device is not in the current key ring.',
+  'ring-unlock-unavailable': 'Your key ring requires a local unlock. This app cannot ask for one on this device. Nothing was signed.',
+  'ring-unlock-not-confirmed': 'Local unlock was not confirmed. Nothing was signed.',
+  'ring-proven-unlock-required': 'Your key ring requires proven unlock. This app cannot provide it yet. Nothing was signed.',
+  'ring-review-again': 'Your key ring changed. Open this approval again before signing.',
+  'ring-code-invalid': 'Enter the complete code shown on the device you want to add.',
+  'ring-words-mismatch': 'The four words did not match. No device was added.',
+  'ring-code-wrong-ring': 'That code is for a different site or key ring.',
+  'ring-device-already-added': 'That device is already in your key ring.',
+  'ring-last-device': 'You cannot remove the last device from your key ring.',
+  'ring-update-refused': 'The gatekeeper refused this key ring change. Refresh to see the current devices.',
+  'ring-update-unconfirmed': 'This device could not confirm the key ring change. Refresh before trying again.',
   'approval-not-found': 'That approval is no longer waiting.',
   'approval-expired': 'That approval expired. Start the publish again.',
   'approval-invalid': "This request doesn't add up, so it was not signed.",
@@ -98,7 +118,7 @@ export function publicSettings(settings) {
   return { showMark: value !== false };
 }
 
-export function createController({ client, store, signingStore = null, tapGate = createTapGate(), now = Date.now,
+export function createController({ client, store, signingStore = null, ringStore = null, ringScope = null, unlock = null, tapGate = createTapGate(), now = Date.now,
   random = (n) => globalThis.crypto.getRandomValues(new Uint8Array(n)) }) {
   let pairing;
   let signing;
@@ -116,13 +136,21 @@ export function createController({ client, store, signingStore = null, tapGate =
     if (current === null) throw new NodeError('refused', 'not-paired');
     return current;
   };
+  const ring = ringStore === null ? null : createOwnerRingClient({ backend: ringStore, scope: ringScope, tapGate, unlock, now, random,
+    request: async (name, payload) => client.request(await requirePairing(), name, payload) });
+  const preparedRings = new WeakMap();
   const requireSigning = async () => {
+    const ownerRing = await ring?.identity();
+    if (ownerRing) return { ...ownerRing, ring: true };
     const current = await signingLoaded();
     if (current === null) throw new NodeError('refused', 'not-enrolled');
     return current;
   };
 
+  const exposedRing = ring === null ? null : Object.freeze({ identity: ring.identity, bootstrap: ring.bootstrap,
+    beginJoin: ring.beginJoin, joinCode: ring.joinCode, refresh: ring.refresh, add: ring.add, remove: ring.remove });
   return Object.freeze({
+    ring: exposedRing,
     async paired() {
       const current = await loaded();
       return current === null ? null : { keyId: current.keyId, grants: [...current.grants], pairedAt: current.pairedAt };
@@ -143,6 +171,8 @@ export function createController({ client, store, signingStore = null, tapGate =
     // ---- Signing device ----
 
     async signingDevice() {
+      const ownerRing = await ring?.identity();
+      if (ownerRing) return ownerRing.joined ? { ...ownerRing, label: 'Key ring device' } : null;
       const current = await signingLoaded().catch(() => null);
       return current === null ? null : { keyId: current.keyId, label: current.label, fingerprint: current.fingerprint,
         enrolledAt: current.enrolledAt };
@@ -157,6 +187,7 @@ export function createController({ client, store, signingStore = null, tapGate =
       const parsed = parseEnrolCode(codeInput);
       if (!parsed) throw new NodeError('invalid-code');
       try {
+        if (await ring?.identity()) throw new ApprovalProblem('ring-already-configured');
         if (signingStore === null) throw new NodeError('refused', 'not-enrolled');
         const current = await requirePairing();
         tapGate.consume(tap);
@@ -189,6 +220,7 @@ export function createController({ client, store, signingStore = null, tapGate =
     },
 
     async forgetSigning() {
+      if (await ring?.identity()) throw new ApprovalProblem('ring-already-configured');
       await signingStore?.clear();
       signing = null;
     },
@@ -230,17 +262,29 @@ export function createController({ client, store, signingStore = null, tapGate =
         for (const part of parts) { out.set(part, at); at += part.length; }
         return out;
       };
-      return prepareApproval({ request, signing: key, now: now(), publishYml, siteYml, readChunk });
+      const prepared = await prepareApproval({ request, signing: key, now: now(), publishYml, siteYml, readChunk });
+      if (!key.ring) return prepared;
+      const policy = Object.freeze(await ring.approvalPolicy(prepared.template));
+      const shown = Object.freeze({ ...prepared, ringPolicy: policy });
+      preparedRings.set(shown, policy);
+      return shown;
     },
 
     /** Sign exactly the checked intent, only on a real tap, and send it back. */
     async approve(prepared, tap) {
       const current = await requirePairing();
       const key = await requireSigning();
-      tapGate.consume(tap);
       if (prepared?.template?.keyId !== key.keyId || prepared.template.publisher !== key.publisher) throw new ApprovalProblem('approval-invalid');
       if (prepared.template.expiresAt <= now()) throw new ApprovalProblem('approval-expired');
-      const approval = await approvalFor(key.privateKey, await intentDigest(prepared.template));
+      let approval;
+      if (key.ring) {
+        const policy = preparedRings.get(prepared);
+        if (policy === undefined) throw new ApprovalProblem('approval-invalid');
+        approval = await ring.signApproval(prepared.template, policy, tap);
+      } else {
+        tapGate.consume(tap);
+        approval = await approvalFor(key.privateKey, await intentDigest(prepared.template));
+      }
       await client.request(current, 'submitApproval', { requestId: prepared.requestId, intent: prepared.template, approval });
       return { approved: true };
     },

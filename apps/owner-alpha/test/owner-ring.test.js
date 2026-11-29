@@ -54,7 +54,7 @@ async function append(history, signer, kind, body) {
   return [...history, { ...entry, signature: signer.ringSign(ringEntryBytes(entry)) }];
 }
 
-async function fixture({ strength = 'device' } = {}) {
+async function fixture({ strength = DEFAULT_RING_POLICY.approvalStrength } = {}) {
   const root = await mkdtemp(path.join(os.tmpdir(), 'oa-ring-'));
   clean.push(() => rm(root, { recursive: true, force: true }));
   const ipc = path.join(root, 'ipc');
@@ -106,9 +106,10 @@ test('public client bootstrap pins one genesis and never sends a recovery secret
   await refuses(importCli(publicHandoff.fingerprint), 'already-pinned');
 });
 
-test('an active device authorizes these Git bytes once, and cannot substitute other bytes', async () => {
+test('the default ring policy accepts an active device signature on these Git bytes, once', async () => {
   const f = await fixture();
   await f.bootstrap();
+  expect(f.policy).toMatchObject({ requireLocalUnlock: true, approvalStrength: 'device' });
   const record = await f.signPublish();
   const admission = await f.service.gate.authorize(record, TARGET);
   await admission.verifyCommit(fakeGit, COMMIT);
@@ -143,12 +144,30 @@ test('removal stops both new admissions and an already-admitted push before its 
   expect((await f.service.gate.authorize(await f.signPublish(f.tablet), TARGET)).admitted.keyId).toBe(f.tablet.keyId);
 });
 
-test.each(['device-unlock', 'proven-unlock'])('device proof cannot meet the %s floor even with an asserted flag', async (strength) => {
-  const f = await fixture({ strength });
+test('device proof cannot meet the proven-unlock floor even with an asserted flag', async () => {
+  const f = await fixture({ strength: 'proven-unlock' });
   await f.bootstrap();
   const record = await f.signPublish();
   record.approval.userVerified = true;
   await refuses(f.service.gate.authorize(record, TARGET), 'ring-insufficient-strength');
+});
+
+test('a signature for a nonce issued under a previous policy cannot authorize a push', async () => {
+  const f = await fixture();
+  await f.bootstrap();
+  const unlocked = await append(f.genesis, f.phone, 'policy', { ...f.policy, requireLocalUnlock: false });
+  await f.service.ownerKeys.importHistory(unlocked);
+  const record = await f.signPublish();
+  const challenge = b64url(Buffer.alloc(32, 9));
+  const proof = await ownerRequest({ socketPath: f.socketPath, op: 'ring-view', challenge, nonce: record.intent.nonce });
+  expect(verifyStatement(proof.body, proof.signature, f.service.ownerKeys.publisher)).toBe(true);
+  expect(proof.body).toMatchObject({ kind: 'owner-ring-view', challenge, nonce: record.intent.nonce, head: { seq: 1 } });
+  const changed = await append(unlocked, f.phone, 'policy', f.policy);
+  await f.service.ownerKeys.importHistory(changed);
+  await expect(ownerRequest({ socketPath: f.socketPath, op: 'ring-view', challenge, nonce: record.intent.nonce }))
+    .rejects.toMatchObject({ code: 'owner-approval-expired' });
+  await refuses(f.service.gate.authorize(record, TARGET), 'nonce-unknown-or-used');
+  expect((await f.service.gate.authorize(await f.signPublish(), TARGET)).admitted.keyId).toBe(f.phone.keyId);
 });
 
 test('an older history restored before restart cannot publish or lower the retained checkpoint', async () => {
@@ -161,10 +180,12 @@ test('an older history restored before restart cannot publish or lower the retai
   await f.service.ownerKeys.importHistory(both);
   const pinned = await readFile(checkpointFile, 'utf8');
   expect((await stat(checkpointFile)).mode & 0o777).toBe(0o600);
+  const previouslySigned = await f.signPublish();
   await f.service.close();
   await writeFile(historyFile, old);
   const restarted = await f.start();
-  await refuses(restarted.gate.authorize(await f.signPublish(), TARGET), 'ring-rollback');
+  await refuses(restarted.gate.authorize(previouslySigned, TARGET), 'ring-rollback');
+  await refuses(restarted.ownerKeys.challenge(), 'ring-rollback');
   await refuses(restarted.ownerKeys.importHistory(f.genesis), 'rollback');
   expect(await readFile(checkpointFile, 'utf8')).toBe(pinned);
   const next = await append(both, f.tablet, 'remove-device', { keyId: f.phone.keyId });

@@ -13,6 +13,8 @@ import { createDeviceStore, indexedDbBackend } from './core/device-store.js';
 import { codeFromLink, PAIR_LINK_ACTION } from './core/pairing-code.js';
 import { createSigningStore, ENROL_LINK_ACTION, signingDatabase, siteName } from './core/signing.js';
 import { approvalHeading, renderPages, showsPages } from './core/approval-sheet.js';
+import { ringDatabase } from './core/owner-ring.js';
+import { desktopLocalUnlock, OwnerRingModal, unlockSetting } from './owner-ring-modal.js';
 import { describeStatus, STATUS, statusFor, textDigests } from './core/status.js';
 import { ModelProblemsModal, NewPostModal, readSiteModel } from './new-post.js';
 
@@ -402,6 +404,8 @@ class ApprovalModal extends Modal {
     const decline = actions.createEl('button', { text: 'Not now', cls: 'cyberbaser-decline' });
     const result = contentEl.createEl('p', { cls: 'cyberbaser-result', attr: { role: 'status' } });
     contentEl.createEl('p', { cls: 'cyberbaser-footnote', text: `Approved with this device's own key. Open for about ${minutes} min.` });
+    if (prepared.ringPolicy) contentEl.createEl('p', { cls: 'cyberbaser-footnote',
+      text: unlockSetting(prepared.ringPolicy.requireLocalUnlock) });
     const busy = (value) => { approve.disabled = value; decline.disabled = value; };
     // The click event itself is the proof of a tap; scripts cannot make one.
     approve.addEventListener('click', async (event) => {
@@ -499,8 +503,11 @@ class CyberbaserSettingTab extends PluginSettingTab {
           this.display();
         })
         : button.setButtonText('Pair with your Cyberbaser node').setCta().onClick(() => new PairModal(this.plugin).open())));
-    const signer = await this.plugin.controller.signingDevice();
-    new Setting(containerEl)
+    const ringIdentity = await this.plugin.controller.ring.identity();
+    const signer = ringIdentity ? null : await this.plugin.controller.signingDevice();
+    new Setting(containerEl).setName('Owner key ring').setDesc('Set up or manage devices for a ring-enabled site.')
+      .addButton((button) => button.setButtonText('Open').onClick(() => new OwnerRingModal(this.plugin).open()));
+    if (!ringIdentity) new Setting(containerEl)
       .setName(signer ? 'Approves publishing' : 'Does not approve publishing')
       .setDesc(signer ? `${signer.label}, key ${signer.fingerprint}. Every publish waits for your approval here or on another device.`
         : 'Set up with the one-time code your Cyberbaser installer shows.')
@@ -537,7 +544,9 @@ export default class CyberbaserPlugin extends Plugin {
     this.controller = createController({ client: createNodeClient({ carrier: lazyCarrier }),
       store: createDeviceStore(indexedDbBackend(), scope),
       // Its own database: the approval key never shares a record with pairing.
-      signingStore: createSigningStore(indexedDbBackend(globalThis.indexedDB, signingDatabase()), scope) });
+      signingStore: createSigningStore(indexedDbBackend(globalThis.indexedDB, signingDatabase()), scope),
+      ringStore: indexedDbBackend(globalThis.indexedDB, ringDatabase()), ringScope: scope,
+      unlock: desktopLocalUnlock({ platform: Platform }) });
     this.signingEnrolled = false;
     this.controller.signingDevice().then((device) => { this.signingEnrolled = device !== null; }, () => {});
     this.replies = new Map(); // path -> last node reply, for local re-checks while typing
@@ -579,6 +588,7 @@ export default class CyberbaserPlugin extends Plugin {
     this.addCommand({ id: 'new-post', name: 'New post', callback: () => this.openNewPost() });
     this.addCommand({ id: 'approvals', name: 'Approvals waiting', callback: () => new ApprovalsModal(this).open() });
     this.addCommand({ id: 'progress', name: 'Publishing progress', callback: () => new ProgressModal(this).open() });
+    this.addCommand({ id: 'owner-key-ring', name: 'Owner key ring', callback: () => new OwnerRingModal(this).open() });
     this.addCommand({ id: 'enrol', name: 'Set up this device to approve publishing', callback: () => new EnrolModal(this).open() });
     // The note's "…" menu: status and send, on demand.
     this.registerEvent(this.app.workspace.on('file-menu', (menu, file) => {

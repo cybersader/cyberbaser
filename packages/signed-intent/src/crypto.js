@@ -2,9 +2,9 @@
 // recovery key. Pure: node:crypto only, no I/O, no clock reads.
 import { createHash, createHmac, createPrivateKey, createPublicKey, hkdfSync, sign, timingSafeEqual, verify } from 'node:crypto';
 import { canonicalJson, intentBytes } from './intent.js';
-import { enrollConfirmText, enrollProofText } from './signing-wire.js';
+import { enrollConfirmText, enrollProofText, statementText } from './signing-wire.js';
 
-export { ENROLL_CONFIRM_DOMAIN, ENROLL_PROOF_DOMAIN } from './signing-wire.js';
+export { ENROLL_CONFIRM_DOMAIN, ENROLL_PROOF_DOMAIN, STATEMENT_DOMAIN } from './signing-wire.js';
 
 const PKCS8_ED25519 = Buffer.from('302e020100300506032b657004220420', 'hex');
 const SPKI_ED25519 = Buffer.from('302a300506032b6570032100', 'hex');
@@ -18,7 +18,6 @@ const SMALL_ORDER = [
   'ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f',
 ];
 
-export const STATEMENT_DOMAIN = 'cyberbaser.publisher-statement.v1';
 export const RECOVERY_INFO = 'cyberbaser.recovery-key.v1';
 const CROCKFORD = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
 
@@ -61,7 +60,7 @@ export function ed25519PublicKeyObject(bytes) {
 // The publisher's own statements (signed key list, push receipts):
 // Ed25519 over the domain line plus canonical JSON of the body.
 export function statementBytes(body) {
-  return Buffer.from(`${STATEMENT_DOMAIN}\n${canonicalJson(body)}`, 'utf8');
+  return Buffer.from(statementText(body), 'utf8');
 }
 
 export function signStatement(body, seed) {

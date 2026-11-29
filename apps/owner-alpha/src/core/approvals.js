@@ -192,6 +192,10 @@ export function createApprovalRelay({ publisher = null, clock = Date.now, random
       return { requestId, declined: true };
     },
 
+    ringView: (input) => requirePublisher('ringView').ringView(input),
+    ringPage: (input) => requirePublisher('ringPage').ringPage(input),
+    ringUpdate: (input) => requirePublisher('ringUpdate').ringUpdate(input),
+
     // Enrolment of a signing device, relayed to the publisher verbatim.
     async challenge() {
       const answer = await requirePublisher('challenge').challenge();
@@ -227,11 +231,14 @@ export function createApprovalRelay({ publisher = null, clock = Date.now, random
 
 /**
  * The publisher's own owner-control socket (publisher/owner-control.js) as
- * the relay's publisher. Only challenge and enroll are relayed to devices.
+ * the relay's publisher. These verbs grant no authority to the site app.
  */
 export function publisherSigningFromSocket({ socketPath, ownerRequest }) {
   return Object.freeze({
     challenge: () => ownerRequest({ socketPath, op: 'challenge' }),
+    ringView: ({ challenge, nonce }) => ownerRequest({ socketPath, op: 'ring-view', challenge, nonce }),
+    ringPage: ({ head, offset }) => ownerRequest({ socketPath, op: 'ring-page', head, offset }),
+    ringUpdate: ({ entry }) => ownerRequest({ socketPath, op: 'ring-update', entry }),
     enroll: (record) => ownerRequest({ socketPath, op: 'enroll', record }),
   });
 }

@@ -6,12 +6,13 @@ import { fromB64url, hex, sha256 } from './webcrypto.js';
 export const RING_DOMAIN = 'cyberbaser.owner-ring.v1';
 export const DEFAULT_RECOVERY_WAIT_MS = 72 * 60 * 60 * 1000;
 export const DEFAULT_RING_POLICY = Object.freeze({
-  approvalStrength: 'device-unlock', ringChangeStrength: 'device', recoveryWaitMs: DEFAULT_RECOVERY_WAIT_MS, sites: Object.freeze([]),
+  approvalStrength: 'device', ringChangeStrength: 'device', requireLocalUnlock: true,
+  recoveryWaitMs: DEFAULT_RECOVERY_WAIT_MS, sites: Object.freeze([]),
 });
 
 const encoder = new TextEncoder();
 const envelope = ['v', 'ringId', 'seq', 'prev', 'kind', 'body', 'signer'];
-const strengths = new Map([['device', 0], ['device-unlock', 1], ['proven-unlock', 2]]);
+const strengths = new Map([['device', 0], ['proven-unlock', 1]]);
 const ringStrength = (value) => value === 'device' || value === 'proven-unlock';
 const hash = (value) => typeof value === 'string' && /^[0-9a-f]{64}$/u.test(value);
 const uint = (value) => Number.isSafeInteger(value) && value >= 0 && !Object.is(value, -0);
@@ -29,8 +30,9 @@ const recoveryKey = (publicKey) => ({ type: 'ed25519', publicKey });
 const validRecoveryKey = (value) => fromB64url(value, 32) !== null;
 
 function validPolicy(policy) {
-  if (!exact(policy, ['approvalStrength', 'ringChangeStrength', 'recoveryWaitMs', 'sites'])
+  if (!exact(policy, ['approvalStrength', 'ringChangeStrength', 'requireLocalUnlock', 'recoveryWaitMs', 'sites'])
     || !strengths.has(policy.approvalStrength) || !ringStrength(policy.ringChangeStrength)
+    || typeof policy.requireLocalUnlock !== 'boolean'
     || !uint(policy.recoveryWaitMs) || policy.recoveryWaitMs === 0
     || !Array.isArray(policy.sites) || policy.sites.length > 256) return false;
   let previous = '';
@@ -144,6 +146,7 @@ const sameHead = (left, right) => left.seq === right.seq && left.hash === right.
 function policyStrength(current, next) {
   const lowersApproval = strengths.get(next.approvalStrength) < strengths.get(current.approvalStrength);
   const loosens = lowersApproval || strengths.get(next.ringChangeStrength) < strengths.get(current.ringChangeStrength)
+    || (current.requireLocalUnlock && !next.requireLocalUnlock)
     || next.recoveryWaitMs < current.recoveryWaitMs || next.sites.some((site) => !current.sites.includes(site));
   return loosens ? Math.max(strengths.get(current.ringChangeStrength), lowersApproval ? strengths.get(current.approvalStrength) : 0) : 0;
 }

@@ -1,6 +1,6 @@
 // Browser-compatible helpers for the frozen signed-intent wire format.
 import { intentBytes } from './intent.js';
-import { enrollConfirmText, enrollProofText } from './signing-wire.js';
+import { enrollConfirmText, enrollProofText, statementText } from './signing-wire.js';
 
 export { ED25519_APPROVAL_DOMAIN } from './signing-wire.js';
 
@@ -27,6 +27,17 @@ export function fromB64url(text, length) {
 export const hex = (bytes) => [...bytes].map((byte) => byte.toString(16).padStart(2, '0')).join('');
 export const sha256 = async (bytes) => new Uint8Array(await subtle().digest('SHA-256', bytes));
 export const intentDigest = async (intent) => sha256(intentBytes(intent));
+
+/** Verify a publisher statement against an independently pinned publisher key. */
+export async function verifyPublisherStatement(body, signature, publisher) {
+  if (typeof publisher !== 'string' || !/^[0-9a-f]{64}$/u.test(publisher)) return false;
+  const sig = fromB64url(signature, 64);
+  if (sig === null) return false;
+  try {
+    const key = await subtle().importKey('raw', Uint8Array.from(publisher.match(/../gu), (byte) => parseInt(byte, 16)), 'Ed25519', false, ['verify']);
+    return await subtle().verify('Ed25519', key, sig, encoder.encode(statementText(body)));
+  } catch { return false; }
+}
 
 async function hmac(secret, text) {
   const key = await subtle().importKey('raw', secret, { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);

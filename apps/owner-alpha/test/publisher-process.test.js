@@ -514,7 +514,7 @@ test('ring-enabled publisher process pushes exactly one commit signed by the fir
   const jobId = 'OA-RING-SIGNED';
   expect((await appResult(runApp(fx, jobId))).result.state).toBe('awaiting-approval');
   expect(await pushes(fx)).toEqual([]);
-  const { publicHandoff, device } = await createFirstOwnerRing({ sites: [ring.publisher], approvalStrength: 'device' });
+  const { publicHandoff, device } = await createFirstOwnerRing({ sites: [ring.publisher] });
   await ring.importHistory(publicHandoff.history, { pin: publicHandoff.fingerprint });
   const phone = { keyId: device.keyId, publisher: ring.publisher, approve: (intent) => intent };
   const commit = await committedCommit(fx, jobId);
