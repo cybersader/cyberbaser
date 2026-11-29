@@ -45,25 +45,42 @@ done
 # Some release entry points import package source directly; give those modules
 # the same locked resolution as owner-alpha without copying host dependencies.
 ln -s apps/owner-alpha/node_modules "$SRC/node_modules"
-(cd "$SRC" && bun packaging/build.js --outfile "$CTX/cyberbaser") >&2
+# Optional trusted Obsidian plugin build. The node serves these exact bytes to
+# the paired desktop helper, which checks them against its installer record.
+plugin_args=()
+plugin_files=()
+if [[ -n ${CYBERBASER_OBSIDIAN_PLUGIN:-} ]]; then
+  mkdir "$STAGE/plugin"
+  for name in manifest.json main.js styles.css; do
+    [[ -f "$CYBERBASER_OBSIDIAN_PLUGIN/$name" && ! -L "$CYBERBASER_OBSIDIAN_PLUGIN/$name" ]] || { printf 'Missing plugin file: %s\n' "$name" >&2; exit 1; }
+    cp -- "$CYBERBASER_OBSIDIAN_PLUGIN/$name" "$STAGE/plugin/$name"
+    plugin_files+=("packaging/obsidian-plugin/$name")
+  done
+  plugin_args=(--obsidian-plugin "$STAGE/plugin")
+fi
+(cd "$SRC" && bun packaging/build.js --outfile "$CTX/cyberbaser" "${plugin_args[@]}") >&2
 # The resource archive must match the tracked allowlist exactly. In particular,
 # no build side effects, host files, fixtures or second renderer may ride along.
 (cd "$SRC" && bun -e '
   import { RESOURCE_PATHS } from "./packaging/build.js";
+  const plugin = process.argv.slice(1);
   const capture = (argv) => {
     const result = Bun.spawnSync(argv);
     if (result.exitCode !== 0) throw new Error("Could not inspect release inputs");
     return result.stdout.toString();
   };
   const committed = capture(["git", "ls-files", "-z", "--cached", "--", ...RESOURCE_PATHS]).split("\0").filter(Boolean);
-  const expected = [".gitignore", ...committed].sort();
+  const expected = [".gitignore", ...plugin, ...committed].sort();
   const packed = capture(["tar", "--quoting-style=literal", "-tf", "packaging/dist/resources.tar"]).split("\n").filter(Boolean).sort();
   if (JSON.stringify(expected) !== JSON.stringify(packed)) throw new Error("Release resource list differs from tracked allowlist");
-')
+' "${plugin_files[@]}")
 cp -- "$SRC/packaging/dist/resources.tar" "$PACK/Containerfile" "$PACK/install.json" "$PACK/container-init.sh" "$CTX/"
 case "${CYBERBASER_IMAGE_FORM:-podman}" in
   podman) ;;
   truenas) jq '.port = 4517 | .reach = "relay-only"' "$PACK/install.json" > "$CTX/install.json" ;;
+  # Owner console and first-device setup through the paired desktop helper's
+  # private management channel. The node then prints no sign-in links.
+  truenas-managed) jq '.port = 4517 | .reach = "relay-only" | .managedSetup = true' "$PACK/install.json" > "$CTX/install.json" ;;
   *) printf 'Unknown image form.\n' >&2; exit 2 ;;
 esac
 cp -- "$SRC/packaging/dist/render-offline" "$CTX/render-offline"

@@ -1,0 +1,10 @@
+---
+title: A desktop trial test deleted real owner files
+description: Root cause, recovery and the new rule after a headless helper test removed owner files through a document-portal mount.
+---
+
+While preparing the TrueNAS pairing trial, a worker ran the desktop helper headless with its own private runtime directory and no session bus. A second desktop document-portal instance mounted its view inside that directory. That view shares the real portal's file database. Cleanup ran a recursive delete on the directory without checking for mounts, and it removed 75 of the owner's real files through the portal.
+
+Recovery the same day: 28 vault files were restored from local reconciliation snapshots after confirming that 25 of them were byte-identical (SHA-256) to the owner's OpenClast workspace copy, the newest available; the other 3 are archive types OpenClast does not store. Two more were restored from identical copies elsewhere in the home directory. 45 files had no copy on the desktop; the owner is re-obtaining them from their original sources. The disk has no snapshots, and disk-level undelete was judged unlikely to succeed.
+
+Rule from now on: never delete an agent-created directory without first confirming nothing is mounted beneath it, and never point a test at a private runtime directory that desktop services can start into. Use a disposable VM or container, or a full private session with its own bus. The pairing trial is paused until its console check can run that way. The server-side upgrade to `dc354b7` completed and is unaffected.
