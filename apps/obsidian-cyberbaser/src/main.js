@@ -20,6 +20,8 @@ import { ADD_PHONE_ACTION, ADD_RING_ACTION, JOIN_ACTION, SETUP_ACTION, setupFrom
 import { createLocalUnlockPrompt } from './local-unlock-modal.js';
 import { desktopLocalUnlock } from './touch-id-unlock.js';
 import { createPinUnlockProvider, PIN_WINDOWS_MS } from './core/pin-unlock.js';
+import { createDeviceKeyUnlockProvider, probeDeviceKeys } from './core/device-key.js';
+import { createLocalUnlockProvider } from './core/local-unlock.js';
 import { describeStatus, STATUS, statusFor, textDigests } from './core/status.js';
 import { ModelProblemsModal, NewPostModal, readSiteModel } from './new-post.js';
 
@@ -410,7 +412,7 @@ class ApprovalModal extends Modal {
     const result = contentEl.createEl('p', { cls: 'cyberbaser-result', attr: { role: 'status' } });
     contentEl.createEl('p', { cls: 'cyberbaser-footnote', text: `Approved with this device's own key. Open for about ${minutes} min.` });
     if (prepared.ringPolicy) contentEl.createEl('p', { cls: 'cyberbaser-footnote',
-      text: unlockSetting(prepared.ringPolicy.requireLocalUnlock, this.plugin.pinUnlockAvailable(), this.plugin.pinWindowMs() > 0) });
+      text: unlockSetting(prepared.ringPolicy.requireLocalUnlock, prepared.ringPolicy.unlock, this.plugin.pinWindowMs() > 0) });
     const busy = (value) => { approve.disabled = value; decline.disabled = value; };
     // The click event itself is the proof of a tap; scripts cannot make one.
     approve.addEventListener('click', async (event) => {
@@ -544,14 +546,21 @@ class CyberbaserSettingTab extends PluginSettingTab {
 
 export default class CyberbaserPlugin extends Plugin {
   #localUnlock;
+  #pinUnlock;
 
   async onload() {
     this.settings = { ...DEFAULT_SETTINGS, ...publicSettings(await this.loadData()) };
     const scope = `vault:${this.app.appId ?? this.app.vault.getName()}`;
     this.touchIdProvider = desktopLocalUnlock({ platform: Platform });
     const unlockPrompt = createLocalUnlockPrompt(this.app);
-    this.#localUnlock = createPinUnlockProvider({ prompt: unlockPrompt.prompt, biometric: this.touchIdProvider,
+    const ringBackend = indexedDbBackend(globalThis.indexedDB, ringDatabase());
+    this.#pinUnlock = createPinUnlockProvider({ prompt: unlockPrompt.prompt, biometric: this.touchIdProvider,
       windowMs: () => this.pinWindowMs() });
+    // Default for new devices: no PIN, the key opens only in this app on this
+    // computer. PIN (with optional Touch ID) is a switch in Owner key ring.
+    const deviceUnlock = createDeviceKeyUnlockProvider({ probe: () => probeDeviceKeys({ backend: ringBackend, scope: `probe:${scope}` }) });
+    void deviceUnlock.ready();
+    this.#localUnlock = createLocalUnlockProvider({ pin: this.#pinUnlock, device: deviceUnlock });
     const lock = () => { this.#localUnlock.lock(); unlockPrompt.close(); };
     this.registerDomEvent(document, 'visibilitychange', () => { if (document.hidden) lock(); });
     this.registerDomEvent(window, 'pagehide', lock);
@@ -560,7 +569,7 @@ export default class CyberbaserPlugin extends Plugin {
       store: createDeviceStore(indexedDbBackend(), scope),
       // Its own database: the approval key never shares a record with pairing.
       signingStore: createSigningStore(indexedDbBackend(globalThis.indexedDB, signingDatabase()), scope),
-      ringStore: indexedDbBackend(globalThis.indexedDB, ringDatabase()), ringScope: scope,
+      ringStore: ringBackend, ringScope: scope,
       unlockProvider: this.#localUnlock });
     this.signingEnrolled = false;
     this.controller.signingDevice().then((device) => { this.signingEnrolled = device !== null; }, () => {});
@@ -663,7 +672,12 @@ export default class CyberbaserPlugin extends Plugin {
     clearInterval(this.watch);
   }
 
-  pinUnlockAvailable() { return this.#localUnlock.available(); }
+  pinUnlockAvailable() { return this.#pinUnlock.available(); }
+
+  /** 'device' (no PIN, the default) or 'pin' when this device cannot keep a non-extractable key. */
+  defaultUnlockMethod() { return this.#localUnlock.defaultMethod(); }
+
+  unlockMethodAvailable(method) { return this.#localUnlock.methodAvailable(method); }
 
   pinWindowMs() {
     if (this.touchIdProvider === null) return 0;

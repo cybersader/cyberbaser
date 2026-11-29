@@ -16,8 +16,9 @@ export function validNewPin(secret) {
 
 const validIterations = (n) => Number.isSafeInteger(n) && n >= MIN_PIN_ITERATIONS && n <= MAX_PIN_ITERATIONS;
 
-export function validWrappedKey(blob) {
-  return blob?.v === 1 && blob.kdf?.name === 'PBKDF2' && blob.kdf.hash === 'SHA-256'
+/** The PIN envelope (`v: 1`, no `kind`). Records stored before the device-key method keep this exact shape. */
+export function validPinWrappedKey(blob) {
+  return blob?.v === 1 && !Object.hasOwn(blob, 'kind') && blob.kdf?.name === 'PBKDF2' && blob.kdf.hash === 'SHA-256'
     && validIterations(blob.kdf.iterations) && fromB64url(blob.kdf.salt, 16) !== null
     && blob.cipher?.name === 'AES-GCM' && fromB64url(blob.cipher.iv, 12) !== null
     // RFC 8410 Ed25519 PKCS#8 (48 bytes) plus the 128-bit GCM tag.
@@ -57,7 +58,7 @@ export async function wrapDeviceKey(privateKey, deviceId, secret, { iterations, 
 }
 
 export async function openDeviceKey(blob, deviceId, secret, { forRewrap = false } = {}) {
-  if (!validWrappedKey(blob)) throw new TypeError('invalid device key envelope');
+  if (!validPinWrappedKey(blob)) throw new TypeError('invalid device key envelope');
   const wrapper = await derive(secret, fromB64url(blob.kdf.salt, 16), blob.kdf.iterations, ['unwrapKey']);
   return subtle().unwrapKey('pkcs8', fromB64url(blob.wrapped, 64), wrapper,
     algorithm(fromB64url(blob.cipher.iv, 12), deviceId), 'Ed25519', forRewrap, ['sign']);

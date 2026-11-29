@@ -4,8 +4,6 @@ import http from 'node:http';
 import path from 'node:path';
 import { lstat, readFile, writeFile } from 'node:fs/promises';
 
-const COMPUTER_PIN = '1234567891'; // synthetic only
-const PHONE_PIN = '2345678912';
 const SETUP = "Publishing isn't set up yet";
 const PHONE_ADDED = 'Phone added';
 const timeout = { timeout: 25_000 };
@@ -124,14 +122,13 @@ async function button(page, name) {
 async function heading(page, name) {
   await page.getByText(name, { exact: true }).and(page.locator('.modal-title, h2')).waitFor(timeout);
 }
-async function choosePin(page, label, value) {
-  await page.getByLabel(`Choose a PIN for this ${label}`, { exact: true }).fill(value, timeout);
-  await page.getByLabel('Confirm PIN', { exact: true }).fill(value, timeout);
+// Default unlock method: no PIN. The sheet shows one sentence and the button.
+async function addDevice(page, label) {
+  if (await page.locator('.modal input[type=password]').count() !== 0) throw new Error('Default setup asked for a PIN');
   await (await button(page, `Add this ${label}`)).click(timeout);
 }
-async function unlock(page, pin) {
-  await page.getByLabel('PIN or passphrase', { exact: true }).fill(pin, timeout);
-  await (await button(page, 'Unlock')).click(timeout);
+async function noUnlockPrompt(page) {
+  if (await page.getByText('Unlock this device', { exact: true }).count() !== 0) throw new Error('Default method asked for a PIN');
 }
 async function command(page, id) {
   if (!await page.evaluate((name) => app.commands.executeCommandById(`cyberbaser:${name}`), id)) throw new Error(`Missing command ${id}`);
@@ -201,8 +198,8 @@ export async function guidedWalkthrough({ chromium, node, call, openObsidian, de
     await dispatchObsidian(desktop, openedLink);
     openedLink = undefined;
     await heading(desktop, 'Add this computer to Pairing rehearsal');
-    await shot('03-computer-pin', desktop);
-    await act('computer', 'Choose a PIN and add this computer in Obsidian', () => choosePin(desktop, 'computer', COMPUTER_PIN));
+    await shot('03-add-computer', desktop);
+    await act('computer', 'Add this computer in Obsidian', () => addDevice(desktop, 'computer'));
     await heading(desktop, 'Save your recovery kit');
     assert('the ring does not exist before saving the kit', (await call('ring')).ringState === 'uninitialized');
     await shot('04-recovery-kit', desktop);
@@ -243,13 +240,9 @@ export async function guidedWalkthrough({ chromium, node, call, openObsidian, de
       (await desktop.locator('.cyberbaser-words-preview del').allTextContents()).join(' ').includes('red folder')
       && (await desktop.locator('.cyberbaser-words-preview ins').allTextContents()).join(' ').includes('green binder'));
     await shot('11-review-exact-change', desktop);
-    await act('publish', 'Approve the exact change and unlock', async () => {
-      await approve.click(timeout);
-      await heading(desktop, 'Unlock this device');
-      await shot('12-publish-unlock', desktop);
-      await unlock(desktop, COMPUTER_PIN);
-    });
+    await act('publish', 'Approve the exact change', async () => { await approve.click(timeout); });
     await desktop.getByText(/^Approved\./u).waitFor(timeout);
+    await noUnlockPrompt(desktop);
     await shot('13-approval-complete', desktop);
     let forge;
     for (let i = 0; i < 80; i += 1) {
@@ -284,19 +277,15 @@ export async function guidedWalkthrough({ chromium, node, call, openObsidian, de
     assert('an independent decoder reads the join protocol from the rendered QR pixels', link && new URL(link).hostname === 'cyberbaser-join');
     await act('phone', 'Scan and open the QR on the phone', () => dispatchObsidian(phone, link));
     await phone.locator('.modal-title').filter({ hasText: /^Add this phone to /u }).waitFor(timeout);
-    await shot('16-phone-pin', phone);
-    await act('phone', 'Choose a PIN and add this phone in Obsidian', () => choosePin(phone, 'phone', PHONE_PIN));
+    await shot('16-add-phone', phone);
+    await act('phone', 'Add this phone in Obsidian', () => addDevice(phone, 'phone'));
     await heading(phone, 'Waiting for your computer');
     await shot('17-phone-waiting', phone);
     await heading(desktop, 'Add “Phone” to your key ring?');
     await shot('18-confirm-phone', desktop);
-    await act('phone', 'Confirm the phone and unlock this computer', async () => {
-      await (await button(desktop, 'Add')).click(timeout);
-      await heading(desktop, 'Unlock this device');
-      await shot('19-phone-confirm-unlock', desktop);
-      await unlock(desktop, COMPUTER_PIN);
-    });
+    await act('phone', 'Confirm the phone on this computer', async () => { await (await button(desktop, 'Add')).click(timeout); });
     await heading(desktop, PHONE_ADDED);
+    await noUnlockPrompt(desktop);
     await heading(phone, PHONE_ADDED);
     await shot('20-phone-added-desktop', desktop);
     await shot('21-phone-added-mobile', phone);
@@ -314,7 +303,7 @@ export async function guidedWalkthrough({ chromium, node, call, openObsidian, de
     const expiry = await openObsidian(true);
     await act('refusal', 'Open the now-expired QR on an unpaired phone', () => dispatchObsidian(expiry, expired));
     await expiry.locator('.modal-title').filter({ hasText: /^Add this phone to /u }).waitFor(timeout);
-    await act('refusal', 'Try to add the phone with the expired QR', () => choosePin(expiry, 'phone', PHONE_PIN));
+    await act('refusal', 'Try to add the phone with the expired QR', () => addDevice(expiry, 'phone'));
     await expiry.getByText('This code expired. Your computer shows a fresh one.', { exact: true }).waitFor(timeout);
     await shot('23-expired-phone-qr', expiry);
     const end = await call('ring');

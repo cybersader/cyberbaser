@@ -3,9 +3,11 @@ import { messageFor } from './core/controller.js';
 import { PIN_WINDOWS_MS } from './core/pin-unlock.js';
 import { AddPhoneSheet } from './setup-sheet.js';
 
-export const unlockSetting = (required, available, touchId = false) => {
-  const method = available ? (touchId ? 'Unlock with PIN or Touch ID' : 'Unlock with PIN') : 'Local unlock unavailable';
-  return `${method}. ${required ? 'Required by your key ring.' : 'Protects the key on this device.'}`;
+/** `method` is the stored unlock method: 'device' (no PIN), 'pin', or null when it cannot open. */
+export const unlockSetting = (required, method, touchId = false) => {
+  if (method === 'device') return 'Approves on this device without a PIN.';
+  const text = method === 'pin' ? (touchId ? 'Unlock with PIN or Touch ID' : 'Unlock with PIN') : 'Local unlock unavailable';
+  return `${text}. ${required ? 'Required by your key ring.' : 'Protects the key on this device.'}`;
 };
 
 export class OwnerRingModal extends Modal {
@@ -60,7 +62,7 @@ export class OwnerRingModal extends Modal {
         this.contentEl.createEl('p', { text: 'Open the Cyberbaser app on your computer and choose Add this computer to set up publishing. To add a phone, scan the code shown by a device already in your key ring.' });
         return;
       }
-      this.localUnlockControls();
+      await this.localUnlockControls(identity);
       if (identity.handoff !== null) {
         this.handoff(identity.handoff);
       } else if (!identity.joined) {
@@ -85,11 +87,27 @@ export class OwnerRingModal extends Modal {
     this.action('Check whether this device was added', () => this.devices());
   }
 
-  localUnlockControls() {
+  async switchUnlock(target, tap, done) {
+    await this.ring.changeUnlock(target, tap);
+    await this.show();
+    this.message.setText(done);
+  }
+
+  async localUnlockControls(identity) {
+    if (identity.unlock === 'device') {
+      new Setting(this.contentEl).setName('Unlock').setDesc('This device approves without a PIN.');
+      if (await this.plugin.unlockMethodAvailable?.('pin')) this.action('Use a PIN instead…', (tap) => this.switchUnlock('pin', tap,
+        'This device now asks for your PIN or passphrase when you approve. Your key ring is unchanged.'));
+      return;
+    }
+    if (identity.unlock !== 'pin') return;
+    new Setting(this.contentEl).setName('Unlock').setDesc('This device asks for your PIN or passphrase when you approve.');
     this.action('Change PIN or passphrase…', async (tap) => {
       await this.ring.changePin(tap);
       this.message.setText('Device PIN or passphrase changed. Your key ring is unchanged.');
     });
+    if (await this.plugin.unlockMethodAvailable?.('device')) this.action('Stop asking for a PIN…', (tap) => this.switchUnlock('device', tap,
+      'This device now approves without a PIN. Your key ring is unchanged.'));
     if (this.plugin.touchIdProvider === null) return;
     new Setting(this.contentEl).setName('Touch ID for a short session')
       .setDesc('Enter your PIN first, then use Touch ID for each approval until the session ends or Obsidian goes into the background.')
@@ -110,8 +128,7 @@ export class OwnerRingModal extends Modal {
     const identity = await this.ring.identity();
     this.plugin.signingEnrolled = true;
     this.start();
-    this.contentEl.createEl('p', { text: unlockSetting(state.policy.requireLocalUnlock, this.plugin.pinUnlockAvailable(), this.plugin.pinWindowMs() > 0) });
-    this.localUnlockControls();
+    await this.localUnlockControls(identity);
     const addPhone = this.contentEl.createEl('button', { text: 'Add a phone' });
     addPhone.addEventListener('click', () => { this.close(); new AddPhoneSheet(this.plugin).open(); });
     const requests = await this.ring.pendingComparisons().catch(() => []);

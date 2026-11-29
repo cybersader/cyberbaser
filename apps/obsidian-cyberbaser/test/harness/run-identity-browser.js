@@ -22,7 +22,7 @@ try {
   await page.goto(origin);
   const counts = await page.evaluate(async () => (await import('/fixture.js')).run());
   if (counts.vector !== await pinVector()) throw new Error('Bun and Chromium disagree on wrapped key or approval bytes');
-  console.log(`Chromium WebCrypto: ${counts.ring} ring checks, ${counts.plugin} plugin wire checks and ${counts.pin} local-unlock checks passed`);
+  console.log(`Chromium WebCrypto: ${counts.ring} ring checks, ${counts.plugin} plugin wire checks, ${counts.pin} PIN unlock and ${counts.device} this-computer unlock checks passed`);
   console.log('IndexedDB round trip passed; wrapped key and approval bytes match Bun exactly');
 } finally {
   await browser.close();

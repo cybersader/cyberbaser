@@ -1,4 +1,4 @@
-import { calibratePinIterations, openDeviceKey, validNewPin, wrapDeviceKey } from './pin-key.js';
+import { calibratePinIterations, openDeviceKey, validNewPin, validPinWrappedKey, wrapDeviceKey } from './pin-key.js';
 import { LocalUnlockProblem } from './tap.js';
 
 export const PIN_WINDOWS_MS = Object.freeze([0, 30_000, 60_000, 120_000]);
@@ -70,6 +70,7 @@ export function createPinUnlockProvider({ prompt, biometric = null, windowMs = (
       return { device, wrappedKey, result };
     },
     async withKey(record, purpose, setRetry, sign) {
+      if (!validPinWrappedKey(record?.wrappedKey)) refuse('ring-key-storage-invalid');
       checkRetry(record);
       const width = windowMs();
       const canCache = biometric !== null && width !== 0 && PIN_WINDOWS_MS.includes(width);
@@ -98,7 +99,33 @@ export function createPinUnlockProvider({ prompt, biometric = null, windowMs = (
       }
       return sign(key);
     },
+    /** Switch another method to PIN: ask for a new PIN first, then open and rewrap. */
+    async sealNew(open, deviceId, purpose) {
+      lock();
+      const token = generation;
+      const secret = await prompt({ kind: 'setup', purpose });
+      if (secret === null) refuse('ring-unlock-not-confirmed');
+      if (!validNewPin(secret)) refuse('ring-pin-invalid');
+      ensureCurrent(token);
+      const iterations = await calibrate();
+      ensureCurrent(token);
+      const wrappedKey = await wrapDeviceKey(await open(), deviceId, secret, { iterations });
+      ensureCurrent(token);
+      return wrappedKey;
+    },
+    /** Switch PIN to another method: the current PIN opens an extractable key for one rewrap. */
+    async openForMove(record, setRetry, purpose) {
+      if (!validPinWrappedKey(record?.wrappedKey)) refuse('ring-unlock-method-unavailable');
+      lock();
+      checkRetry(record);
+      const token = generation;
+      const secret = await prompt({ kind: 'unlock', purpose });
+      if (secret === null) refuse('ring-unlock-not-confirmed');
+      ensureCurrent(token);
+      return recover(record, secret, setRetry, token, true);
+    },
     async rewrap(record, setRetry) {
+      if (!validPinWrappedKey(record?.wrappedKey)) refuse('ring-unlock-method-unavailable');
       lock();
       checkRetry(record);
       const token = generation;

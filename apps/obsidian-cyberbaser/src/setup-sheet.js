@@ -104,7 +104,7 @@ export class SetupSheet extends GuidedModal {
 
   onOpen() {
     this.visible = true;
-    if (this.state === 'pin') this.pinStep();
+    if (this.state === 'pin') void this.addStep();
     else if (this.state === 'kit') this.kitStep();
     else if (this.state === 'confirm') this.confirmStep();
     else if (this.state === 'waiting') this.waitForApproval(this.waitingPhone, this.waitingCode);
@@ -123,6 +123,41 @@ export class SetupSheet extends GuidedModal {
   }
 
   canResume() { return this.state === 'kit' || this.state === 'confirm'; }
+
+  // Default: no PIN. A PIN is only asked for when this device cannot keep its
+  // key without one; the owner can switch either way later in Owner key ring.
+  async addStep() {
+    let method = null;
+    try { method = await this.plugin.defaultUnlockMethod?.() ?? 'pin'; } catch { method = 'pin'; }
+    if (!this.visible || this.state !== 'pin' || this.link === null) return;
+    if (method === 'device') this.plainStep();
+    else this.pinStep();
+  }
+
+  async connect(pin, tap) {
+    this.message.setText(`Connecting to ${this.siteName}…`);
+    if (this.link.claim !== null) {
+      this.ticket = await this.ring.prepareClaim(this.link, pin, tap);
+      this.kit = await recoveryKitDocument({ recoveryKit: this.ticket.recoveryKit, siteName: this.siteName });
+      this.link = null;
+      this.state = 'kit';
+      this.kitStep();
+    } else {
+      const code = await this.ring.beginGuidedJoin(this.link, pin, tap);
+      const phone = this.link.phone;
+      if (phone) await this.ring.submitPhoneJoin(this.link);
+      this.link = null;
+      this.waitForApproval(phone, code);
+    }
+  }
+
+  plainStep() {
+    this.page(`Add this ${this.deviceName} to ${this.siteName}`);
+    this.contentEl.createEl('p', { text: `This ${this.deviceName} will see your site, draft changes, and approve publishing.` });
+    const actions = this.buttons();
+    this.dismiss(actions, 'Cancel');
+    this.action(actions, `Add this ${this.deviceName}`, (tap) => this.connect(null, tap), true).focus();
+  }
 
   pinStep() {
     this.page(`Add this ${this.deviceName} to ${this.siteName}`);
@@ -143,20 +178,7 @@ export class SetupSheet extends GuidedModal {
       if (pin.value !== repeat.value) { this.message.setText("The entries don't match."); repeat.focus(); return; }
       const value = pin.value;
       pin.value = repeat.value = '';
-      this.message.setText(`Connecting to ${this.siteName}…`);
-      if (this.link.claim !== null) {
-        this.ticket = await this.ring.prepareClaim(this.link, value, tap);
-        this.kit = await recoveryKitDocument({ recoveryKit: this.ticket.recoveryKit, siteName: this.siteName });
-        this.link = null;
-        this.state = 'kit';
-        this.kitStep();
-      } else {
-        const code = await this.ring.beginGuidedJoin(this.link, value, tap);
-        const phone = this.link.phone;
-        if (phone) await this.ring.submitPhoneJoin(this.link);
-        this.link = null;
-        this.waitForApproval(phone, code);
-      }
+      await this.connect(value, tap);
     }, true);
     submit.type = 'submit';
     form.addEventListener('submit', (event) => event.preventDefault());

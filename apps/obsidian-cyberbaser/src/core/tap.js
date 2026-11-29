@@ -10,19 +10,22 @@
 // Same-page code can use legacy IndexedDB CryptoKeys, or intercept a ring PIN
 // at entry. The tap and local unlock are not isolation from other plugins.
 
-const trustedGetter = (() => {
-  try {
-    return Object.getOwnPropertyDescriptor(globalThis.Event?.prototype ?? {}, 'isTrusted')?.get
-      ?? Object.getOwnPropertyDescriptor(new globalThis.Event('probe'), 'isTrusted')?.get ?? null;
-  } catch { return null; }
-})();
-const PointerLike = globalThis.MouseEvent ?? null;
+const getter = (read) => { try { return read() ?? null; } catch { return null; } };
+const trustedGetter = getter(() => Object.getOwnPropertyDescriptor(globalThis.Event?.prototype ?? {}, 'isTrusted')?.get
+  ?? Object.getOwnPropertyDescriptor(new globalThis.Event('probe'), 'isTrusted')?.get);
+const typeGetter = getter(() => Object.getOwnPropertyDescriptor(globalThis.Event?.prototype ?? {}, 'type')?.get);
+const buttonGetter = getter(() => Object.getOwnPropertyDescriptor(globalThis.MouseEvent?.prototype ?? {}, 'button')?.get);
 
+// Brand checks, not `instanceof`: Obsidian opens modals in whichever window is
+// active (Settings and popouts are separate windows, so separate realms), and
+// an event from another window is never an instance of this window's
+// MouseEvent. The captured getters still throw for anything that is not a
+// genuine Event or MouseEvent, from any window.
 export function isRealTap(event) {
-  if (trustedGetter === null || PointerLike === null || !(event instanceof PointerLike)) return false;
+  if (trustedGetter === null || typeGetter === null || buttonGetter === null) return false;
   try {
-    // Brand-checked: throws for anything that is not a genuine Event.
-    return trustedGetter.call(event) === true && event.type === 'click';
+    return trustedGetter.call(event) === true && typeGetter.call(event) === 'click'
+      && typeof buttonGetter.call(event) === 'number';
   } catch { return false; }
 }
 

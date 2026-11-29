@@ -4,7 +4,8 @@ import { createFirstOwnerRing, createGenesis, createRingDevice, prepareRecoveryK
 import { ringClaimMac } from '../../../../packages/signed-intent/src/ring-claim.js';
 import { approvalFor, ApprovalProblem, intentDigest } from './signing.js';
 import { PAIRING_WORDS, utf8 } from './wire.js';
-import { calibratePinIterations, validNewPin, validWrappedKey, wrapDeviceKey } from './pin-key.js';
+import { calibratePinIterations, validNewPin, wrapDeviceKey } from './pin-key.js';
+import { validWrappedKey, wrappedKeyMethod } from './device-key.js';
 import { validPinRetry } from './pin-unlock.js';
 import { phoneLink, joinMac, verifyJoinMac } from './setup-link.js';
 import { parsePairingCode } from './pairing-code.js';
@@ -126,10 +127,14 @@ export function createOwnerRingClient({ backend, scope, request, tapGate, unlock
     return { state: current, active };
   }
 
-  async function sealWithPin(pin) {
-    if (!validNewPin(pin)) refuse('ring-pin-invalid');
+  // A null PIN selects the no-prompt device-key method (the default for new devices).
+  const validSetupPin = (pin) => pin === null || validNewPin(pin);
+  async function sealNew(pin) {
+    if (!validSetupPin(pin)) refuse('ring-pin-invalid');
+    if (pin === null && typeof unlockProvider?.sealWithoutPrompt !== 'function') refuse('ring-unlock-unavailable');
     const { privateKey, ...device } = await createDevice();
-    const wrappedKey = await wrapDeviceKey(privateKey, device.keyId, pin, { iterations: await pinIterations(), random });
+    const wrappedKey = pin === null ? await unlockProvider.sealWithoutPrompt(privateKey, device.keyId)
+      : await wrapDeviceKey(privateKey, device.keyId, pin, { iterations: await pinIterations(), random });
     return { privateKey, device, wrappedKey };
   }
 
@@ -174,13 +179,13 @@ export function createOwnerRingClient({ backend, scope, request, tapGate, unlock
   }
 
   return Object.freeze({
-    prepareClaim: serial(async ({ publisher, claim, pin }, tap, pair) => {
+    prepareClaim: serial(async ({ publisher, claim, pin = null }, tap, pair) => {
       if (!isHash(publisher) || !isHash(claim)) refuse('ring-pin-invalid');
       if (await load() !== null) refuse('ring-already-configured');
-      if (!validNewPin(pin)) refuse('ring-pin-invalid');
+      if (!validSetupPin(pin)) refuse('ring-pin-invalid');
       tapGate.consume(tap);
       await pair();
-      const key = await sealWithPin(pin);
+      const key = await sealNew(pin);
       const { recoveryKey, recoveryKit } = await prepareRecoveryKit();
       const ticket = Object.freeze({ recoveryKit });
       staged.set(ticket, { publisher, claim, recoveryKey, key });
@@ -200,14 +205,14 @@ export function createOwnerRingClient({ backend, scope, request, tapGate, unlock
       return confirmClaim(record);
     }),
     resumeClaim: serial(async () => confirmClaim(await load())),
-    beginGuidedJoin: serial(async ({ publisher, fingerprint = null, pin }, tap, pair) => {
-      if (!isHash(publisher) || !validNewPin(pin)) refuse('ring-pin-invalid');
+    beginGuidedJoin: serial(async ({ publisher, fingerprint = null, pin = null }, tap, pair) => {
+      if (!isHash(publisher) || !validSetupPin(pin)) refuse('ring-pin-invalid');
       if (await load() !== null) refuse('ring-already-configured');
       tapGate.consume(tap);
       await pair();
       const head = await signedHead(publisher);
       if (fingerprint !== null && head.ringId !== fingerprint) refuse('ring-code-wrong-ring');
-      const { device, wrappedKey } = await sealWithPin(pin);
+      const { device, wrappedKey } = await sealNew(pin);
       const record = { v: 2, publisher, device, wrappedKey, pinRetry: null, anchor: genesisAnchor(head.ringId),
         joined: false, handoff: null };
       const { state } = await checked(record);
@@ -272,7 +277,8 @@ export function createOwnerRingClient({ backend, scope, request, tapGate, unlock
     identity: serial(async () => {
       const record = await load();
       return record === null ? null : { keyId: record.device.keyId, publisher: record.publisher,
-        fingerprint: record.anchor.ringId, joined: record.joined, handoff: record.handoff, pendingClaim: Boolean(record.pendingClaim) };
+        fingerprint: record.anchor.ringId, joined: record.joined, handoff: record.handoff, pendingClaim: Boolean(record.pendingClaim),
+        unlock: wrappedKeyMethod(record.wrappedKey) };
     }),
     bootstrap: serial(async (publisher, tap) => {
       if (!isHash(publisher)) refuse('ring-pin-invalid');
@@ -316,6 +322,15 @@ export function createOwnerRingClient({ backend, scope, request, tapGate, unlock
       const wrappedKey = await authorize(tap).rewrap(record, saveRetry(record));
       await save({ ...record, wrappedKey, pinRetry: null });
     }),
+    /** Switch between 'device' (no PIN) and 'pin' without re-pairing. Same signing key, new envelope. */
+    changeUnlock: serial(async (target, tap) => {
+      const record = await load();
+      if (record === null) refuse('ring-not-configured');
+      const wrappedKey = await authorize(tap).switchMethod(record, target, saveRetry(record));
+      if (wrappedKeyMethod(wrappedKey) !== target) refuse('ring-unlock-method-unavailable');
+      await save({ ...record, wrappedKey, pinRetry: null });
+      return target;
+    }),
     add: serial(async (input, wordsInput, tap) => {
       const parsed = parseCode(input);
       const words = await comparisonWords(parsed.code);
@@ -338,8 +353,8 @@ export function createOwnerRingClient({ backend, scope, request, tapGate, unlock
       return change(record, state, 'remove-device', { keyId }, tap);
     }),
     approvalPolicy: serial(async (intent) => {
-      const { state } = await member(await load(), intent.nonce);
-      return { head: state.head, requireLocalUnlock: state.policy.requireLocalUnlock };
+      const { state, record } = await member(await load(), intent.nonce);
+      return { head: state.head, requireLocalUnlock: state.policy.requireLocalUnlock, unlock: wrappedKeyMethod(record.wrappedKey) };
     }),
     signApproval: serial(async (intent, shown, tap) => {
       const loaded = await load();

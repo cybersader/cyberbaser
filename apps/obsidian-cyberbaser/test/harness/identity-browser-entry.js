@@ -4,6 +4,9 @@ import vectors from '../../../../packages/signed-intent/test/vectors.json' with 
 import * as signing from '../../src/core/signing.js';
 import { indexedDbBackend } from '../../src/core/device-store.js';
 import { pinCases, pinVector } from './pin-conformance.js';
+import { deviceKeyCases } from './device-key-conformance.js';
+import { createDeviceKeyUnlockProvider, probeDeviceKeys, validDeviceWrappedKey } from '../../src/core/device-key.js';
+import { createRingDevice } from '../../src/core/ring-bootstrap.js';
 
 const unhex = (value) => Uint8Array.from(value.match(/../gu), (byte) => parseInt(byte, 16));
 const hex = (bytes) => Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('');
@@ -29,12 +32,22 @@ const pluginCases = [
 ];
 
 export async function run() {
-  for (const [name, check] of [...ringCases, ...pluginCases, ...pinCases]) {
+  for (const [name, check] of [...ringCases, ...pluginCases, ...pinCases, ...deviceKeyCases]) {
     try { await check(); } catch (error) { throw new Error(`${name}: ${error.message}`, { cause: error }); }
   }
   const vector = await pinVector();
   const backend = indexedDbBackend(indexedDB, { database: 'cyberbaser-pin-fixture', store: 'keys' });
   await backend.put('test-device', JSON.parse(vector));
   expect(JSON.stringify(await backend.get('test-device')), vector);
-  return { ring: ringCases.length, plugin: pluginCases.length, pin: pinCases.length, vector };
+  // "This computer" method: the non-extractable wrapping key survives a real IndexedDB round trip and still opens.
+  const ringStore = indexedDbBackend(indexedDB, { database: 'cyberbaser-device-key-fixture', store: 'identity' });
+  expect(await probeDeviceKeys({ backend: ringStore }), true);
+  const provider = createDeviceKeyUnlockProvider({ probe: () => probeDeviceKeys({ backend: ringStore }) });
+  const { device, wrappedKey } = await provider.setup('fixture', () => createRingDevice({ forWrapping: true }));
+  await ringStore.put('ring', { device, wrappedKey, pinRetry: null });
+  const reread = await ringStore.get('ring');
+  expect(validDeviceWrappedKey(reread.wrappedKey) && reread.wrappedKey.key.extractable === false, true);
+  const signature = await provider.withKey(reread, 'fixture', null, (key) => signing.approvalFor(key, new Uint8Array(32)));
+  expect(typeof signature.signature, 'string');
+  return { ring: ringCases.length, plugin: pluginCases.length, pin: pinCases.length, device: deviceKeyCases.length + 1, vector };
 }

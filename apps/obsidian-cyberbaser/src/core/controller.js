@@ -52,6 +52,7 @@ const MESSAGES = Object.freeze({
   'ring-unlock-not-confirmed': 'Local unlock was not confirmed. Nothing was signed.',
   'ring-key-storage-invalid': 'This device’s key could not be opened. Use another ring device or your recovery kit.',
   'ring-pin-invalid': 'Use at least 8 digits or a passphrase of at least 12 characters.',
+  'ring-unlock-method-unavailable': 'That unlock method is not available on this device. Nothing changed.',
   'ring-proven-unlock-required': 'Your key ring requires proven unlock. This app cannot provide it yet. Nothing was signed.',
   'ring-review-again': 'Your key ring changed. Open this approval again before signing.',
   'ring-code-invalid': 'Enter the complete code shown on the device you want to add.',
@@ -166,7 +167,8 @@ export function createController({ client, store, signingStore = null, ringStore
     beginGuidedJoin: (link, pin, tap) => ring.beginGuidedJoin({ ...link, pin }, tap, () => pairInHand(link.code)),
     requestComparison: ring.requestComparison, pendingComparisons: ring.pendingComparisons,
     submitPhoneJoin: ring.submitPhoneJoin, openPhoneInvite: ring.openPhoneInvite, waitPhone: ring.waitPhone, addPhone: ring.addPhone,
-    beginJoin: ring.beginJoin, joinCode: ring.joinCode, refresh: ring.refresh, changePin: ring.changePin, add: ring.add,
+    beginJoin: ring.beginJoin, joinCode: ring.joinCode, refresh: ring.refresh, changePin: ring.changePin,
+    changeUnlock: ring.changeUnlock, add: ring.add,
     addScanned: ring.addScanned, remove: ring.remove });
   async function pairInHand(code) {
     const current = await client.pair(code, { requireInHand: true });
