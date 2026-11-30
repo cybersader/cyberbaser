@@ -2,6 +2,8 @@
 
 > Update when direction changes, milestones complete, or priorities shift.
 
+**Cyberchief public, 2026-11-30:** cyberchief.me is live, using his design as a static Cloudflare Worker. Next: automatic publish from approved workspace edits to cyberchief.me, then his workspace login once OpenClast sharing is on. Later: an on-site "Edit this page" with passkey sign-in (owner chose "Both, workspace first").
+
 **Manage server from the plugin, 2026-11-30 (built, not released):** the Obsidian plugin, in desktop Obsidian or an OpenClast tab, has a Manage server view for the server administrator (a device in site 1's key ring). Add a site, Pause, Resume and Invite owner go over Iroh as ring-signed admin intents on a real tap, admitted by site 1's node and run through the same site functions as the Sites page. The invitation's first-device claim is sealed to the administrator's device by the added site's own gatekeeper, and Cancel closes it. Trust on first use: after the owner claims the site, only their devices approve its publishes; Manage server then shows their key ring fingerprint to compare. Connect repository stays on the desktop helper. An HTTPS passkey route is a seam only. See zz-log 2026-11-30-manage-server-from-the-plugin.
 
 **One install, many sites, 2026-11-30:** one Cyberbaser install hosts many admin-added sites and owners (no container per site); the site registry, Sites page and Invite owner are released to the TrueNAS test server with site 1 unchanged. Cyberchief is authored in an OpenClast workspace with the Cyberbaser plugin (no-PIN browser device key, Iroh relay); waiting on OpenClast managed sharing and the owner adding Cyberchief on the Sites page. See zz-log 2026-11-30-multi-site-and-cyberchief-in-openclast.
