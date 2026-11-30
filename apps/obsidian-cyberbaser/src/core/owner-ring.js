@@ -2,6 +2,7 @@ import { ringEntryHash, verifyRing } from '../../../../packages/signed-intent/sr
 import { b64url, fromB64url, hex, sha256, verifyPublisherStatement } from '../../../../packages/signed-intent/src/webcrypto.js';
 import { createFirstOwnerRing, createGenesis, createRingDevice, prepareRecoveryKit, signRingEntry } from './ring-bootstrap.js';
 import { ringClaimMac } from '../../../../packages/signed-intent/src/ring-claim.js';
+import { signAdminIntent } from '../../../../packages/signed-intent/src/admin-intent.js';
 import { approvalFor, ApprovalProblem, intentDigest } from './signing.js';
 import { PAIRING_WORDS, utf8 } from './wire.js';
 import { calibratePinIterations, validNewPin, wrapDeviceKey } from './pin-key.js';
@@ -355,6 +356,18 @@ export function createOwnerRingClient({ backend, scope, request, tapGate, unlock
     approvalPolicy: serial(async (intent) => {
       const { state, record } = await member(await load(), intent.nonce);
       return { head: state.head, requireLocalUnlock: state.policy.requireLocalUnlock, unlock: wrappedKeyMethod(record.wrappedKey) };
+    }),
+    // Manage server: one admin intent for the server whose first site this
+    // ring was made for, on a real tap, under the ring's own change strength.
+    signAdmin: serial(async (intent, tap) => {
+      const loaded = await load();
+      if (loaded === null || intent?.admin !== loaded.publisher || intent.keyId !== loaded.device.keyId) refuse('admin-invalid');
+      const { state, record } = await member(loaded);
+      const provider = authorize(tap, state.policy.ringChangeStrength, state.policy.requireLocalUnlock);
+      return provider.withKey(record, 'manage your Cyberbaser server', saveRetry(record), (key) => {
+        if (intent.expiresAt <= now()) refuse('approval-expired');
+        return signAdminIntent(key, intent);
+      });
     }),
     signApproval: serial(async (intent, shown, tap) => {
       const loaded = await load();

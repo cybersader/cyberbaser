@@ -2,6 +2,7 @@ import { Modal, Setting } from 'obsidian';
 import { messageFor } from './core/controller.js';
 import { PIN_WINDOWS_MS } from './core/pin-unlock.js';
 import { AddPhoneSheet } from './setup-sheet.js';
+import { shortFingerprint } from './core/server-admin.js';
 
 /** `method` is the stored unlock method: 'device' (no PIN), 'pin', or null when it cannot open. */
 export const unlockSetting = (required, method, touchId = false) => {
@@ -68,6 +69,9 @@ export class OwnerRingModal extends Modal {
       } else if (!identity.joined) {
         this.invitation(await this.ring.joinCode());
       } else {
+        // What a server administrator compares with you after you claimed a site.
+        this.contentEl.createEl('p', { cls: 'setting-item-description',
+          text: `Key ring fingerprint: ${shortFingerprint(identity.fingerprint) ?? 'unknown'}` });
         await this.devices();
       }
     } catch (error) { this.message.setText(messageFor(error)); }

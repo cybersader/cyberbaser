@@ -16,6 +16,7 @@ import { approvalHeading, renderPages, showsPages } from './core/approval-sheet.
 import { ringDatabase } from './core/owner-ring.js';
 import { OwnerRingModal, unlockSetting } from './owner-ring-modal.js';
 import { AddPhoneSheet, ScanRingSheet, SetupSheet } from './setup-sheet.js';
+import { ManageServerModal } from './manage-server.js';
 import { ADD_PHONE_ACTION, ADD_RING_ACTION, JOIN_ACTION, SETUP_ACTION, setupFromLink } from './core/setup-link.js';
 import { createRenderGate, isBrowserRuntime, persistStorageOnce, takeHashPayload } from './core/browser-runtime.js';
 import { createLocalUnlockPrompt } from './local-unlock-modal.js';
@@ -511,15 +512,19 @@ class CyberbaserSettingTab extends PluginSettingTab {
       const paired = await this.plugin.controller.paired();
       const ringIdentity = await this.plugin.controller.ring.identity();
       const signer = ringIdentity ? null : await this.plugin.controller.signingDevice();
-      return { paired, ringIdentity, signer };
+      const admin = await this.plugin.probeServerAdmin();
+      return { paired, ringIdentity, signer, admin };
     }, (state) => this.draw(state));
   }
 
   hide() { this.gate.cancel(); super.hide?.(); }
 
-  draw({ paired, ringIdentity, signer }) {
+  draw({ paired, ringIdentity, signer, admin }) {
     const { containerEl } = this;
     containerEl.empty();
+    if (admin) new Setting(containerEl).setName('Manage server')
+      .setDesc('Add a site, pause one, or invite its owner. Only on devices in your first site\u2019s key ring.')
+      .addButton((button) => button.setButtonText('Open').setCta().onClick(() => this.plugin.openManageServer()));
     new Setting(containerEl)
       .setName(paired ? 'Paired with your Cyberbaser node' : 'Not paired')
       .setDesc(paired ? `This device can ${describeGrants(paired.grants)}.` : 'Pair this device to see what is live and send changes.')
@@ -566,6 +571,30 @@ class CyberbaserSettingTab extends PluginSettingTab {
 export default class CyberbaserPlugin extends Plugin {
   #localUnlock;
   #pinUnlock;
+
+  // Whether this device administers its server: in the ring of the server's
+  // first site, paired with publishing. Asked once per session, quietly.
+  probeServerAdmin() {
+    // Kept for ten minutes, so opening settings stays quiet; the view itself
+    // re-checks whenever it opens.
+    if (this.serverAdminProbe && this.serverAdmin !== undefined && Date.now() - this.serverAdminAt > 10 * 60_000) this.serverAdminProbe = null;
+    this.serverAdminProbe ??= (async () => {
+      const identity = await this.controller.ring?.identity().catch(() => null);
+      const paired = await this.controller.paired().catch(() => null);
+      if (!identity?.joined || !paired?.grants.includes('publish') || this.controller.server === null) return false;
+      try { await this.controller.server.sites(); return true; } catch { return false; }
+    })().then((admin) => {
+      this.serverAdmin = admin;
+      this.serverAdminAt = Date.now();
+      return admin;
+    });
+    return this.serverAdminProbe;
+  }
+
+  // The view re-checks on every open (ManageServerModal.showSites).
+  openManageServer() {
+    new ManageServerModal(this).open();
+  }
 
   async onload() {
     this.settings = { ...DEFAULT_SETTINGS, ...publicSettings(await this.loadData()) };
@@ -635,6 +664,12 @@ export default class CyberbaserPlugin extends Plugin {
     this.addCommand({ id: 'progress', name: 'Publishing progress', callback: () => new ProgressModal(this).open() });
     this.addCommand({ id: 'owner-key-ring', name: 'Owner key ring', callback: () => this.openOwnerRing() });
     this.addCommand({ id: 'enrol', name: 'Set up this device to approve publishing', callback: () => new EnrolModal(this).open() });
+    // Only on the server administrator's devices: in site 1's key ring, paired to site 1.
+    this.addCommand({ id: 'manage-server', name: 'Manage server', checkCallback: (checking) => {
+      if (this.serverAdmin !== true) { if (checking) void this.probeServerAdmin(); return false; }
+      if (!checking) this.openManageServer();
+      return true;
+    } });
     // The note's "…" menu: status and send, on demand.
     this.registerEvent(this.app.workspace.on('file-menu', (menu, file) => {
       const view = this.app.workspace.getActiveViewOfType(MarkdownView);

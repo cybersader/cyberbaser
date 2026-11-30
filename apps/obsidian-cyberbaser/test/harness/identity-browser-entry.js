@@ -7,6 +7,8 @@ import { pinCases, pinVector } from './pin-conformance.js';
 import { deviceKeyCases } from './device-key-conformance.js';
 import { createDeviceKeyUnlockProvider, probeDeviceKeys, validDeviceWrappedKey } from '../../src/core/device-key.js';
 import { createRingDevice } from '../../src/core/ring-bootstrap.js';
+import adminVectors from '../../../../packages/signed-intent/test/admin-vectors.json' with { type: 'json' };
+import { admitAdminIntent, adminIntentDigest, createSealKey, openSealed, sealFor, signAdminIntent } from '../../../../packages/signed-intent/src/admin-intent.js';
 
 const unhex = (value) => Uint8Array.from(value.match(/../gu), (byte) => parseInt(byte, 16));
 const hex = (bytes) => Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('');
@@ -28,6 +30,22 @@ const pluginCases = [
     const approval = await signing.approvalFor(privateKey, unhex(fixture.digest));
     expect(approval.type, fixture.approval.type);
     expect(approval.signature, fixture.approval.signature);
+  }],
+  // Manage server in a browser workspace: the same admin bytes and signatures,
+  // and a sealed claim that opens only here.
+  ...Object.entries(adminVectors.intents).map(([kind, vector]) => [`admin intent: ${kind}`, async () => {
+    expect(await adminIntentDigest(vector.intent), vector.digestHex);
+    const privateKey = await crypto.subtle.importKey('pkcs8', unhex('302e020100300506032b657004220420' + '09'.repeat(32)), 'Ed25519', false, ['sign']);
+    expect(await signAdminIntent(privateKey, vector.intent), vector.signature);
+    const ring = { devices: [adminVectors.device], policy: { ringChangeStrength: 'device', sites: [adminVectors.admin] } };
+    const admitted = await admitAdminIntent({ intent: vector.intent, signature: vector.signature, ring, admin: adminVectors.admin,
+      now: vector.intent.issuedAt, consume: () => true });
+    expect(admitted.ok, true);
+  }]),
+  ['admin sealed claim', async () => {
+    const { privateKey, sealTo } = await createSealKey();
+    const sealed = await sealFor(sealTo, new TextEncoder().encode('c'.repeat(64)), 'digest');
+    expect(new TextDecoder().decode(await openSealed(privateKey, sealed, 'digest')), 'c'.repeat(64));
   }],
 ];
 

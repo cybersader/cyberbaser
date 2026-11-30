@@ -7,6 +7,8 @@
 // Requests: one JSON line, {"v":1,"op":...}, at most 16 KiB.
 //   status | challenge | keys
 //   ring-view {challenge, nonce} | ring-page {head, offset} | ring-update {entry} | ring-claim {history, mac}
+//   admin-claim-open {record: {intent, signature}}  an added site's first-device claim, sealed to the administrator
+//   admin-claim-close {record: {intent, signature} | {closeToken}}  close that claim again
 //   enroll         {record: {intent, approval}}  first device, by the one-time code
 //   change         {record}                      key-add, key-revoke, recovery-reset
 //   publish-starter {commit, record}             setup's starter publish.yml, signed
@@ -21,7 +23,7 @@ import { READ_TIMEOUT_MS, readFrame, restrictSocket, validSocketPath } from './p
 import { APPROVAL_PROBLEMS } from './owner-keys.js';
 import { BUNDLE_PUBLISH_CODES } from './bundle-publish.js';
 
-export const OWNER_OPERATIONS = Object.freeze(['status', 'challenge', 'keys', 'ring-view', 'ring-page', 'ring-update', 'ring-claim', 'enroll', 'change', 'publish-starter', 'publish-bundle']);
+export const OWNER_OPERATIONS = Object.freeze(['status', 'challenge', 'keys', 'ring-view', 'ring-page', 'ring-update', 'ring-claim', 'admin-claim-open', 'admin-claim-close', 'enroll', 'change', 'publish-starter', 'publish-bundle']);
 export const MAX_OWNER_REQUEST_BYTES = 16 * 1024;
 export const MAX_OWNER_RESPONSE_BYTES = 64 * 1024;
 const HASH = /^[0-9a-f]{64}$/u;
@@ -55,6 +57,10 @@ function parseOwnerRequest(text) {
     && !Array.isArray(value.entry) ? value : null;
   if (value.op === 'ring-claim') return keys === 'history,mac,op,v' && Array.isArray(value.history)
     && value.history.length === 1 && typeof value.mac === 'string' && HASH.test(value.mac) ? value : null;
+  if (value.op === 'admin-claim-open') return keys === 'op,record,v' && value.record && typeof value.record === 'object'
+    && !Array.isArray(value.record) && Object.keys(value.record).sort().join(',') === 'intent,signature' ? value : null;
+  if (value.op === 'admin-claim-close') return keys === 'op,record,v' && value.record && typeof value.record === 'object'
+    && !Array.isArray(value.record) && ['intent,signature', 'closeToken'].includes(Object.keys(value.record).sort().join(',')) ? value : null;
   if (['enroll', 'change'].includes(value.op)) return keys === 'op,record,v' && validRecord(value.record) ? value : null;
   return keys === 'commit,op,record,v' && COMMIT.test(value.commit ?? '') && validRecord(value.record) ? value : null;
 }
@@ -102,6 +108,14 @@ export async function startOwnerControl({ socketPath, ownerKeys, uid = process.g
             result = await ownerKeys[method](request.op === 'ring-update' ? request.entry : request);
             break;
           }
+          case 'admin-claim-open':
+            if (typeof ownerKeys.adminClaimOpen !== 'function') throw new OwnerAlphaError('owner-unsupported', 'this publisher has no key ring');
+            result = await ownerKeys.adminClaimOpen(request.record);
+            break;
+          case 'admin-claim-close':
+            if (typeof ownerKeys.adminClaimClose !== 'function') throw new OwnerAlphaError('owner-unsupported', 'this publisher has no key ring');
+            result = await ownerKeys.adminClaimClose(request.record);
+            break;
           case 'enroll': result = await ownerKeys.enroll(request.record); break;
           case 'change': result = await ownerKeys.change(request.record); break;
           case 'publish-bundle':
@@ -136,7 +150,7 @@ export async function startOwnerControl({ socketPath, ownerKeys, uid = process.g
 /** The node's side: one owner-control request. Never carries a credential. */
 export function ownerRequest({ socketPath, op, record, commit, challenge, nonce, head, offset, entry, history, mac,
   timeoutMs = op.startsWith('publish-') ? 120_000 : 20_000 }) {
-  const frame = op === 'enroll' || op === 'change' ? { v: 1, op, record }
+  const frame = op === 'enroll' || op === 'change' || op === 'admin-claim-open' || op === 'admin-claim-close' ? { v: 1, op, record }
     : op === 'publish-starter' || op === 'publish-bundle' ? { v: 1, op, commit, record }
       : op === 'ring-view' ? { v: 1, op, challenge, nonce }
         : op === 'ring-page' ? { v: 1, op, head, offset }

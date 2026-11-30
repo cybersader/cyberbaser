@@ -68,6 +68,8 @@ export function createOwnerCommands({
   approvals = null, ringJoin = null,
   // Optional: page bundles (core/bundle-desk.js), new notes and images.
   bundleDesk = null,
+  // Optional: the server admin console (sites/admin-console.js), site 1 only.
+  adminConsole = null,
 }) {
   const config = validateOwnerAlphaConfig(configInput);
   if (devicePrincipalAdapter !== null && devicePrincipalAdapter.ownerId !== config.owner.identity) {
@@ -102,6 +104,14 @@ export function createOwnerCommands({
     if (!isOwnerDevice(principal) || devicePrincipalAdapter?.isVerified(principal) !== true
       || !devicePrincipalAdapter.hasGrant(principal, 'publish')) refuseSignedRequest();
     if (approvals === null) fail('signing-unavailable', 'this node does not relay signed approvals');
+  }
+
+  // The server administrator: an owner device of site 1 that may publish.
+  // Every change also carries a ring-signed admin intent the console admits.
+  function adminGrant(principal) {
+    if (!isOwnerDevice(principal) || devicePrincipalAdapter?.isVerified(principal) !== true
+      || !devicePrincipalAdapter.hasGrant(principal, 'publish')) refuseSignedRequest();
+    if (adminConsole === null) fail('admin-unavailable', 'this node does not manage a server');
   }
 
   // Page bundles: an owner device that may publish sends straight to its own
@@ -534,6 +544,19 @@ export function createOwnerCommands({
       const request = closedInput(input, 'entry');
       try { return await approvals.ringUpdate(request); }
       catch { fail('ring-update-refused', 'the gatekeeper refused this key ring change'); }
+    }),
+    // Manage server (sites/admin-console.js). Nothing here publishes.
+    readServerAdmin: command(adminGrant, 'admin-unavailable', async (input) => {
+      if (closedInput(input, 'sites').sites !== true) fail('invalid-command-input', 'sites must be true');
+      return adminConsole.list();
+    }),
+    readAdminChallenge: command(adminGrant, 'admin-unavailable', async (input) => {
+      if (closedInput(input, 'admin').admin !== true) fail('invalid-command-input', 'admin must be true');
+      return adminConsole.challenge();
+    }),
+    submitAdminRequest: command(adminGrant, 'admin-refused', async (input) => {
+      const { intent, signature } = closedInput(input, 'intent', ['signature']);
+      return adminConsole.act({ intent, signature });
     }),
     listApprovals: command(signingGrant, 'approval-not-found', async (input) => {
       if (closedInput(input, 'waiting').waiting !== true) fail('invalid-command-input', 'waiting must be true');

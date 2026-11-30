@@ -9,6 +9,7 @@ import { ringClaimText } from '../../../../packages/signed-intent/src/ring-claim
 import path from 'node:path';
 import { admitApproval, createNonceBook, signStatement } from '../../../../packages/signed-intent/src/index.js';
 import { ringEntryHash, verifyRing } from '../../../../packages/signed-intent/src/ring.js';
+import { admitAdminIntent, sealFor } from '../../../../packages/signed-intent/src/admin-intent.js';
 import { OwnerAlphaError } from '../errors.js';
 import { APPROVAL_PROBLEMS, ensureOwnerDirectory, openOwnerState, readPrivate, writePrivate } from './owner-keys.js';
 
@@ -53,8 +54,52 @@ function validHistory(entries) {
   return Array.isArray(entries) && entries.length > 0 && entries.length <= MAX_ENTRIES;
 }
 
-/** Used by the service and the administrator's signed-history import, not by the site app. */
-export async function createOwnerRing({ directory, checkpointDirectory, uid = process.getuid(), now = Date.now, random = randomBytes }) {
+function parseCheckpoint(value, publisher) {
+  if (value?.v !== 1 || (publisher !== null && value.publisher !== publisher) || !isHash(value.publisher)
+    || !isHash(value.head?.ringId) || !isHash(value.head?.hash)
+    || !isTime(value.head?.seq) || !Array.isArray(value.observations) || value.observations.length > MAX_ENTRIES) unsafe();
+  const observations = new Map();
+  for (const entry of value.observations) {
+    if (!Array.isArray(entry) || entry.length !== 2 || !isHash(entry[0]) || !isTime(entry[1]) || observations.has(entry[0])) unsafe();
+    observations.set(...entry);
+  }
+  return { publisher: value.publisher, head: value.head, observations };
+}
+
+/**
+ * Another gatekeeper's ring, read only: its checkpoint and history files are
+ * read and folded exactly as that gatekeeper's own current() does, including
+ * the trusted recovery observations. No seed, no lock file, no directory or
+ * key is created, and nothing is written. The gatekeeper identity comes from
+ * the checkpoint that gatekeeper wrote when it pinned the ring.
+ */
+export async function readRingReadOnly({ directory, checkpointDirectory, uid = process.getuid(), now = Date.now }) {
+  const unavailable = (reason) => { throw ringRefusal(`admin-ring-${reason}`); };
+  const raw = await readPrivate(path.join(checkpointDirectory, RING_FILES.checkpoint), uid);
+  const entries = await readPrivate(path.join(directory, RING_FILES.history), uid);
+  if (raw === null || entries === null) unavailable('unavailable');
+  const checkpoint = parseCheckpoint(raw, null);
+  if (!validHistory(entries)) unavailable('invalid');
+  const folded = await verifyRing(entries, { anchor: checkpoint.head, now: now(), recoveryObservations: checkpoint.observations });
+  if (!folded.ok || !sameHead(checkpoint.head, folded.state.head)) unavailable('invalid');
+  const pending = folded.state.pendingRecovery;
+  if (pending !== null && !checkpoint.observations.has(pending.start)) unavailable('observation-missing');
+  return { publisher: checkpoint.publisher, state: folded.state };
+}
+
+/**
+ * Used by the service and the administrator's signed-history import, not by the site app.
+ * `admin` (an added site's gatekeeper on a server with several sites, a
+ * trusted launch option): { ring: site 1's { directory, checkpointDirectory },
+ * site: this site's slug }. It lets the server administrator, a device in
+ * site 1's ring, open this site's first-device claim sealed to their device.
+ */
+export async function createOwnerRing({ directory, checkpointDirectory, uid = process.getuid(), now = Date.now, random = randomBytes,
+  admin = null }) {
+  if (admin !== null && (typeof admin?.site !== 'string' || !/^[a-z][a-z0-9-]{0,31}$/u.test(admin.site)
+    || typeof admin.ring?.directory !== 'string' || typeof admin.ring.checkpointDirectory !== 'string'
+    || [admin.ring.directory, admin.ring.checkpointDirectory].some((dir) => encloses(dir, directory) || encloses(directory, dir)
+      || encloses(dir, checkpointDirectory) || encloses(checkpointDirectory, dir)))) unsafe();
   if (typeof directory !== 'string' || typeof checkpointDirectory !== 'string'
     || encloses(directory, checkpointDirectory) || encloses(checkpointDirectory, directory)) unsafe();
   await ensureOwnerDirectory(directory, uid);
@@ -76,15 +121,7 @@ export async function createOwnerRing({ directory, checkpointDirectory, uid = pr
 
   async function readCheckpoint() {
     const value = await readPrivate(checkpointFile, uid);
-    if (value === null) return null;
-    if (value?.v !== 1 || value.publisher !== publisher || !isHash(value.head?.ringId) || !isHash(value.head?.hash)
-      || !isTime(value.head?.seq) || !Array.isArray(value.observations) || value.observations.length > MAX_ENTRIES) unsafe();
-    const observations = new Map();
-    for (const entry of value.observations) {
-      if (!Array.isArray(entry) || entry.length !== 2 || !isHash(entry[0]) || !isTime(entry[1]) || observations.has(entry[0])) unsafe();
-      observations.set(...entry);
-    }
-    return { head: value.head, observations };
+    return value === null ? null : parseCheckpoint(value, publisher);
   }
 
   async function current(withHistory = false) {
@@ -107,21 +144,23 @@ export async function createOwnerRing({ directory, checkpointDirectory, uid = pr
     try { await parent.sync(); } finally { await parent.close(); }
   }
 
-  async function openClaim() {
-    return exclusive(async () => {
-      if (await readCheckpoint() !== null) throw ringRefusal('genesis-already-pinned');
-      if (await readPrivate(historyFile, uid) !== null) throw ringRefusal('ring-checkpoint-missing');
-      if ((await owner.owners()).keys.length !== 0) throw ringRefusal('legacy-keys-present');
-      const secret = Buffer.from(random(32));
-      if (secret.length !== 32) unsafe();
-      const claim = secret.toString('hex');
-      const key = createHash('sha256').update(secret).digest('hex');
-      secret.fill(0);
-      const expiresAt = now() + 30 * 60_000;
-      if (!isTime(expiresAt)) unsafe();
-      await writePrivate(claimFile, { v: 1, publisher, key, expiresAt, failures: 0 }, { durable: true });
-      return { publisher, claim, expiresAt };
-    });
+  // `closeKey`: the SHA-256 of a one-use token that lets whoever asked for
+  // the claim (the node, for the administrator) close exactly this claim.
+  const openClaim = () => exclusive(() => openClaimLocked());
+  async function openClaimLocked(closeKey = null) {
+    if (await readCheckpoint() !== null) throw ringRefusal('genesis-already-pinned');
+    if (await readPrivate(historyFile, uid) !== null) throw ringRefusal('ring-checkpoint-missing');
+    if ((await owner.owners()).keys.length !== 0) throw ringRefusal('legacy-keys-present');
+    const secret = Buffer.from(random(32));
+    if (secret.length !== 32) unsafe();
+    const claim = secret.toString('hex');
+    const key = createHash('sha256').update(secret).digest('hex');
+    secret.fill(0);
+    const expiresAt = now() + 30 * 60_000;
+    if (!isTime(expiresAt)) unsafe();
+    await writePrivate(claimFile, { v: 1, publisher, key, expiresAt, failures: 0, ...(closeKey === null ? {} : { closeKey }) },
+      { durable: true });
+    return { publisher, claim, expiresAt };
   }
 
   async function claimRing(history, mac) {
@@ -181,6 +220,69 @@ export async function createOwnerRing({ directory, checkpointDirectory, uid = pr
     return { head, pendingRecovery };
   }
 
+  // The administrator's invitation: site 1's ring, read only, admits the
+  // signed request; the claim leaves this process only sealed to the
+  // requesting device, so the node relaying the answer never learns it.
+  // Each admitted request is used once, recorded on disk until it expires,
+  // so a restart does not make a used request usable again.
+  const adminUsedFile = path.join(checkpointDirectory, 'admin-used.json');
+  async function admitAdmin(record, kind) {
+    if (admin === null) throw new OwnerAlphaError('owner-unsupported', 'this gatekeeper takes no administrator requests');
+    if (record === null || typeof record !== 'object' || Object.keys(record).sort().join(',') !== 'intent,signature') {
+      throw ringRefusal('admin-invalid');
+    }
+    const { publisher: adminId, state } = await readRingReadOnly({ ...admin.ring, uid, now });
+    const at = now();
+    // readRingReadOnly refused an unobserved recovery start, as current() does.
+    const result = await admitAdminIntent({ intent: record.intent, signature: record.signature, ring: state, admin: adminId, now: at,
+      consume: () => true, recoveryObserved: true });
+    if (!result.ok) throw ringRefusal(`admin-${result.code}`);
+    if (result.intent.kind !== kind || result.intent.subject.site !== admin.site) throw ringRefusal('admin-wrong-site');
+    const stored = await readPrivate(adminUsedFile, uid);
+    if (stored !== null && (stored?.v !== 1 || !Array.isArray(stored.used) || stored.used.length > 256)) unsafe();
+    const used = new Map((stored?.used ?? []).filter((entry) => Array.isArray(entry) && isHash(entry[0]) && isTime(entry[1]) && entry[1] > at));
+    if (used.has(result.digest) || used.size >= 256) throw ringRefusal('admin-replay');
+    used.set(result.digest, result.intent.expiresAt);
+    await writePrivate(adminUsedFile, { v: 1, used: [...used] }, { durable: true });
+    return result;
+  }
+
+  async function adminClaimOpen(record) {
+    return exclusive(async () => {
+      const result = await admitAdmin(record, 'owner-invite');
+      const token = Buffer.from(random(32));
+      if (token.length !== 32) unsafe();
+      const closeToken = token.toString('hex');
+      const opened = await openClaimLocked(createHash('sha256').update(token).digest('hex'));
+      token.fill(0);
+      const sealed = await sealFor(result.intent.subject.sealTo, new TextEncoder().encode(opened.claim), result.digest);
+      return { publisher: opened.publisher, sealed, expiresAt: opened.expiresAt, closeToken };
+    });
+  }
+
+  /**
+   * Close the open first-device claim: by the administrator's signed
+   * owner-invite-revoke, or by the one-use close token issued with the claim
+   * (the node uses it when an invitation fails after the claim opened). A
+   * claim only ever grants; closing one grants nothing.
+   */
+  async function adminClaimClose(record) {
+    return exclusive(async () => {
+      if (admin === null) throw new OwnerAlphaError('owner-unsupported', 'this gatekeeper takes no administrator requests');
+      const claim = await readPrivate(claimFile, uid);
+      if (record !== null && typeof record === 'object' && Object.keys(record).join(',') === 'closeToken') {
+        if (typeof record.closeToken !== 'string' || !HASH.test(record.closeToken)) throw ringRefusal('admin-invalid');
+        const key = createHash('sha256').update(Buffer.from(record.closeToken, 'hex')).digest();
+        if (claim === null || !isHash(claim.closeKey) || !timingSafeEqual(key, Buffer.from(claim.closeKey, 'hex'))) return { closed: false };
+      } else {
+        await admitAdmin(record, 'owner-invite-revoke');
+        if (claim === null) return { closed: false };
+      }
+      await removeClaim();
+      return { closed: true };
+    });
+  }
+
   // An approval signed under one policy cannot be replayed under another,
   // even if the intervening ring change did not remove its signer.
   const nonceHeads = new Map();
@@ -193,6 +295,8 @@ export async function createOwnerRing({ directory, checkpointDirectory, uid = pr
     publisher,
     openClaim,
     claimRing,
+    adminClaimOpen,
+    adminClaimClose,
     async ringClaim({ history, mac }) {
       try {
         return await claimRing(history, mac);

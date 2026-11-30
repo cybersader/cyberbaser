@@ -688,6 +688,7 @@ export async function runPublisherService({ appRoot, signal = null }) {
   // Added sites' gatekeepers run beside the first site's, in this process.
   const added = record?.state === 'container'
     ? await (await import('./container-sites.js')).startAddedGatekeepers({ appRoot, socketGroup, http, signal,
+      adminRing: plan.checkpointDirectory === undefined ? null : { directory: plan.owners, checkpointDirectory: plan.checkpointDirectory },
       log: (line) => process.stdout.write(`Sites: ${line}\n`) })
     : [];
   if (plan.mode === 'publisher') {

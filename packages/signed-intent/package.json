@@ -10,10 +10,12 @@
     "./intent": "./src/intent.js",
     "./webcrypto": "./src/webcrypto.js",
     "./ring": "./src/ring.js",
-    "./vectors.json": "./test/vectors.json"
+    "./vectors.json": "./test/vectors.json",
+    "./admin-intent": "./src/admin-intent.js",
+    "./admin-vectors.json": "./test/admin-vectors.json"
   },
   "scripts": {
     "test": "bun test test",
-    "vectors": "bun test/make-vectors.js"
+    "vectors": "bun test/make-vectors.js && bun test/make-admin-vectors.js"
   }
 }

@@ -159,8 +159,11 @@ export function siteConfigReady(layout) {
  * In the publisher process: one gatekeeper per added site, each holding only
  * that site's GitHub credential and trusting only that site's owner ring.
  * A site without a config copy runs its setup gatekeeper (GitHub sign-in).
+ * `adminRing`: site 1's ring directories. Each added gatekeeper reads that
+ * ring only to let the server administrator open its first-device claim,
+ * sealed to their device; it never lets site 1's ring publish here.
  */
-export async function startAddedGatekeepers({ appRoot, socketGroup, http, signal, log = () => {} }) {
+export async function startAddedGatekeepers({ appRoot, socketGroup, http, signal, adminRing = null, log = () => {} }) {
   const registry = await publisherRegistry();
   if (registry === null) return [];
   const publisherCli = await import('../../../apps/owner-alpha/bin/owner-alpha-publisher.js');
@@ -169,7 +172,8 @@ export async function startAddedGatekeepers({ appRoot, socketGroup, http, signal
     let layout;
     try { layout = await addedSiteGatekeeper(site.slug, { registry }); }
     catch { log(`site ${site.slug}: gatekeeper directories unavailable`); continue; }
-    const owners = { directory: layout.publisherOwners, checkpointDirectory: layout.publisherRingCheckpoint };
+    const owners = { directory: layout.publisherOwners, checkpointDirectory: layout.publisherRingCheckpoint,
+      ...(adminRing === null ? {} : { admin: { ring: adminRing, site: site.slug } }) };
     const run = siteConfigReady(layout)
       ? publisherCli.runPublisherCli({ configFile: layout.publisherConfig, socketPath: layout.publisherSocket,
         repository: layout.publisherRepository, projectRoot: appRoot, socketGroup, owners, signal, ...(http ? { forgeOptions: { http } } : {}) })

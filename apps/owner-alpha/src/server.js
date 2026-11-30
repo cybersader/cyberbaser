@@ -31,6 +31,7 @@ import { createBundlePreview } from './bundle-preview.js';
 
 import { createOwnerCommands, OwnerCommandPrecondition } from './core/commands.js';
 import { createApprovalRelay, publisherSigningFromSocket } from './core/approvals.js';
+import { createAdminConsole, gatekeeperRing } from './sites/admin-console.js';
 import { createJobApprovals, pendingStarterFile } from './core/job-approvals.js';
 import { openBundleDesk } from './core/bundle-desk.js';
 import { BUNDLE_FRAME_CSP, BUNDLE_IMAGE_HEADERS, bundleFramePage, bundleListPage, bundleShellPage, sniffedImageType } from './bundle-review-page.js';
@@ -2760,10 +2761,10 @@ async function loadPipelineAdapter(options) {
  * Publishing. Missing it stops startup instead.
  */
 export function createDeviceCommands({ config, projectRoot, verifier, proposalReview = null, lookupJob, publication = null,
-  noteStatus = null, noteLinks = null, approvals = null, bundleDesk = null, ringJoin = null }) {
+  noteStatus = null, noteLinks = null, approvals = null, bundleDesk = null, ringJoin = null, adminConsole = null }) {
   if (typeof lookupJob !== 'function') throw new TypeError('device commands need lookupJob to read job records');
   return createOwnerCommands({ config, projectRoot, devicePrincipalAdapter: verifier, proposalReview, lookupJob,
-    publication, noteStatus, noteLinks, approvals, bundleDesk, ringJoin });
+    publication, noteStatus, noteLinks, approvals, bundleDesk, ringJoin, adminConsole });
 }
 
 export async function recoverOwnerAlphaJobs({
@@ -3038,7 +3039,11 @@ export async function runOwnerAlphaServer({
       const nodeId = binding.endpoint.id().toString();
       const verifier = createDevicePrincipalAdapter({ registry, audience: irohAudience(nodeId), requireChannelBinding: true });
       const commands = createDeviceCommands({ config, projectRoot, verifier, proposalReview, lookupJob,
-        publication: ownerPublication, noteStatus: devices.noteStatus, noteLinks: devices.links, approvals, bundleDesk, ringJoin: devices.ringJoin });
+        publication: ownerPublication, noteStatus: devices.noteStatus, noteLinks: devices.links, approvals, bundleDesk, ringJoin: devices.ringJoin,
+        // Manage server from the plugin: only site 1 of a server with several
+        // sites, checked against site 1's ring through its own gatekeeper.
+        adminConsole: siteAdmin === null || signingPublisher === null ? null
+          : createAdminConsole({ siteAdmin: () => siteAdmin.current, readRing: gatekeeperRing({ gatekeeper: signingPublisher }) }) });
       iroh = startIrohCarrier({ ...binding, commands, verifier, pairing: devices.pairing });
       devices.store.setRevokeListener((key) => { if (key.irohNodeId) iroh.closePeer(key.irohNodeId); });
       devices.pairing.attachNode({ nodeId, ticket: iroh.ticket });

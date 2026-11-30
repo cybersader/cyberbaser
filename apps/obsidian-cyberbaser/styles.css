@@ -105,3 +105,14 @@
 /* Guided setup keeps the ordinary Obsidian modal and button treatment. */
 .cyberbaser-pin-field { display: grid; gap: .25rem; margin-block: .75rem; }
 .cyberbaser-pair-qr { display: block; max-inline-size: 100%; block-size: auto; margin: .75rem auto; }
+
+/* Manage server: one row per site, its name and repository on the left, its actions on the right. */
+.cyberbaser-manage-server .cyberbaser-site-list { list-style: none; padding: 0; margin: var(--size-4-3) 0; }
+.cyberbaser-manage-server .cyberbaser-site-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+  gap: var(--size-4-2) var(--size-4-4); padding: var(--size-4-2) 0; border-bottom: 1px solid var(--background-modifier-border); }
+.cyberbaser-manage-server .cyberbaser-site-name { display: flex; flex-direction: column; min-width: 0; }
+.cyberbaser-manage-server .cyberbaser-site-name > span { color: var(--text-muted); font-size: var(--font-ui-small);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cyberbaser-manage-server .cyberbaser-site-name > .cyberbaser-site-status { color: var(--text-accent); }
+.cyberbaser-manage-server .cyberbaser-site-row .cyberbaser-actions { margin: 0; }
+.cyberbaser-manage-server .cyberbaser-add-site h3 { margin-bottom: var(--size-4-2); }

@@ -1,0 +1,155 @@
+// Manage server: the server administrator's sites, from this plugin.
+// Shown only when this device is in the key ring of the server's first site.
+// Every change waits for a real tap on its button here and is signed by this
+// device's ring key. Connecting a repository needs GitHub's own pages, so it
+// is finished on the administrator's computer for now.
+import { Modal } from 'obsidian';
+import { messageFor } from './core/controller.js';
+import { drawQr } from './setup-sheet.js';
+
+const STATE_TEXT = Object.freeze({ 'setting-up': 'Connect the repository', 'waiting-for-owner': 'Waiting for the owner',
+  paused: 'Paused' });
+const FINISH_ON_COMPUTER = 'Finish on your computer: open Manage Cyberbaser, choose Sites, then Connect repository. GitHub asks you to sign in there.';
+
+export class ManageServerModal extends Modal {
+  constructor(plugin) {
+    super(plugin.app);
+    this.plugin = plugin;
+    this.invite = null;
+  }
+
+  get server() { return this.plugin.controller.server; }
+
+  onOpen() {
+    this.modalEl.addClass('cyberbaser-modal', 'cyberbaser-manage-server');
+    this.setTitle?.('Manage server');
+    void this.showSites();
+  }
+
+  status(text) {
+    this.contentEl.querySelector('.cyberbaser-message')?.remove();
+    return this.contentEl.createEl('p', { cls: 'cyberbaser-message', text, attr: { role: 'status' } });
+  }
+
+  // Each button's own click is the tap that authorizes its one signature.
+  button(parent, text, run, cta = false) {
+    const element = parent.createEl('button', { text, cls: cta ? 'mod-cta' : '' });
+    element.addEventListener('click', async (event) => {
+      element.disabled = true;
+      try { await run(event); } catch (error) { this.status(messageFor(error)); } finally { element.disabled = false; }
+    });
+    return element;
+  }
+
+  async showSites(notice = null) {
+    await this.forgetInvite();
+    const { contentEl } = this;
+    contentEl.empty();
+    this.setTitle?.('Manage server');
+    const line = this.status('Asking your server…');
+    let sites;
+    // Re-checked every time the view opens: a device removed from the ring or
+    // unpaired since loses the view at once.
+    try { sites = await this.server.sites(); } catch (error) {
+      this.plugin.serverAdmin = false;
+      this.plugin.serverAdminProbe = null;
+      line.setText(messageFor(error));
+      return;
+    }
+    this.plugin.serverAdmin = true;
+    if (notice) line.setText(notice); else line.remove();
+    contentEl.createEl('p', { cls: 'cyberbaser-muted',
+      text: "Each site has its own notes, repository and owner. After a site's owner claims it, only their devices can approve its publishes." });
+    const list = contentEl.createEl('ul', { cls: 'cyberbaser-site-list' });
+    for (const site of sites) {
+      const row = list.createEl('li', { cls: 'cyberbaser-site-row', attr: { 'data-site': site.slug } });
+      const name = row.createDiv({ cls: 'cyberbaser-site-name' });
+      name.createEl('strong', { text: site.first ? 'This site' : site.label });
+      name.createSpan({ cls: 'cyberbaser-muted', text: site.first ? 'The first site on this server' : site.repository ?? '' });
+      // Quiet: a state shows only when the site needs something.
+      const attention = site.mode === 'failed' ? 'Could not start' : STATE_TEXT[site.state] ?? null;
+      if (!site.first && attention) name.createSpan({ cls: 'cyberbaser-site-status', text: attention });
+      // Trust on first use: whoever opens the invitation becomes the owner.
+      // Compare this with the owner's Owner key ring view.
+      if (!site.first && site.ownerFingerprint) name.createSpan({ text: `Owner key ring ${site.ownerFingerprint}. Check it matches the owner's.` });
+      if (site.first) continue;
+      const actions = row.createDiv({ cls: 'cyberbaser-actions' });
+      if (site.mode === 'setup') this.button(actions, 'Connect repository', () => this.status(FINISH_ON_COMPUTER), true);
+      if (site.mode === 'normal' || site.mode === 'setup') {
+        this.button(actions, 'Invite owner', async (tap) => this.showInvite(await this.server.inviteOwner(site.slug, tap), site));
+      }
+      if (site.state === 'paused') this.button(actions, 'Resume', async (tap) => { await this.server.resume(site.slug, tap); await this.showSites('Site resumed.'); });
+      else this.button(actions, 'Pause', async (tap) => {
+        await this.server.pause(site.slug, tap);
+        await this.showSites('Site paused. Its owner cannot publish until you resume it.');
+      });
+    }
+    this.addSiteForm();
+  }
+
+  addSiteForm() {
+    const section = this.contentEl.createDiv({ cls: 'cyberbaser-add-site' });
+    section.createEl('h3', { text: 'Add a site' });
+    const form = section.createEl('form');
+    const field = (label, attrs) => {
+      const wrapper = form.createEl('label', { cls: 'cyberbaser-field' });
+      wrapper.createSpan({ text: label });
+      return wrapper.createEl('input', { attr: { autocomplete: 'off', spellcheck: 'false', ...attrs } });
+    };
+    const name = field('Name', { maxlength: '48', placeholder: 'Cyberchief', required: '' });
+    const repository = field('Repository', { maxlength: '140', placeholder: 'owner/notes', required: '' });
+    const owner = field("Owner's name", { maxlength: '48', placeholder: 'Optional' });
+    form.addEventListener('submit', (event) => event.preventDefault());
+    this.button(form, 'Add site', async (tap) => {
+      await this.server.addSite({ label: name.value, repository: repository.value, owner: owner.value }, tap);
+      await this.showSites('Site added. Connect its repository next, on your computer.');
+    }, true);
+  }
+
+  // The link lives only in this view. Closing it discards it; the
+  // invitation itself still expires on its own.
+  showInvite(invite, site) {
+    this.invite = invite;
+    const { contentEl } = this;
+    contentEl.empty();
+    this.setTitle?.(`Invite the owner of ${invite.siteName}`);
+    const until = new Date(invite.expiresAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+    contentEl.createEl('p', { text: `Send this privately, or show the QR code in person. It works once and expires at ${until}.` });
+    drawQr(contentEl, invite.links.app, 'QR code for the owner setup link');
+    const actions = contentEl.createDiv({ cls: 'cyberbaser-actions' });
+    const copied = contentEl.createEl('p', { cls: 'cyberbaser-muted', attr: { role: 'status' } });
+    const copy = (text) => async () => {
+      try { await navigator.clipboard.writeText(text); this.copied = text; copied.setText('Copied.'); }
+      catch { copied.setText('Copy was blocked. Use the QR code instead.'); }
+    };
+    this.button(actions, 'Copy link', copy(invite.links.app), true);
+    this.button(actions, 'Copy for a browser workspace', copy(invite.links.browser));
+    contentEl.createEl('p', { cls: 'cyberbaser-muted',
+      text: `The owner opens the link in Obsidian, or adds the browser version to the end of their workspace address. Whoever opens it first becomes the owner. After the owner claims it, only their devices can approve publishing for ${invite.siteName}; check the key ring fingerprint shown here then matches theirs.` });
+    const done = contentEl.createDiv({ cls: 'cyberbaser-actions' });
+    this.button(done, 'Cancel invitation', async (tap) => {
+      await this.server.revokeInvitation(site.slug, tap);
+      await this.showSites('Invitation cancelled.');
+    });
+    this.button(done, 'Done', () => this.showSites());
+  }
+
+  // Done or close: drop the link and QR, and clear the clipboard if it still
+  // holds a link copied here.
+  async forgetInvite() {
+    const copied = this.copied;
+    this.invite = null;
+    this.copied = null;
+    this.contentEl.querySelectorAll('svg.cyberbaser-pair-qr').forEach((svg) => svg.remove());
+    if (!copied) return;
+    try {
+      const current = await navigator.clipboard.readText().catch(() => copied);
+      if (current === copied) await navigator.clipboard.writeText('');
+    } catch { /* clipboard unavailable: nothing more to clear */ }
+  }
+
+  onClose() {
+    void this.forgetInvite();
+    this.contentEl.empty();
+  }
+}

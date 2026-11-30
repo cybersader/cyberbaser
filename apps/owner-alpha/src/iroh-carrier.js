@@ -8,6 +8,7 @@ import { readPrivateKeyJson } from './core/device-key-files.js';
 import { decodeBase64, isIrohNodeId, plainData } from './core/device-keys.js';
 import { PAIRING_REFUSAL } from './core/pairing.js';
 import { resolveReach } from './core/reach.js';
+import { ADMIN_SITE_CODES } from './sites/admin-console.js';
 import { canonicalJson } from './json.js';
 import { SIGNED_REQUEST_MAX_BYTES, SIGNED_REQUEST_REFUSAL } from './signed-request-socket.js';
 
@@ -37,7 +38,9 @@ export const IROH_COMMANDS = Object.freeze(['submitProposal', 'submitCapture', '
   // Signing device (core/approvals.js): enrol with the publisher, approve publishes.
   'readSigningChallenge', 'enrollSigningKey', 'claimOwnerRing', 'requestRingComparison', 'listRingComparisons', 'openRingJoin', 'readRingJoin', 'submitRingJoin', 'readOwnerRing', 'readOwnerRingPage', 'updateOwnerRing', 'listApprovals', 'readApproval', 'submitApproval', 'declineApproval',
   // New notes and images (core/bundle-desk.js).
-  'stageAsset', 'submitPageBundle', 'readApprovalChunk', 'readPageBundle', 'withdrawPageBundle']);
+  'stageAsset', 'submitPageBundle', 'readApprovalChunk', 'readPageBundle', 'withdrawPageBundle',
+  // Manage server, site 1 only (sites/admin-console.js).
+  'readServerAdmin', 'readAdminChallenge', 'submitAdminRequest']);
 // After a request verified, a command's own refusal may name one of these
 // fixed reasons so the device can say something useful. Signature, key, grant
 // and binding failures stay the single generic refusal.
@@ -53,7 +56,8 @@ export const IROH_REFUSAL_REASONS = Object.freeze(['proposal-budget-exhausted', 
   'create-parent-is-file', 'create-address-collision', 'create-outside-publication', 'capture-base-moved',
   'asset-type-refused', 'asset-type-mismatch', 'asset-too-large', 'bundle-too-large', 'bundle-file-count', 'asset-unreferenced',
   'remote-image-refused', 'image-has-location', 'public-set-removal-refused', 'address-changed', 'public-set-change-unlisted',
-  'address-style-unknown', 'address-mismatch', 'bundle-progress-unavailable', 'bundle-job-mismatch']);
+  'address-style-unknown', 'address-mismatch', 'bundle-progress-unavailable', 'bundle-job-mismatch',
+  'admin-unavailable', 'admin-refused', ...ADMIN_SITE_CODES]);
 const PAIR_WAIT_MS = 6 * 60_000;
 
 const alpnBytes = (name) => [...Buffer.from(name, 'utf8')];

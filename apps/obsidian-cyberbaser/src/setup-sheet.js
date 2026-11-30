@@ -11,7 +11,7 @@ const timedOut = 'Publishing setup timed out. Click Add this computer on your se
 const notConfirmed = "Couldn't confirm publishing setup with your server. Nothing can publish yet.";
 const otherRing = 'Publishing on this site is already set up by another device. Add this computer from that device instead.';
 
-function drawQr(container, link, label) {
+export function drawQr(container, link, label) {
   const matrix = qrMatrix(link);
   const ns = 'http://www.w3.org/2000/svg';
   const svg = container.ownerDocument.createElementNS(ns, 'svg');

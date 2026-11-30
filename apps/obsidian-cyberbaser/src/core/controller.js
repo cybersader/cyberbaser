@@ -7,6 +7,7 @@ import { statusFor, textDigests } from './status.js';
 import { draftPublishPlan, newPageProblem, notePublicStatus, withDraftOff, withFirstPublishDates } from './new-page.js';
 import { fromBase64, hex, sha256, toBase64 } from './wire.js';
 import { createOwnerRingClient } from './owner-ring.js';
+import { createServerAdmin } from './server-admin.js';
 import { createTapGate, LocalUnlockProblem, TapRequired } from './tap.js';
 
 export const STAGE_CHUNK_BYTES = 256 * 1024;
@@ -65,6 +66,20 @@ const MESSAGES = Object.freeze({
   'ring-claim-unconfirmed': "Couldn't confirm publishing setup with your server. Nothing can publish yet.",
   'ring-update-refused': 'The gatekeeper refused this key ring change. Refresh to see the current devices.',
   'ring-update-unconfirmed': 'This device could not confirm the key ring change. Refresh before trying again.',
+  'admin-unavailable': "This node doesn't manage a server.",
+  'admin-refused': 'Your server refused that. Nothing changed.',
+  'admin-not-ring': 'Set up this device in Owner key ring first.',
+  'admin-wrong-server': 'This device manages a different server. Nothing changed.',
+  'admin-invalid': 'That request could not be signed. Nothing changed.',
+  'site-exists': 'A site with that name already exists.',
+  'repository-in-use': 'That repository already belongs to a site here.',
+  'invalid-repository': 'Enter the repository as owner/name.',
+  'invalid-site-name': 'Use letters, numbers and spaces for the name.',
+  'site-limit': 'This server already has as many sites as it can run.',
+  'site-has-owner': 'That site already has an owner. Ask them to add devices from their own app.',
+  'site-not-running': 'That site is not running. Resume it, then try again.',
+  'site-not-found': 'That site is no longer on this server.',
+  'invitation-unavailable': "Couldn't make the invitation. Check that the site is running, then try again.",
   'approval-not-found': 'That approval is no longer waiting.',
   'approval-expired': 'That approval expired. Start the publish again.',
   'approval-invalid': "This request doesn't add up, so it was not signed.",
@@ -170,6 +185,9 @@ export function createController({ client, store, signingStore = null, ringStore
     beginJoin: ring.beginJoin, joinCode: ring.joinCode, refresh: ring.refresh, changePin: ring.changePin,
     changeUnlock: ring.changeUnlock, add: ring.add,
     addScanned: ring.addScanned, remove: ring.remove });
+  // Manage server: site 1's admin console, signed by this device's ring key.
+  const server = ring === null ? null : createServerAdmin({ ring: { identity: ring.identity, signAdmin: ring.signAdmin },
+    request: async (name, payload) => client.request(await requirePairing(), name, payload) });
   async function pairInHand(code) {
     const current = await client.pair(code, { requireInHand: true });
     if (!current.grants.includes('publish')) throw new NodeError('refused', 'not-paired');
@@ -178,6 +196,7 @@ export function createController({ client, store, signingStore = null, ringStore
   }
   return Object.freeze({
     ring: exposedRing,
+    server,
     async paired() {
       const current = await loaded();
       return current === null ? null : { keyId: current.keyId, grants: [...current.grants], pairedAt: current.pairedAt };

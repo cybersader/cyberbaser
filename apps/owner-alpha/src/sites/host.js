@@ -96,7 +96,8 @@ const safeCode = (error) => (typeof error?.code === 'string' && /^[a-z0-9-]{1,48
 /**
  * Starts and tracks every added site. `startSite({ site, layout, setupLayout })`
  * returns a running site: { origin, readerOrigin, mode: 'setup' | 'normal',
- * issueOwnerInvitation(), setupLink?(), stop() }. Injected for tests.
+ * issueOwnerInvitation(), setupLink?(), openAdminClaim?(record), closeAdminClaim?(record),
+ * ownerRingFingerprint?(), stop() }. Injected for tests.
  */
 export async function startSiteHost({ firstPort, firstRepository = null, registry = openSiteRegistry(), startSite, roots = SITE_ROOTS,
   network = {}, log = () => {} }) {
@@ -139,6 +140,7 @@ export async function startSiteHost({ firstPort, firstRepository = null, registr
   await reconcile();
 
   const invitations = new Map();
+  const claimTokens = new Map();
   const live = (slug) => {
     const site = running.get(slug);
     if (!site) throw Object.assign(new Error('site-not-running'), { code: 'site-not-running' });
@@ -190,6 +192,46 @@ export async function startSiteHost({ firstPort, firstRepository = null, registr
       catch (error) { log(`site ${slug} state not updated: ${safeCode(error)}`); }
       return Object.freeze({ slug, label: site.label, code: invitation.code, expiresAt: invitation.expiresAt });
     },
+    /**
+     * The site's first-device claim for the administrator's signed invitation,
+     * sealed by that site's own gatekeeper to the requesting device. The
+     * gatekeeper checks the signature against site 1's ring itself.
+     */
+    async openOwnerClaim(slug, record) {
+      const target = live(slug);
+      if (typeof target.ownerRingState === 'function' && await target.ownerRingState() === 'pinned') {
+        throw Object.assign(new Error('site-has-owner'), { code: 'site-has-owner' });
+      }
+      const unavailable = () => Object.assign(new Error('invitation-unavailable'), { code: 'invitation-unavailable' });
+      if (typeof target.openAdminClaim !== 'function') throw unavailable();
+      let opened;
+      try { opened = await target.openAdminClaim(record); } catch { throw unavailable(); }
+      const { closeToken, ...claim } = opened ?? {};
+      if (typeof closeToken !== 'string' || !/^[0-9a-f]{64}$/u.test(closeToken)) throw unavailable();
+      // Kept in memory only, to close this exact claim if the invitation fails.
+      claimTokens.set(slug, closeToken);
+      return claim;
+    },
+    /**
+     * Close the site's open first-device claim: with the administrator's
+     * signed revoke when given, otherwise with the token from the claim this
+     * node opened. True when a claim was closed.
+     */
+    async closeOwnerClaim(slug, record = null) {
+      const target = live(slug);
+      const token = claimTokens.get(slug);
+      claimTokens.delete(slug);
+      if (typeof target.closeAdminClaim !== 'function' || (record === null && token === undefined)) return false;
+      const result = await target.closeAdminClaim(record ?? { closeToken: token });
+      return result?.closed === true;
+    },
+    /** The genesis fingerprint of the ring the site's owner pinned, or null. */
+    async ownerRingFingerprint(slug) {
+      const target = running.get(slug);
+      if (typeof target?.ownerRingFingerprint !== 'function') return null;
+      const value = await target.ownerRingFingerprint();
+      return typeof value === 'string' && /^[0-9a-f]{64}$/u.test(value) ? value : null;
+    },
     /** Closes the site's live invitation (the console calls this when the claim fails). */
     revokeInvitation(slug) {
       const enrollmentId = invitations.get(slug);
@@ -240,9 +282,18 @@ export async function forwardToSite(site, request) {
  * repository is connected, then its own node, both in this process.
  */
 export async function startProductionSite({ site, layout, setupLayout, onConfigured, onFailed = () => {} }) {
+  // The administrator's sealed claim, from this site's own gatekeeper (both modes).
+  const { ownerRequest } = await import('../publisher/owner-control.js');
+  const openAdminClaim = (record) => ownerRequest({ socketPath: layout.publisherSocket, op: 'admin-claim-open', record });
+  const closeAdminClaim = (record) => ownerRequest({ socketPath: layout.publisherSocket, op: 'admin-claim-close', record });
+  const ownerRingFingerprint = async () => {
+    const status = await ownerRequest({ socketPath: layout.publisherSocket, op: 'status' });
+    return status?.ringState === 'pinned' ? status.head?.ringId ?? null : null;
+  };
+  const adminClaims = { openAdminClaim, closeAdminClaim, ownerRingFingerprint };
   const normal = (runtime) => ({ mode: 'normal', origin: runtime.ownerOrigin, readerOrigin: runtime.readerOrigin ?? null,
     issueOwnerInvitation: runtime.issueOwnerInvitation, cancelOwnerInvitation: runtime.cancelOwnerInvitation,
-    ownerRingState: runtime.ownerRingState });
+    ownerRingState: runtime.ownerRingState, ...adminClaims });
   if (existsSync(layout.config)) {
     const { runOwnerAlphaServer } = await import('../server.js');
     const runtime = await runOwnerAlphaServer({ configFile: layout.config });
@@ -285,6 +336,7 @@ export async function startProductionSite({ site, layout, setupLayout, onConfigu
       try { pairing?.cancel(enrollmentId); } catch { /* already used or closed */ }
     },
     ownerRingState: async () => (node ? node.ownerRingState() : 'unavailable'),
+    ...adminClaims,
     async stop() { stopped = true; await Promise.all([setup.stop(true), carrier?.close().catch(() => {}), node?.stop(true)]); },
   };
   // The setup session ends with setup: the finished site starts with no owner
