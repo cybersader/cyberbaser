@@ -1767,7 +1767,7 @@ ${linking ? `<section class="devices-section" id="link-notes" aria-labelledby="l
     script: '/owner/assets/devices.js',
     bodyClass: 'devices-page',
     body: `<main class="owner-shell devices-shell" id="devices" data-csrf="${escapeHtml(csrfToken)}">
-<header class="owner-header"><h1>Devices and agents</h1>${setup ? '' : '<p class="lede">Each one can do only what you picked when you paired it. Revoke takes effect at once.</p>'}</header>
+<header class="owner-header"><h1>Devices and agents</h1>${process.env.CYBERBASER_SITES === '1' ? '<p class="owner-header-links"><a href="/owner/sites">Sites</a></p>' : ''}${setup ? '' : '<p class="lede">Each one can do only what you picked when you paired it. Revoke takes effect at once.</p>'}</header>
 ${setup ? publishingSetupCard({ reachable }) : ringState === 'unavailable' ? '<p class="section-note" role="status">Couldn’t check publishing setup. Refresh this page to try again.</p>' : ''}
 ${!setup || devices.length > 0 ? groups : ''}
 </main>`,
