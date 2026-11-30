@@ -58,6 +58,7 @@ export function createFakeCloudflare({ accountId = 'a'.repeat(32), scripts = ['c
     if (sub === '/subdomain' && request.method === 'GET') return ok({ ...subdomains.get(script) });
     if (sub === '/subdomain' && request.method === 'POST') {
       const body = JSON.parse(request.body);
+      if (hooks.subdomainAnswer) { const answer = hooks.subdomainAnswer; hooks.subdomainAnswer = null; return ok(answer); }
       if (typeof body.enabled !== 'boolean') return problem(400, 10023);
       subdomains.set(script, { enabled: body.enabled, previews_enabled: body.previews_enabled ?? subdomains.get(script).previews_enabled });
       return ok({ ...subdomains.get(script) });
@@ -163,6 +164,8 @@ export function createFakeCloudflare({ accountId = 'a'.repeat(32), scripts = ['c
     /** The Worker's workers.dev and preview settings, as Cloudflare holds them. */
     subdomain: (script = scripts[0]) => ({ ...subdomains.get(script) }),
     setSubdomain: (settings, script = scripts[0]) => { subdomains.set(script, { ...subdomains.get(script), ...settings }); },
+    /** The next subdomain POST answers with exactly this body (its change is not applied). */
+    answerSubdomainPost: (body) => { hooks.subdomainAnswer = body; },
     /** The upload completes with status 201 but no completion token. */
     omitCompletion() { hooks.omitCompletion = true; },
     /** Someone splits traffic in the dashboard: half the old live version, half another. */

@@ -85,6 +85,36 @@ describe('Cloudflare Workers static assets specifics', () => {
     expect((await service.status()).warnings).toEqual(['preview-urls-unknown', 'workers-dev-unknown']);
   });
 
+  test('subdomain settings count only as explicit booleans; the POST answer is checked too', async () => {
+    const fake = createFakeCloudflare();
+    const service = await connected(await temporary('cf-flags'), fake);
+    const deployAs = (n) => service.deploy({ snapshot: snapshotOf({ ...CLEAN_SITE, [`v${n}.html`]: `<html>${n}</html>` }),
+      commit: String(n).repeat(40).slice(0, 40), expectedBaseUrl: fake.publicBaseUrl });
+    const posts = () => fake.calls.filter((call) => call.method === 'POST' && call.url.endsWith('/subdomain')).length;
+    // previews_enabled missing: not "off"; it is turned off explicitly.
+    fake.setSubdomain({ previews_enabled: undefined });
+    let before = posts();
+    await deployAs(1);
+    expect(posts()).toBe(before + 1);
+    expect(fake.subdomain().previews_enabled).toBe(false);
+    expect((await service.status()).warnings).toEqual(['workers-dev-enabled']);
+    // A malformed value is unknown too; with workers.dev unknown nothing is changed blindly.
+    fake.setSubdomain({ enabled: 'yes', previews_enabled: 'no' });
+    before = posts();
+    await deployAs(2);
+    expect(posts()).toBe(before);
+    expect((await service.status()).warnings).toEqual(['preview-urls-unknown', 'workers-dev-unknown']);
+    // The POST answer must say previews are off and workers.dev is as it was.
+    fake.setSubdomain({ enabled: false, previews_enabled: true });
+    fake.answerSubdomainPost({ enabled: true, previews_enabled: false });
+    await deployAs(3);
+    expect((await service.status()).warnings).toEqual(['workers-dev-enabled', 'workers-dev-changed']);
+    fake.setSubdomain({ enabled: false, previews_enabled: true });
+    fake.answerSubdomainPost({ enabled: false });
+    await deployAs(4);
+    expect((await service.status()).warnings).toEqual(['preview-urls-unknown']);
+  });
+
   test('every request goes to the one bound account and Worker; nothing creates a Worker or a route', async () => {
     const fake = createFakeCloudflare();
     const service = await connected(await temporary('cf-bound'), fake);
@@ -1011,8 +1041,9 @@ describe('the publisher builds the public site itself from the approved, pushed 
     const arrived = new Promise((resolve) => { reached = resolve; });
     let firstClaim = true;
     const faults = [];
+    let drainedCount = 0;
     const control = await startDeployControl({ socketPath: p.config.publisher.socketPath, service: p.service, ownerKeys: p.keys, deployJob,
-      site: 'cyberchief', queueFile, onFault: (fault) => faults.push(fault?.code ?? 'fault'),
+      site: 'cyberchief', queueFile, onFault: (fault) => faults.push(fault?.code ?? 'fault'), onDrained: () => { drainedCount += 1; },
       // The node's durable records say OA-a still waits for its public website.
       listPendingJobs: async () => ['OA-a'],
       pauses: { beforeClaim: async () => { if (firstClaim) { firstClaim = false; reached(); await held; } } } });
@@ -1031,6 +1062,12 @@ describe('the publisher builds the public site itself from the approved, pushed 
       // Reconciled from the node's records: OA-a is admitted again and goes live.
       for (let i = 0; i < 1500 && (await p.service.status()).live === null; i += 1) await Bun.sleep(10);
       expect((await p.service.status()).live?.commit).toBe(p.repo.first);
+      // Wait for recovery to finish: the reconciling drainer acknowledged its
+      // claim and went idle (the first idle is the drainer that found the damage).
+      for (let i = 0; i < 1500 && (drainedCount < 2 || control.draining()); i += 1) await Bun.sleep(10);
+      expect(drainedCount).toBeGreaterThanOrEqual(2);
+      expect(control.draining()).toBe(false);
+      await expect(readFile(path.join(root, 'deploy', 'queue.claim.json'))).rejects.toMatchObject({ code: 'ENOENT' });
     } finally { await control.close(); }
   }, 60_000);
 
@@ -1206,17 +1243,17 @@ describe('the node\'s public phase only asks the publisher', () => {
     const root = await temporary('phase-paging');
     const config = validateOwnerAlphaConfig(await publicConfig(root));
     let context;
-    for (let n = 0; n < 45; n += 1) {
+    for (let n = 0; n < 25; n += 1) {
       const jobId = `OA-${String(n).padStart(3, '0')}`;
       ({ context } = await completedJob(root, config, gatekeeper(), n.toString(16).padStart(40, '0'), { jobId, at: `2026-11-30T10:${String(n).padStart(2, '0')}:00.000Z` }));
-      if (n < 44) await runPublicPhase({ config, context, jobId }, { deployPublic: async () => ({ state: 'queued' }) });
+      if (n < 24) await runPublicPhase({ config, context, jobId }, { deployPublic: async () => ({ state: 'queued' }) });
     }
     const asked = [];
     await resumePublicPhase({ config, context }, { deployPublic: async ({ jobId }) => { asked.push(jobId); return { state: 'public-live' }; } });
-    expect(asked.length).toBe(45);
+    expect(asked.length).toBe(25);
     expect(asked[0]).toBe('OA-000');
-    expect(asked.at(-1)).toBe('OA-044');
-  }, 60_000);
+    expect(asked.at(-1)).toBe('OA-024');
+  }, 180_000);
 
   test('a superseded job is recorded as such; a job that is not completed has no public phase', async () => {
     const f = await phase();

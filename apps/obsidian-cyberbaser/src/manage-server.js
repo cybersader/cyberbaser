@@ -178,12 +178,14 @@ export class ManageServerModal extends Modal {
   async showRedeploy(site, notice = null, keepDigest = '') {
     const { contentEl } = this;
     contentEl.empty();
-    this.setTitle?.(`Publish ${site.label}`);
+    this.setTitle?.('Publish current version');
     const line = this.status(notice ?? 'Asking the site for its current version…');
     let prepared;
     try { prepared = await this.server.prepareRedeploy(site.slug); } catch (error) { line.setText(messageFor(error)); return; }
     if (!notice) line.remove();
     const shown = prepared.display;
+    // Titled with the site as the certified challenge names it.
+    this.setTitle?.(`Publish ${shown.site}`);
     const facts = contentEl.createEl('dl', { cls: 'cyberbaser-facts' });
     const fact = (label, value) => { facts.createEl('dt', { text: label }); facts.createEl('dd', { text: value }); };
     // The site as the gatekeeper's certified challenge names it, not the node's label.

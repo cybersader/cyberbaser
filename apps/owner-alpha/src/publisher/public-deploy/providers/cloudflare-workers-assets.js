@@ -216,13 +216,21 @@ export function create({ token, target, publicBaseUrl, http }) {
     /** Whether the Worker answers on workers.dev and on per-version preview addresses. */
     async exposure() {
       const result = await call('GET', `${script}/subdomain`);
-      if (typeof result?.enabled !== 'boolean') fail('public-deploy-response-invalid', 'Cloudflare gave no subdomain settings');
-      return Object.freeze({ workersDev: result.enabled, previews: result.previews_enabled === true });
+      // Each setting is true or false only when Cloudflare says so explicitly; anything else is unknown (null).
+      const flag = (value) => (typeof value === 'boolean' ? value : null);
+      return Object.freeze({ workersDev: flag(result?.enabled), previews: flag(result?.previews_enabled) });
     },
-    /** Turn preview addresses off, leaving workers.dev as it is. Returns the new settings. */
+    /**
+     * Turn preview addresses off, leaving workers.dev as it is (current.workersDev
+     * must be known). Returns what Cloudflare answered, each setting true, false
+     * or null (not stated), and whether workers.dev came back as asked.
+     */
     async disablePreviews(current) {
-      const result = await call('POST', `${script}/subdomain`, json({ enabled: current.workersDev === true, previews_enabled: false }));
-      return Object.freeze({ workersDev: result?.enabled === true, previews: result?.previews_enabled === true });
+      if (typeof current?.workersDev !== 'boolean') fail('public-deploy-response-invalid', 'workers.dev setting unknown; not changing it blindly');
+      const result = await call('POST', `${script}/subdomain`, json({ enabled: current.workersDev, previews_enabled: false }));
+      const flag = (value) => (typeof value === 'boolean' ? value : null);
+      return Object.freeze({ workersDev: flag(result?.enabled), previews: flag(result?.previews_enabled),
+        workersDevKept: result?.enabled === current.workersDev });
     },
     /** Make one existing version live at 100%. Idempotent. */
     async activate(versionId, message = `${MESSAGE_PREFIX}activate`) {

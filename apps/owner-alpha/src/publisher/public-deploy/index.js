@@ -309,20 +309,32 @@ export async function createPublicDeploy({ directory, providerName, providers = 
   // how the site is reached. Anything not confirmed is reported, not assumed.
   async function guardExposure(provided) {
     const checkedAt = now();
-    if (typeof provided.exposure !== 'function') return { previews: 'unknown', workersDev: 'unknown', checkedAt };
+    const unknown = { previews: 'unknown', workersDev: 'unknown', checkedAt };
+    if (typeof provided.exposure !== 'function') return unknown;
+    const word = (value) => (value === true ? 'on' : value === false ? 'off' : 'unknown');
     let seen;
-    try { seen = await provided.exposure(); } catch { return { previews: 'unknown', workersDev: 'unknown', checkedAt }; }
-    let previews = seen.previews ? 'on' : 'off';
-    if (seen.previews && typeof provided.disablePreviews === 'function') {
-      try { previews = (await provided.disablePreviews(seen)).previews ? 'on' : 'off'; } catch { previews = 'on'; }
+    try { seen = await provided.exposure(); } catch { return unknown; }
+    let previews = word(seen.previews);
+    let workersDev = word(seen.workersDev);
+    let workersDevChanged = false;
+    // Previews not confirmed off are turned off, but only when workers.dev is
+    // known, so its setting is kept exactly as it was.
+    if (previews !== 'off' && workersDev !== 'unknown' && typeof provided.disablePreviews === 'function') {
+      try {
+        const after = await provided.disablePreviews(seen);
+        previews = word(after.previews);
+        workersDev = word(after.workersDev);
+        workersDevChanged = after.workersDevKept !== true;
+      } catch { previews = previews === 'off' ? 'off' : previews === 'on' ? 'on' : 'unknown'; }
     }
-    return { previews, workersDev: seen.workersDev ? 'on' : 'off', checkedAt };
+    return { previews, workersDev, ...(workersDevChanged ? { workersDevChanged: true } : {}), checkedAt };
   }
   const warningsOf = (exposure) => [
     ...(exposure?.previews === 'on' ? ['preview-urls-enabled'] : []),
     ...(exposure?.previews === 'unknown' ? ['preview-urls-unknown'] : []),
     ...(exposure?.workersDev === 'on' ? ['workers-dev-enabled'] : []),
     ...(exposure?.workersDev === 'unknown' ? ['workers-dev-unknown'] : []),
+    ...(exposure?.workersDevChanged ? ['workers-dev-changed'] : []),
   ];
 
   const describeVersion = (version) => (version === null ? null : { commit: version.commit ?? null, versionId: version.versionId,
