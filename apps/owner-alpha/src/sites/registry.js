@@ -64,6 +64,21 @@ export function validRepository(value) {
   return typeof value === 'string' && REPOSITORY_RE.test(value) && !value.endsWith('.git') && !value.includes('..');
 }
 
+/**
+ * One repository's identity, case-normalised: "owner/name" from either the
+ * registry form or a GitHub remote URL. Null for anything else.
+ */
+export function repositoryKey(value) {
+  if (typeof value !== 'string') return null;
+  let name = value;
+  const remote = /^https:\/\/github\.com\/([^/]+\/[^/]+?)(?:\.git)?\/?$/u.exec(value);
+  if (remote) name = remote[1];
+  return validRepository(name) ? name.toLowerCase() : null;
+}
+
+// Every site owns a block of four ports: owner, reader, the suggestion form
+// (owner + 2) and one spare. Blocks never overlap and are never reused.
+export const PORT_BLOCK = 4;
 function validPort(port) { return Number.isSafeInteger(port) && port >= 1024 && port <= 65534 && port !== 80; }
 
 function validateSite(site) {
@@ -90,11 +105,12 @@ export function validateRegistry(value) {
   const legacy = value.sites.filter((s) => s.layout === 'legacy');
   if (legacy.length > 1 || (legacy.length === 1 && value.sites[0] !== legacy[0])) refuse('invalid-site-registry');
   const slugs = new Set(value.sites.map((s) => s.slug));
-  const ports = value.sites.flatMap((s) => [s.ports.owner, s.ports.reader]);
+  const ports = value.sites.flatMap((s) => Array.from({ length: PORT_BLOCK }, (_, i) => s.ports.owner + i));
   if (slugs.size !== value.sites.length || new Set(ports).size !== ports.length
-    || value.sites.some((s) => s.ports.reader >= value.nextPort)) refuse('invalid-site-registry');
-  const publishers = value.sites.map((s) => s.publisher).filter((p) => p !== null);
-  if (new Set(publishers).size !== publishers.length) refuse('invalid-site-registry');
+    || value.sites.some((s) => s.ports.owner + PORT_BLOCK > value.nextPort)) refuse('invalid-site-registry');
+  // One repository belongs to at most one site, compared case-insensitively.
+  const repositories = value.sites.filter((s) => s.state !== 'removed' && s.repository !== null).map((s) => repositoryKey(s.repository));
+  if (new Set(repositories).size !== repositories.length) refuse('invalid-site-registry');
   return value;
 }
 
@@ -218,10 +234,19 @@ async function writeRegistryFile(file, registry, { createOnly = false } = {}) {
   } finally { await unlink(temp).catch((error) => { if (error.code !== 'ENOENT') throw error; }); }
 }
 
-function legacyEntry(port, clock) {
+function legacyEntry(port, repository, clock) {
   return { slug: LEGACY_SLUG, label: 'First site', layout: 'legacy', state: 'ready',
-    ports: { owner: port, reader: port + 1 }, publisher: null, owners: [], runner: 'node-render', repository: null,
+    ports: { owner: port, reader: port + 1 }, publisher: null, owners: [], runner: 'node-render', repository,
     createdAt: clock() };
+}
+
+// The registry form of site 1's repository, from its config's remote.
+function legacyRepository(remote) {
+  if (remote === null || remote === undefined) return null;
+  const match = /^https:\/\/github\.com\/([^/]+\/[^/]+?)(?:\.git)?\/?$/u.exec(remote);
+  const name = match ? match[1] : remote;
+  if (!validRepository(name)) refuse('invalid-repository');
+  return name;
 }
 
 /**
@@ -259,34 +284,47 @@ export function openSiteRegistry({ file = REGISTRY_FILE, clock = Date.now } = {}
     /**
      * Migration for an install made before multi-site support: write the one
      * legacy entry, create-once. Nothing is moved and nothing else is written.
-     * An existing registry is returned unchanged.
+     * Site 1's repository is recorded from its config so no added site can
+     * claim it. An existing registry is otherwise returned unchanged.
      */
-    migrateLegacy: ({ port }) => serial(async () => {
-      if (!validPort(port) || port + 1 >= FIRST_PORT_LIMIT) refuse('invalid-site-port');
+    migrateLegacy: ({ port, repository = null }) => serial(async () => {
+      if (!validPort(port) || port + PORT_BLOCK >= FIRST_PORT_LIMIT) refuse('invalid-site-port');
+      const name = legacyRepository(repository);
       const existing = await readRegistryFile(file);
       if (existing !== null) {
-        if (existing.sites[0].layout === 'legacy' && existing.sites[0].ports.owner !== port) refuse('legacy-port-changed');
-        return existing;
+        const first = existing.sites[0];
+        if (first.layout !== 'legacy') return existing;
+        if (first.ports.owner !== port) refuse('legacy-port-changed');
+        if (name === null || repositoryKey(first.repository) === repositoryKey(name)) return existing;
+        if (first.repository !== null) refuse('legacy-repository-changed');
+        const updated = structuredClone(existing);
+        updated.sites[0].repository = name;
+        await writeRegistryFile(file, updated); // refuses if an added site already holds it
+        return await current();
       }
       await mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
-      const registry = { v: REGISTRY_VERSION, nextPort: port + 2, sites: [legacyEntry(port, clock)] };
+      const registry = { v: REGISTRY_VERSION, nextPort: port + PORT_BLOCK, sites: [legacyEntry(port, name, clock)] };
       try { await writeRegistryFile(file, registry, { createOnly: true }); }
       catch (error) { if (error.code !== 'EEXIST') throw error; }
       return await current();
     }),
+    // An added site always names its repository: that is what its gatekeeper
+    // may push to, and no other site may hold it.
     addSite: ({ label, repository = null, owner = null }) => change((registry) => {
       const slug = slugFromLabel(label);
       if (registry.sites.some((s) => s.slug === slug)) refuse('site-exists');
       if (registry.sites.filter((s) => s.state !== 'removed').length >= MAX_SITES) refuse('site-limit');
-      if (repository !== null && !validRepository(repository)) refuse('invalid-repository');
-      if (repository !== null && registry.sites.some((s) => s.state !== 'removed' && s.repository === repository)) refuse('repository-in-use');
+      if (!validRepository(repository)) refuse('invalid-repository');
+      if (repository !== null && registry.sites.some((s) => s.state !== 'removed' && repositoryKey(s.repository) === repositoryKey(repository))) {
+        refuse('repository-in-use');
+      }
       if (owner !== null && (typeof owner !== 'string' || !NAME_RE.test(owner))) refuse('invalid-owner-name');
       const portOwner = registry.nextPort;
-      if (portOwner + 1 >= FIRST_PORT_LIMIT) refuse('site-ports-exhausted');
+      if (portOwner + PORT_BLOCK >= FIRST_PORT_LIMIT) refuse('site-ports-exhausted');
       const site = { slug, label, layout: 'cell', state: 'setting-up', ports: { owner: portOwner, reader: portOwner + 1 },
         publisher: null, owners: owner === null ? [] : [{ name: owner, ringId: null }], runner: 'node-render', repository,
         createdAt: clock() };
-      registry.nextPort = portOwner + 2;
+      registry.nextPort = portOwner + PORT_BLOCK;
       registry.sites.push(site);
       return structuredClone(site);
     }),
@@ -295,15 +333,6 @@ export function openSiteRegistry({ file = REGISTRY_FILE, clock = Date.now } = {}
       const site = find(registry, slug);
       if (site.layout === 'legacy' && state === 'removed') refuse('legacy-site-kept');
       site.state = state;
-      return structuredClone(site);
-    }),
-    // Reported by the site's own gatekeeper. Once set it never changes: a
-    // different key at the same slug is a different site.
-    recordPublisher: (slug, publisher) => change((registry) => {
-      if (typeof publisher !== 'string' || !HEX64.test(publisher)) refuse('invalid-publisher');
-      const site = find(registry, slug);
-      if (site.publisher !== null && site.publisher !== publisher) refuse('publisher-changed');
-      site.publisher = publisher;
       return structuredClone(site);
     }),
     site: async (slug) => structuredClone(find(await current(), slug)),

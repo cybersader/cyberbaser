@@ -150,10 +150,12 @@ export function desktopAction(payload) {
 export function isDesktopActionLine(line) {
   return line === ADD_COMPUTER || (typeof line === 'string' && line.startsWith(`${INVITE_OWNER} `) && SITE_SLUG.test(line.slice(INVITE_OWNER.length + 1)));
 }
-// Added sites on the same server take the next port pairs after the first
-// site's. The console reaches each through the same verified private stream.
-export const CONSOLE_SITE_PORTS = 16;
-export const sitePorts = (port) => Array.from({ length: CONSOLE_SITE_PORTS }, (_, i) => port + 2 + i).filter((p) => p < 65535);
+// Added sites take the next blocks of four ports after the first site's
+// (owner, reader, suggestion form, spare; see the site registry). The console
+// reaches each owner and reader address through the same verified stream.
+export const CONSOLE_SITES = 8;
+export const sitePorts = (port) => Array.from({ length: CONSOLE_SITES }, (_, i) => port + 4 * (i + 1))
+  .flatMap((owner) => [owner, owner + 1]).filter((p) => p < 65535);
 
 // No generic CDP exposed on the outer pipe. The page can ask for one fixed
 // native action; neither arbitrary input nor results/claims cross this pipe.

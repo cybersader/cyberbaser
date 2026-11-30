@@ -8,7 +8,7 @@ import { chmod, lstat, mkdir, open, rename, unlink } from 'node:fs/promises';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { MAX_CONFIG_BYTES, validateOwnerAlphaConfig } from '../../../apps/owner-alpha/src/config.js';
-import { siteLayout, SITE_ROOTS, validateRegistry } from '../../../apps/owner-alpha/src/sites/registry.js';
+import { LEGACY_SLUG, repositoryKey, siteLayout, SITE_ROOTS, validateRegistry } from '../../../apps/owner-alpha/src/sites/registry.js';
 
 const NODE = 65532;
 const PUBLISHER = 65533;
@@ -70,10 +70,9 @@ async function ownedDirectory(dir, uid, gid, mode) {
 export function validateSiteConfig(bytes, site, roots = SITE_ROOTS) {
   const layout = siteLayout(site, roots);
   const config = validateOwnerAlphaConfig(JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes)));
-  const remote = site.repository === null ? null : `https://github.com/${site.repository}.git`;
   if (layout.layout !== 'cell' || config.workflow.provider !== 'private-site'
     || config.repository.checkout !== layout.checkout
-    || (remote !== null && config.repository.remote.url.toLowerCase() !== remote.toLowerCase())
+    || site.repository === null || repositoryKey(config.repository.remote.url) !== repositoryKey(site.repository)
     || config.workspace.root !== layout.workspaceRoot
     || config.publisher?.socketPath !== layout.publisherSocket
     || config.publisher?.mirror !== layout.mirror
@@ -98,13 +97,31 @@ export async function reconcileSiteConfigs({ source = SITE_ROOTS.nodeConfig, des
   await writeOwned(path.join(destination, 'sites.json'), registryBytes, publisherUid, gid);
   const cells = registry.sites.filter((site) => site.layout === 'cell' && site.state !== 'removed');
   if (cells.length > 0) await ownedDirectory(path.join(destination, 'sites'), publisherUid, gid, 0o700);
+  // No added site may publish to the first site's repository or another
+  // added site's, whatever the registry says.
+  const legacyBytes = await readPrivate(path.join(source, 'owner-alpha.json'), nodeUid, gid, MAX_CONFIG_BYTES).catch(() => null);
+  let legacyRemote = null;
+  try { legacyRemote = legacyBytes === null ? null : repositoryKey(JSON.parse(legacyBytes.toString('utf8')).repository?.remote?.url); }
+  catch { legacyRemote = null; }
+  const claimed = new Map(registry.sites.filter((s) => s.layout === 'legacy' && s.repository !== null).map((s) => [repositoryKey(s.repository), s.slug]));
+  if (legacyRemote !== null) claimed.set(legacyRemote, LEGACY_SLUG);
+  // One bad site config never stops the others; the failures are reported after.
+  const refused = [];
   for (const site of cells) {
-    const bytes = await readPrivate(path.join(source, 'sites', site.slug, 'owner-alpha.json'), nodeUid, gid, MAX_CONFIG_BYTES);
-    if (bytes === null) continue;
-    validateSiteConfig(bytes, site, roots);
-    await ownedDirectory(path.join(destination, 'sites', site.slug), publisherUid, gid, 0o700);
-    await writeOwned(path.join(destination, 'sites', site.slug, 'owner-alpha.json'), bytes, publisherUid, gid);
-    digest.update(site.slug).update(bytes);
+    try {
+      const bytes = await readPrivate(path.join(source, 'sites', site.slug, 'owner-alpha.json'), nodeUid, gid, MAX_CONFIG_BYTES);
+      if (bytes === null) continue;
+      const config = validateSiteConfig(bytes, site, roots);
+      const remote = repositoryKey(config.repository.remote.url);
+      if (remote === null || (claimed.has(remote) && claimed.get(remote) !== site.slug)) throw new Error('repository-in-use');
+      claimed.set(remote, site.slug);
+      await ownedDirectory(path.join(destination, 'sites', site.slug), publisherUid, gid, 0o700);
+      await writeOwned(path.join(destination, 'sites', site.slug, 'owner-alpha.json'), bytes, publisherUid, gid);
+      digest.update(site.slug).update(bytes);
+    } catch { refused.push(site.slug); }
+  }
+  if (refused.length > 0) {
+    throw Object.assign(new Error(`site configs not copied: ${refused.join(', ')}`), { code: 'site-config-refused', sites: refused });
   }
   return digest.digest('hex');
 }

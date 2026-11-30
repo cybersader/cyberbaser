@@ -97,8 +97,16 @@ export function inviteOwnerAction({ session, request, checkCurrent, signal, cloc
     const slug = line.slice(INVITE_OWNER.length + 1);
     if (!SITE.test(slug)) return;
     busy = true;
+    let issued = false;
     try {
       await checkCurrent();
+      // The owner check comes first: a site whose gatekeeper already trusts
+      // an owner refuses the claim, and no pairing code is ever made.
+      let opened;
+      try { opened = await session.publisher('ring-claim-open', slug); }
+      catch (error) { throw new Error(error.message === 'genesis-already-pinned' ? 'site-has-owner' : 'claim-unavailable'); }
+      if (!exactKeys(opened, 'publisher,claim,expiresAt') || !hex256(opened.publisher) || !hex256(opened.claim)
+        || !isFresh(opened.expiresAt, clock(), INVITATION_TTL_MS)) throw new Error('claim-unavailable');
       let invitation;
       try {
         const envelope = { ...request('issue-invitation'), site: slug };
@@ -107,15 +115,13 @@ export function inviteOwnerAction({ session, request, checkCurrent, signal, cloc
           || invitation.requestId !== envelope.requestId || !cb1(invitation.code) || !isFresh(invitation.expiresAt, clock(), INVITATION_TTL_MS)) {
           throw new Error('invalid');
         }
+        issued = true;
       } catch { throw new Error('invitation-unavailable'); }
-      let opened;
-      try { opened = await session.publisher('ring-claim-open', slug); }
-      catch (error) { throw new Error(error.message === 'genesis-already-pinned' ? 'site-has-owner' : 'claim-unavailable'); }
-      if (!exactKeys(opened, 'publisher,claim,expiresAt') || !hex256(opened.publisher) || !hex256(opened.claim)
-        || !isFresh(opened.expiresAt, clock(), INVITATION_TTL_MS)) throw new Error('claim-unavailable');
       const links = ownerInvitationLinks({ code: invitation.code, publisher: opened.publisher, claim: opened.claim, name: invitation.label });
       await desktop.showInvitation({ html: invitationPage({ links, siteName: invitation.label, expiresAt: Math.min(invitation.expiresAt, opened.expiresAt) }), signal });
     } catch (error) {
+      // Anything after the code was made: close it so it is never left live.
+      if (issued) await session.admin({ ...request('revoke-invitation'), site: slug }).catch(() => {});
       if (!signal.aborted) await desktop.notice?.(inviteMessage(error.message, slug), { signal });
     } finally { busy = false; next = clock() + cooldownMs; }
   };

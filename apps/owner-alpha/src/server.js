@@ -3074,10 +3074,19 @@ export async function runOwnerAlphaServer({
     },
     // The administrator's owner invitation for this site: single use, 30 minutes.
     issueOwnerInvitation: () => {
-      const { code, expiresAt } = devices?.pairing.start({ kind: 'owner-device', access: 'full', label: 'Site owner',
+      const { code, expiresAt, enrollmentId } = devices?.pairing.start({ kind: 'owner-device', access: 'full', label: 'Site owner',
         confirm: 'in-hand', ttlMs: OWNER_INVITATION_TTL_MS }) ?? {};
       if (code === undefined) throw new Error('pairing-unavailable');
-      return { code, expiresAt };
+      return { code, expiresAt, enrollmentId };
+    },
+    cancelOwnerInvitation: (enrollmentId) => { try { devices?.pairing.cancel(enrollmentId); } catch { /* already used or closed */ } },
+    // 'pinned' once this site's gatekeeper trusts an owner ring, else 'uninitialized' or 'unavailable'.
+    async ownerRingState() {
+      if (!devices?.publisherStatus) return 'unavailable';
+      try {
+        const status = await devices.publisherStatus();
+        return status.identity === 'ring' && ['pinned', 'uninitialized'].includes(status.ringState) ? status.ringState : 'unavailable';
+      } catch { return 'unavailable'; }
     },
     suggestions: suggestions === null
       ? null
@@ -3195,10 +3204,17 @@ if (import.meta.main) {
       const { startSiteHost, startProductionSite } = host;
       forwardToSite = host.forwardToSite;
       const first = await loadOwnerAlphaConfig(configFile);
-      siteHost = await startSiteHost({ firstPort: first.listen.port, startSite: startProductionSite,
-        network: { relay: first.iroh?.relay ?? 'n0', reach: first.iroh?.reach ?? 'direct' },
-        log: (line) => console.log(`Sites: ${line}`) });
-      siteAdmin.current = siteHost;
+      // Added sites never take site 1 down: a failure here leaves site 1
+      // serving and the Sites page unavailable until the next restart.
+      try {
+        siteHost = await startSiteHost({ firstPort: first.listen.port, firstRepository: first.repository.remote.url,
+          startSite: startProductionSite, network: { relay: first.iroh?.relay ?? 'n0', reach: first.iroh?.reach ?? 'direct' },
+          log: (line) => console.log(`Sites: ${line}`) });
+        siteAdmin.current = siteHost;
+      } catch (error) {
+        siteHost = null;
+        console.error(`Sites: added sites are unavailable${typeof error?.code === 'string' && /^[a-z0-9-]{1,48}$/u.test(error.code) ? `: ${error.code}` : ''}`);
+      }
     }
     if (managedSetup) {
       const port = Number(process.argv[5]);
@@ -3209,7 +3225,7 @@ if (import.meta.main) {
         normalFetch: runtime.managementFetch, issueSignin: runtime.issueManagedSignin, issuePairing: runtime.issuePairing,
         // Added sites answer on their own addresses through the same private stream.
         ...(siteHost ? { siteFor: (host) => siteHost.siteForHost(host), forward: forwardToSite,
-          issueInvitation: (slug) => siteHost.inviteOwner(slug) } : {}) });
+          issueInvitation: (slug) => siteHost.inviteOwner(slug), revokeInvitation: (slug) => siteHost.revokeInvitation(slug) } : {}) });
     }
     if (runtime.upstream?.current().state === 'unreachable') console.log('GitHub: cannot reach it now; serving your notes as last copied.');
     // The sign-in link is printed before job recovery finishes: a job waiting

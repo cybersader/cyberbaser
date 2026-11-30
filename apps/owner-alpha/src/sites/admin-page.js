@@ -69,7 +69,7 @@ const NOTICES = Object.freeze({
   'site-limit': 'This server already has as many sites as it can run.',
   paused: 'Site paused. Its owner cannot publish until you resume it.',
   resumed: 'Site resumed.',
-  refused: 'That did not work. Nothing was changed.',
+  refused: 'That did not finish. Check the list below before trying again.',
 });
 
 function formParser(fields) {

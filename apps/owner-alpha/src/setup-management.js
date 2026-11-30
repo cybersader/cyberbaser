@@ -110,9 +110,10 @@ export async function connectManagementSocket(directory, service) {
 // used as URL parameters here, and arbitrary input is never signed.
 // `siteFor(host)` and `forward(site, request)`: on a server with several sites,
 // a request for an added site's own address goes to that site unchanged.
-// `issueInvitation(slug)`: that site's single-use owner pairing code.
+// `issueInvitation(slug)`: that site's single-use owner pairing code;
+// `revokeInvitation(slug)` closes it again.
 export async function startSetupManagement({ directory, port, setupFetch, links, complete, normalFetch = null, issueSignin = null, issuePairing = null,
-  siteFor = null, forward = null, issueInvitation = null }) {
+  siteFor = null, forward = null, issueInvitation = null, revokeInvitation = null }) {
   const { id, key } = await loadIdentity(directory);
   const origin = originFor(port), generation = token();
   let normal = false, window = 0, calls = 0;
@@ -135,7 +136,7 @@ export async function startSetupManagement({ directory, port, setupFetch, links,
       if (split !== data.length - 1) return socket.destroy();
       try {
         const req = JSON.parse(data.subarray(0, split).toString('utf8'));
-        if (req?.action === 'issue-invitation') {
+        if (req?.action === 'issue-invitation' || req?.action === 'revoke-invitation') {
           // The administrator's owner invitation for one added site.
           if (!exactKeys(req, 'v,action,id,port,generation,requestId,site') || req.v !== 1 || req.id !== id || req.port !== port
             || req.generation !== generation || !isToken(req.requestId) || typeof req.site !== 'string' || !/^[a-z][a-z0-9-]{0,31}$/u.test(req.site)
@@ -143,6 +144,11 @@ export async function startSetupManagement({ directory, port, setupFetch, links,
             return socket.end(JSON.stringify({ ok: false }));
           }
           issuedRequests.add(req.requestId);
+          if (req.action === 'revoke-invitation') {
+            return void Promise.resolve(revokeInvitation?.(req.site)).then((revoked) => {
+              socket.end(JSON.stringify({ ok: true, requestId: req.requestId, revoked: revoked === true }));
+            }, () => socket.end(JSON.stringify({ ok: false })));
+          }
           return void Promise.resolve(issueInvitation(req.site)).then(({ code, expiresAt, label }) => {
             socket.end(JSON.stringify({ ok: true, requestId: req.requestId, code, expiresAt, label }));
           }, () => socket.end(JSON.stringify({ ok: false })));

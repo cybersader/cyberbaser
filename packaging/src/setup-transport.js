@@ -195,7 +195,7 @@ async function pinnedSession(route, address, port, directory, onCheck, signal, s
       return { input: run.child.stdin, output: run.child.stdout, closed: run.done, close: () => run.child.kill() };
     },
     async admin(action) {
-      if (!['issue-setup', 'revoke-setup', 'issue-signin', 'issue-pairing', 'issue-invitation'].includes(action?.action)) throw new Error('unsupported-admin-action');
+      if (!['issue-setup', 'revoke-setup', 'issue-signin', 'issue-pairing', 'issue-invitation', 'revoke-invitation'].includes(action?.action)) throw new Error('unsupported-admin-action');
       const run = operation('admin');
       const timer = setTimeout(() => run.child.kill(), 5000).unref();
       try {

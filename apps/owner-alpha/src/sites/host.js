@@ -8,7 +8,8 @@
 // their owners. Nothing here publishes or approves: each site's publishes are
 // approved only by its own owner's devices at its own gatekeeper.
 import { constants, existsSync } from 'node:fs';
-import { chmod, lstat, mkdir, open, rename } from 'node:fs/promises';
+import { randomBytes } from 'node:crypto';
+import { chmod, lstat, mkdir, open, readdir, rename, unlink } from 'node:fs/promises';
 import path from 'node:path';
 import { openSiteRegistry, runnableSites, siteLayout, SITE_ROOTS } from './registry.js';
 
@@ -54,55 +55,90 @@ export function siteSetupLayout(site, { roots = SITE_ROOTS, relay = 'n0', reach 
     publication: 'private-site',
     relay, reach,
     workspaceRoot: layout.workspaceRoot,
+    // The setup wizard's own cookie name, so the administrator's site 1
+    // sign-in on the same host is never replaced (cookies ignore ports).
+    // The setup session is never carried into the finished site: the
+    // administrator manages sites but holds no owner session on them.
     setupCookieName: `cb_setup_${site.slug.replaceAll('-', '_')}`,
   });
 }
 
-async function writePrivateJson(file, value) {
-  const temporary = `${file}.${process.pid}.tmp`;
-  const handle = await open(temporary, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY | constants.O_NOFOLLOW, 0o600);
-  try { await handle.writeFile(`${JSON.stringify(value, null, 2)}\n`); await handle.sync(); }
-  finally { await handle.close(); }
-  await rename(temporary, file);
+const TEMP_RE = /^\.(owner-alpha|layout)\.json\.[0-9a-f]{16}\.tmp$/u;
+
+/** Remove only this writer's leftover temporary files: regular, ours, by exact name. */
+export async function removeStaleTemporaries(directory) {
+  let names;
+  try { names = await readdir(directory); } catch (error) { if (error.code === 'ENOENT') return 0; throw error; }
+  let removed = 0;
+  for (const name of names.filter((entry) => TEMP_RE.test(entry))) {
+    const target = path.join(directory, name);
+    const info = await lstat(target).catch(() => null);
+    if (info?.isFile() && (typeof process.getuid !== 'function' || info.uid === process.getuid())) {
+      await unlink(target).catch((error) => { if (error.code !== 'ENOENT') throw error; });
+      removed += 1;
+    }
+  }
+  return removed;
 }
+
+export async function writePrivateJson(file, value) {
+  const temporary = path.join(path.dirname(file), `.${path.basename(file)}.${randomBytes(8).toString('hex')}.tmp`);
+  const handle = await open(temporary, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY | constants.O_NOFOLLOW, 0o600);
+  try {
+    try { await handle.writeFile(`${JSON.stringify(value, null, 2)}\n`); await handle.sync(); }
+    finally { await handle.close(); }
+    await rename(temporary, file);
+  } finally { await unlink(temporary).catch((error) => { if (error.code !== 'ENOENT') throw error; }); }
+}
+
+const safeCode = (error) => (typeof error?.code === 'string' && /^[a-z0-9-]{1,48}$/u.test(error.code) ? error.code : 'unexpected-error');
 
 /**
  * Starts and tracks every added site. `startSite({ site, layout, setupLayout })`
  * returns a running site: { origin, readerOrigin, mode: 'setup' | 'normal',
  * issueOwnerInvitation(), setupLink?(), stop() }. Injected for tests.
  */
-export async function startSiteHost({ firstPort, registry = openSiteRegistry(), startSite, roots = SITE_ROOTS,
+export async function startSiteHost({ firstPort, firstRepository = null, registry = openSiteRegistry(), startSite, roots = SITE_ROOTS,
   network = {}, log = () => {} }) {
   if (typeof startSite !== 'function') throw new TypeError('startSite is required');
   // Migration: the running single site becomes site 1 in place. Create-once;
   // nothing is moved, and its paths, ports and identity stay as they were.
-  await registry.migrateLegacy({ port: firstPort });
+  // Its repository is recorded so no added site can claim it.
+  await registry.migrateLegacy({ port: firstPort, repository: firstRepository });
   const running = new Map();
-  const failed = new Set();
+  const failed = new Map();
 
+  // Each added site starts on its own: any failure marks that site failed,
+  // with a safe reason, and never reaches site 1 or the other sites.
   async function launch(site) {
     if (site.layout === 'legacy' || running.has(site.slug)) return;
-    const layout = await prepareSiteDirectories(site, roots);
-    const setupLayout = siteSetupLayout(site, { roots, ...network });
     try {
-      running.set(site.slug, await startSite({ site, layout, setupLayout, onConfigured: () => log(`site ${site.slug} is set up`) }));
+      const layout = await prepareSiteDirectories(site, roots);
+      await removeStaleTemporaries(layout.configDirectory);
+      await removeStaleTemporaries(layout.nodeHome);
+      const setupLayout = siteSetupLayout(site, { roots, ...network });
+      const onFailed = (error) => { running.delete(site.slug); failed.set(site.slug, safeCode(error)); log(`site ${site.slug} stopped: ${safeCode(error)}`); };
+      running.set(site.slug, await startSite({ site, layout, setupLayout, onConfigured: () => log(`site ${site.slug} is set up`), onFailed }));
       failed.delete(site.slug);
     } catch (error) {
-      failed.add(site.slug);
-      log(`site ${site.slug} could not start${error?.code ? `: ${error.code}` : ''}`);
+      failed.set(site.slug, safeCode(error));
+      log(`site ${site.slug} could not start: ${safeCode(error)}`);
     }
   }
 
   async function reconcile() {
-    const sites = runnableSites(await registry.read());
+    let sites;
+    try { sites = runnableSites(await registry.read()); }
+    catch (error) { log(`site list unreadable: ${safeCode(error)}`); return; }
     const wanted = new Set(sites.map((s) => s.slug));
     for (const [slug, site] of running) {
-      if (!wanted.has(slug)) { running.delete(slug); await site.stop(); }
+      if (!wanted.has(slug)) { running.delete(slug); await site.stop().catch(() => {}); }
     }
     for (const site of sites) await launch(site);
   }
   await reconcile();
 
+  const invitations = new Map();
   const live = (slug) => {
     const site = running.get(slug);
     if (!site) throw Object.assign(new Error('site-not-running'), { code: 'site-not-running' });
@@ -117,6 +153,7 @@ export async function startSiteHost({ firstPort, registry = openSiteRegistry(), 
         slug: s.slug, label: s.label, layout: s.layout, state: s.state, repository: s.repository,
         owners: s.owners.map((o) => o.name), port: s.ports.owner,
         mode: s.layout === 'legacy' ? 'normal' : running.get(s.slug)?.mode ?? (failed.has(s.slug) ? 'failed' : 'stopped'),
+        ...(failed.has(s.slug) && !running.has(s.slug) ? { problem: failed.get(s.slug) } : {}),
       }));
     },
     async addSite({ label, repository, owner = null }) {
@@ -124,6 +161,7 @@ export async function startSiteHost({ firstPort, registry = openSiteRegistry(), 
       if (current.sites.filter((s) => s.state !== 'removed' && s.layout === 'cell').length >= MAX_CONSOLE_SITES) {
         throw Object.assign(new Error('site-limit'), { code: 'site-limit' });
       }
+      // Written first; starting it never undoes or hides the write.
       const site = await registry.addSite({ label, repository, owner });
       await reconcile();
       return site;
@@ -133,12 +171,31 @@ export async function startSiteHost({ firstPort, registry = openSiteRegistry(), 
       await reconcile();
       return site;
     },
-    /** The administrator's single-use, 30-minute owner pairing code for one site. */
+    /**
+     * The administrator's single-use, 30-minute owner pairing code for one
+     * site. Refused before any code exists once the site's gatekeeper trusts
+     * an owner. One invitation per site is live at a time: a new one closes
+     * the last, so repeated clicks cannot fill the pairing limit.
+     */
     async inviteOwner(slug) {
       const site = await registry.site(slug);
-      const invitation = await live(slug).issueOwnerInvitation();
-      if (site.state === 'setting-up') await registry.setState(slug, 'waiting-for-owner');
+      const target = live(slug);
+      if (typeof target.ownerRingState === 'function' && await target.ownerRingState() === 'pinned') {
+        throw Object.assign(new Error('site-has-owner'), { code: 'site-has-owner' });
+      }
+      if (invitations.has(slug)) { target.cancelOwnerInvitation?.(invitations.get(slug)); invitations.delete(slug); }
+      const invitation = await target.issueOwnerInvitation();
+      if (typeof invitation.enrollmentId === 'string') invitations.set(slug, invitation.enrollmentId);
+      try { if (site.state === 'setting-up') await registry.setState(slug, 'waiting-for-owner'); }
+      catch (error) { log(`site ${slug} state not updated: ${safeCode(error)}`); }
       return Object.freeze({ slug, label: site.label, code: invitation.code, expiresAt: invitation.expiresAt });
+    },
+    /** Closes the site's live invitation (the console calls this when the claim fails). */
+    revokeInvitation(slug) {
+      const enrollmentId = invitations.get(slug);
+      invitations.delete(slug);
+      if (enrollmentId !== undefined) running.get(slug)?.cancelOwnerInvitation?.(enrollmentId);
+      return enrollmentId !== undefined;
     },
     /** A one-time setup link for an added site still connecting its repository. */
     setupLink(slug) {
@@ -182,12 +239,14 @@ export async function forwardToSite(site, request) {
  * The production `startSite`: an added site's own first-run setup until its
  * repository is connected, then its own node, both in this process.
  */
-export async function startProductionSite({ site, layout, setupLayout, onConfigured }) {
+export async function startProductionSite({ site, layout, setupLayout, onConfigured, onFailed = () => {} }) {
+  const normal = (runtime) => ({ mode: 'normal', origin: runtime.ownerOrigin, readerOrigin: runtime.readerOrigin ?? null,
+    issueOwnerInvitation: runtime.issueOwnerInvitation, cancelOwnerInvitation: runtime.cancelOwnerInvitation,
+    ownerRingState: runtime.ownerRingState });
   if (existsSync(layout.config)) {
     const { runOwnerAlphaServer } = await import('../server.js');
     const runtime = await runOwnerAlphaServer({ configFile: layout.config });
-    return Object.freeze({ mode: 'normal', origin: runtime.ownerOrigin, readerOrigin: runtime.readerOrigin ?? null,
-      issueOwnerInvitation: runtime.issueOwnerInvitation, stop: () => runtime.stop(true) });
+    return Object.freeze({ ...normal(runtime), stop: () => runtime.stop(true) });
   }
   const { openDeviceStore } = await import('../core/device-store.js');
   const { createPairingManager, OWNER_INVITATION_TTL_MS } = await import('../core/pairing.js');
@@ -219,11 +278,19 @@ export async function startProductionSite({ site, layout, setupLayout, onConfigu
       if (node) return node.issueOwnerInvitation();
       const started = pairing?.start({ kind: 'owner-device', access: 'full', label: 'Site owner', confirm: 'in-hand', ttlMs: OWNER_INVITATION_TTL_MS });
       if (!started) throw Object.assign(new Error('pairing-unavailable'), { code: 'pairing-unavailable' });
-      return { code: started.code, expiresAt: started.expiresAt };
+      return { code: started.code, expiresAt: started.expiresAt, enrollmentId: started.enrollmentId };
     },
+    cancelOwnerInvitation: (enrollmentId) => {
+      if (node) return node.cancelOwnerInvitation(enrollmentId);
+      try { pairing?.cancel(enrollmentId); } catch { /* already used or closed */ }
+    },
+    ownerRingState: async () => (node ? node.ownerRingState() : 'unavailable'),
     async stop() { stopped = true; await Promise.all([setup.stop(true), carrier?.close().catch(() => {}), node?.stop(true)]); },
   };
-  setup.completed.then(async ({ state, session }) => {
+  // The setup session ends with setup: the finished site starts with no owner
+  // session, so the administrator who connected the repository cannot act as
+  // its owner. Its owner signs in from their own paired devices.
+  setup.completed.then(async ({ state }) => {
     const { config } = ownerConfigFromSetup(state, { ...setupLayout, publisherSocket: layout.publisherSocket });
     await writePrivateJson(layout.config, config);
     await carrier?.close().catch(() => {});
@@ -231,9 +298,9 @@ export async function startProductionSite({ site, layout, setupLayout, onConfigu
     await setup.stopHttp(false);
     if (stopped) return;
     const { runOwnerAlphaServer } = await import('../server.js');
-    node = await runOwnerAlphaServer({ configFile: layout.config, adoptSession: session, pendingStarter: state.notes.starterCommit ?? null });
-    Object.assign(handle, { mode: 'normal', origin: node.ownerOrigin, readerOrigin: node.readerOrigin ?? null });
+    node = await runOwnerAlphaServer({ configFile: layout.config, pendingStarter: state.notes.starterCommit ?? null });
+    Object.assign(handle, normal(node));
     onConfigured?.();
-  }).catch(() => {});
+  }).catch((error) => { onFailed(error); });
   return handle;
 }
