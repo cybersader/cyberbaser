@@ -95,8 +95,12 @@ export async function handleSiteAdminRoutes({ request, url, csrfToken, siteAdmin
     if (keys.some((key) => key !== 'notice') || keys.length > 1) return errorResponse(400, 'unexpected-query');
     const notice = NOTICES[url.searchParams.get('notice')] ?? null;
     if (request.method === 'HEAD') return html(null);
-    return html(pageShell({ title: 'Sites', script: '/owner/assets/sites.js',
+    const page = html(pageShell({ title: 'Sites', script: '/owner/assets/sites.js',
       body: sitesPage({ csrfToken, sites: await siteAdmin.list(), notice }) }));
+    // Plain HTML form posts carry `Origin: null` under no-referrer, which the
+    // Origin check refuses. Same-origin still sends no referrer off this site.
+    page.headers.set('Referrer-Policy', 'same-origin');
+    return page;
   }
   const action = /^\/owner\/sites\/(add|setup|pause|resume)$/u.exec(url.pathname)?.[1];
   if (!action || url.search !== '') return errorResponse(404, 'not-found');
