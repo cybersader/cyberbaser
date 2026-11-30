@@ -17,6 +17,7 @@ import { ringDatabase } from './core/owner-ring.js';
 import { OwnerRingModal, unlockSetting } from './owner-ring-modal.js';
 import { AddPhoneSheet, ScanRingSheet, SetupSheet } from './setup-sheet.js';
 import { ADD_PHONE_ACTION, ADD_RING_ACTION, JOIN_ACTION, SETUP_ACTION, setupFromLink } from './core/setup-link.js';
+import { createRenderGate, isBrowserRuntime, persistStorageOnce, takeHashPayload } from './core/browser-runtime.js';
 import { createLocalUnlockPrompt } from './local-unlock-modal.js';
 import { desktopLocalUnlock } from './touch-id-unlock.js';
 import { createPinUnlockProvider, PIN_WINDOWS_MS } from './core/pin-unlock.js';
@@ -489,16 +490,36 @@ class ApprovalsModal extends Modal {
   onClose() { this.contentEl.empty(); }
 }
 
+// A new ring device key in a browser tab: ask once to keep this origin's
+// storage, so the browser does not clear the key under storage pressure.
+function keepStorageOnNewKey(provider, persist) {
+  const after = (method) => async (...args) => { const result = await provider[method](...args); persist(); return result; };
+  return Object.freeze({ ...provider, setup: after('setup'), sealWithoutPrompt: after('sealWithoutPrompt'), switchMethod: after('switchMethod') });
+}
+
 class CyberbaserSettingTab extends PluginSettingTab {
   constructor(plugin) {
     super(plugin.app, plugin);
     this.plugin = plugin;
+    this.gate = createRenderGate();
   }
 
-  async display() {
+  // Everything is read first; rows are drawn in one synchronous pass, and only
+  // by the newest call, so overlapping display() calls never stack rows.
+  display() {
+    return this.gate.run(async () => {
+      const paired = await this.plugin.controller.paired();
+      const ringIdentity = await this.plugin.controller.ring.identity();
+      const signer = ringIdentity ? null : await this.plugin.controller.signingDevice();
+      return { paired, ringIdentity, signer };
+    }, (state) => this.draw(state));
+  }
+
+  hide() { this.gate.cancel(); super.hide?.(); }
+
+  draw({ paired, ringIdentity, signer }) {
     const { containerEl } = this;
     containerEl.empty();
-    const paired = await this.plugin.controller.paired();
     new Setting(containerEl)
       .setName(paired ? 'Paired with your Cyberbaser node' : 'Not paired')
       .setDesc(paired ? `This device can ${describeGrants(paired.grants)}.` : 'Pair this device to see what is live and send changes.')
@@ -510,8 +531,6 @@ class CyberbaserSettingTab extends PluginSettingTab {
           this.display();
         })
         : button.setButtonText('Have a code?').onClick(() => new PairModal(this.plugin).open())));
-    const ringIdentity = await this.plugin.controller.ring.identity();
-    const signer = ringIdentity ? null : await this.plugin.controller.signingDevice();
     new Setting(containerEl).setName('Owner key ring').setDesc('Set up or manage devices for a ring-enabled site.')
       .addButton((button) => button.setButtonText('Open').onClick(() => this.plugin.openOwnerRing()));
     if (!ringIdentity) new Setting(containerEl)
@@ -560,7 +579,9 @@ export default class CyberbaserPlugin extends Plugin {
     // computer. PIN (with optional Touch ID) is a switch in Owner key ring.
     const deviceUnlock = createDeviceKeyUnlockProvider({ probe: () => probeDeviceKeys({ backend: ringBackend, scope: `probe:${scope}` }) });
     void deviceUnlock.ready();
-    this.#localUnlock = createLocalUnlockProvider({ pin: this.#pinUnlock, device: deviceUnlock });
+    this.browserRuntime = isBrowserRuntime({ platform: Platform });
+    this.#localUnlock = keepStorageOnNewKey(createLocalUnlockProvider({ pin: this.#pinUnlock, device: deviceUnlock }),
+      this.browserRuntime ? persistStorageOnce() : () => {});
     const lock = () => { this.#localUnlock.lock(); unlockPrompt.close(); };
     this.registerDomEvent(document, 'visibilitychange', () => { if (document.hidden) lock(); });
     this.registerDomEvent(window, 'pagehide', lock);
@@ -624,6 +645,13 @@ export default class CyberbaserPlugin extends Plugin {
     }));
     this.registerObsidianProtocolHandler(SETUP_ACTION, (params) => { void this.openSetupLink(params, false); });
     this.registerObsidianProtocolHandler(JOIN_ACTION, (params) => { void this.openSetupLink(params, true); });
+    // A browser tab (for example OpenClast) gets the same links in its address.
+    if (this.browserRuntime) {
+      const open = (payload) => { if (payload !== null) void this.openSetupLink(payload.params ?? {}, payload.action === JOIN_ACTION); };
+      const initial = takeHashPayload(); // stripped now, opened once the workspace is ready
+      this.app.workspace.onLayoutReady(() => open(initial));
+      this.registerDomEvent(window, 'hashchange', () => open(takeHashPayload()));
+    }
     this.registerObsidianProtocolHandler(ADD_PHONE_ACTION, () => new AddPhoneSheet(this).open());
     this.registerObsidianProtocolHandler(ADD_RING_ACTION, (params) => {
       if (typeof params?.c === 'string' && params.c.length <= 256) new ScanRingSheet(this, params.c).open();

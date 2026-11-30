@@ -32,9 +32,27 @@ function throughBridge(socketPath, address, { method = 'GET', headers = {}, body
   });
 }
 
+// CYBERBASER_LINK_VIA_HASH=1: setup and join links reach the tab the way a
+// browser workspace (OpenClast) gets them, in the page address, not through
+// obsidian://. The plugin must strip the payload from the address at once.
+const VIA_HASH = process.env.CYBERBASER_LINK_VIA_HASH === '1';
+export const hashDeliveries = [];
+
 async function dispatchObsidian(page, link) {
   const { hostname, searchParams, protocol } = new URL(link);
   if (protocol !== 'obsidian:') throw new Error('Not an Obsidian protocol link');
+  if (VIA_HASH && ['cyberbaser-setup', 'cyberbaser-join'].includes(hostname)) {
+    const before = await page.evaluate(() => location.pathname + location.search);
+    const after = await page.evaluate((fragment) => new Promise((resolve) => {
+      location.hash = fragment;
+      // The plugin strips on hashchange; give it one tick.
+      setTimeout(() => resolve({ url: location.pathname + location.search + location.hash, hash: location.hash,
+        historyLength: history.length }), 50);
+    }), `#${hostname}=${searchParams.toString()}`);
+    if (after.hash !== '' || after.url !== before) throw new Error('The plugin left the setup payload in the address');
+    hashDeliveries.push({ action: hostname, strippedFromAddress: true, addressAfter: after.url });
+    return;
+  }
   const params = { action: hostname, ...Object.fromEntries(searchParams) };
   await page.evaluate((data) => {
     if (typeof window.OBS_ACT === 'function') window.OBS_ACT(data);
@@ -138,6 +156,7 @@ export async function guidedWalkthrough({ chromium, node, call, openObsidian, de
   const actions = { computer: [], phone: [], publish: [], refusal: [] };
   const budgets = { computer: 5, phone: 4, publish: 5, refusal: 4 };
   record.ownerActions = actions;
+  record.linkDelivery = VIA_HASH ? { mode: 'url-hash', deliveries: hashDeliveries } : { mode: 'obsidian-protocol' };
   async function act(flow, name, perform) {
     actions[flow].push(name);
     step(name, { ownerAction: flow });
