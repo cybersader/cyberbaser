@@ -141,7 +141,7 @@ export async function addedSiteGatekeeper(slug, { roots = SITE_ROOTS, registry =
   const uid = process.getuid();
   const gid = process.getgid();
   for (const [dir, mode] of [[path.join(roots.publisherHome, 'sites'), 0o700], [layout.publisherHome, 0o700],
-    [layout.publisherForge, 0o700], [layout.publisherOwners, 0o700], [layout.publisherRingCheckpoint, 0o700],
+    [layout.publisherForge, 0o700], [layout.publisherOwners, 0o700], [layout.publisherRingCheckpoint, 0o700], [layout.publisherDeploy, 0o700],
     [path.join(roots.publisherRun, 'sites'), 0o710], [layout.publisherRun, 0o710],
     [path.join(roots.mirrorParent, 'sites'), 0o750], [layout.mirrorParent, 0o750]]) {
     await ownedDirectory(dir, uid, gid, mode);
@@ -176,7 +176,9 @@ export async function startAddedGatekeepers({ appRoot, socketGroup, http, signal
       ...(adminRing === null ? {} : { admin: { ring: adminRing, site: site.slug } }) };
     const run = siteConfigReady(layout)
       ? publisherCli.runPublisherCli({ configFile: layout.publisherConfig, socketPath: layout.publisherSocket,
-        repository: layout.publisherRepository, projectRoot: appRoot, socketGroup, owners, signal, ...(http ? { forgeOptions: { http } } : {}) })
+        repository: layout.publisherRepository, projectRoot: appRoot, socketGroup, owners, signal, ...(http ? { forgeOptions: { http } } : {}),
+        // Used only when the site's config names a public website.
+        publicDeploy: { directory: layout.publisherDeploy, site: site.slug } })
       : publisherCli.runSetupForgeCli({ socketPath: layout.publisherSocket, stateDirectory: layout.publisherForge, clientId: null,
         mirror: layout.mirror, checkout: layout.checkout, socketGroup, http, owners, signal });
     running.push(run.catch((error) => log(`site ${site.slug}: gatekeeper stopped${error?.code ? `: ${error.code}` : ''}`)));

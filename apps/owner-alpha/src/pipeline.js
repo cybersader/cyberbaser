@@ -6,7 +6,7 @@ import { applyAcceptedOperation } from './apply.js';
 import { createJsonArtifactOnce, readJsonArtifact, replaceJsonArtifactAtomic } from './artifacts.js';
 import { rm } from 'node:fs/promises';
 import { runPreApplyChecks } from './checks.js';
-import { computePolicyRevision, isPrivateSite, validateOwnerAlphaConfig } from './config.js';
+import { computePolicyRevision, hasPublicSite, isPrivateSite, validateOwnerAlphaConfig } from './config.js';
 import {
   discoverDeploymentRun,
   monitorDeploymentRun,
@@ -1050,12 +1050,23 @@ export async function runOwnerAlphaPipeline(input = {}, dependencyOverrides = {}
     ...(input.dependencies ?? {}),
   }));
   const jobId = validateJobId(input.jobId);
-  return withFileLock(context, PIPELINE_MUTATION_LOCK, async (mutationLock) => executeLocked(
+  const summary = await withFileLock(context, PIPELINE_MUTATION_LOCK, async (mutationLock) => executeLocked(
     { ...input, jobId, mutationLock },
     config,
     context,
     dependencies,
   ));
+  // The public website (design/public-deployment.mdx) follows the private one,
+  // outside the mutation lock. Its outcome is its own record: a public failure
+  // never changes this job, its commit or the private site.
+  if (summary.state === 'completed' && hasPublicSite(config) && dependencies.publicPhase !== false) {
+    const { runPublicPhase } = await import('./public-phase.js');
+    const publicWebsite = await runPublicPhase({ config, context, projectRoot, jobId },
+      typeof dependencies.publicPhase === 'object' && dependencies.publicPhase !== null ? dependencies.publicPhase : {})
+      .catch(() => null);
+    return deepFreeze({ ...summary, ...(publicWebsite ? { publicWebsite: { state: publicWebsite.state, code: publicWebsite.code ?? null } } : {}) });
+  }
+  return summary;
 }
 
 export async function resumeOwnerAlphaPipeline(input = {}, dependencyOverrides = {}) {

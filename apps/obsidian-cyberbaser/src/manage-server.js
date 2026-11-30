@@ -78,6 +78,11 @@ export class ManageServerModal extends Modal {
       if (site.mode === 'normal' || site.mode === 'setup') {
         this.button(actions, 'Invite owner', async (tap) => this.showInvite(await this.server.inviteOwner(site.slug, tap), site));
       }
+      // Quiet: nothing shows while the public website is current; one mark when it needs something.
+      const pub = site.publicWebsite;
+      if (pub?.connection === 'needs-new-token') name.createSpan({ cls: 'cyberbaser-site-status', text: 'Public website needs a new token' });
+      else if (pub?.lastProblem) name.createSpan({ cls: 'cyberbaser-site-status', text: 'Public website not updated' });
+      if (pub) this.button(actions, 'Public website', () => this.showPublicWebsite(site));
       if (site.state === 'paused') this.button(actions, 'Resume', async (tap) => { await this.server.resume(site.slug, tap); await this.showSites('Site resumed.'); });
       else this.button(actions, 'Pause', async (tap) => {
         await this.server.pause(site.slug, tap);
@@ -104,6 +109,58 @@ export class ManageServerModal extends Modal {
       await this.server.addSite({ label: name.value, repository: repository.value, owner: owner.value }, tap);
       await this.showSites('Site added. Connect its repository next, on your computer.');
     }, true);
+  }
+
+  // Public website (design/public-deployment.mdx): connect a Cloudflare
+  // token for one site. The token is sealed on this device to the site's
+  // gatekeeper and never shown again; only the administrator does this.
+  showPublicWebsite(site) {
+    const { contentEl } = this;
+    contentEl.empty();
+    this.setTitle?.(`Public website of ${site.label}`);
+    const pub = site.publicWebsite;
+    if (pub.connection === 'connected') {
+      contentEl.createEl('p', { text: `Connected to ${pub.label}${pub.publicBaseUrl ? ` at ${pub.publicBaseUrl}` : ''}. Each approved change goes live there automatically.` });
+      if (pub.restored) contentEl.createEl('p', { cls: 'cyberbaser-muted', text: 'An earlier version is live. The next approved change replaces it.' });
+    } else if (pub.connection === 'needs-new-token') {
+      contentEl.createEl('p', { text: 'The saved token stopped working. Connect a new one below.' });
+    }
+    const form = contentEl.createEl('form');
+    form.addEventListener('submit', (event) => event.preventDefault());
+    const field = (label, attrs) => {
+      const wrapper = form.createEl('label', { cls: 'cyberbaser-field' });
+      wrapper.createSpan({ text: label });
+      return wrapper.createEl('input', { attr: { autocomplete: 'off', spellcheck: 'false', ...attrs } });
+    };
+    const account = field('Cloudflare account ID', { maxlength: '32', placeholder: '32 letters and digits', required: '' });
+    const worker = field('Worker name', { maxlength: '63', placeholder: 'cyberchief', required: '' });
+    const address = field('Public address', { maxlength: '200', placeholder: 'https://example.com/', value: pub.publicBaseUrl ?? '', required: '' });
+    const token = field('API token', { type: 'password', maxlength: '200', required: '' });
+    const help = form.createEl('p', { cls: 'cyberbaser-muted' });
+    help.appendText('Create an account API token with one permission, Workers Scripts: Edit, on ');
+    help.createEl('a', { text: "Cloudflare's API tokens page", href: 'https://dash.cloudflare.com/profile/api-tokens' });
+    help.appendText('. Cloudflare cannot limit a token to one Worker, so it can change other Workers in that account.');
+    this.button(form, pub.connection === 'connected' ? 'Replace token' : 'Connect', async (tap) => {
+      const value = token.value;
+      token.value = '';
+      await this.server.connectPublicWebsite(site.slug, { provider: pub.provider, target: { accountId: account.value.trim().toLowerCase(),
+        script: worker.value.trim() }, publicBaseUrl: address.value.trim(), token: value }, tap);
+      await this.showSites('Public website connected.');
+    }, true);
+    const more = contentEl.createDiv({ cls: 'cyberbaser-actions' });
+    if (pub.hasPrevious) {
+      this.button(more, 'Restore previous version', async (tap) => {
+        await this.server.restorePublicWebsite(site.slug, tap);
+        await this.showSites('The previous public version is live again.');
+      });
+    }
+    if (pub.connection !== 'not-connected') {
+      this.button(more, 'Disconnect', async (tap) => {
+        await this.server.disconnectPublicWebsite(site.slug, tap);
+        await this.showSites('Public website disconnected. Approved changes now stay private.');
+      });
+    }
+    this.button(more, 'Back', () => this.showSites());
   }
 
   // The link lives only in this view. Closing it discards it; the

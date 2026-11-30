@@ -7,7 +7,8 @@
 // site's gatekeeper returns its first-device claim sealed to a key made here
 // for this one request. The claim is opened only on this device and the link
 // is kept only in memory while it is shown; nothing is logged or saved.
-import { adminIntentDigest, createSealKey, openSealed } from '../../../../packages/signed-intent/src/admin-intent.js';
+import { adminIntentDigest, createSealKey, openSealed, publicDeploySealContext, sealFor } from '../../../../packages/signed-intent/src/admin-intent.js';
+import { verifyPublisherStatement } from '../../../../packages/signed-intent/src/webcrypto.js';
 import { parsePairingCode } from './pairing-code.js';
 import { ApprovalProblem } from './signing.js';
 import { SETUP_ACTION } from './setup-link.js';
@@ -36,7 +37,19 @@ function site(entry) {
     || typeof entry.label !== 'string' || !NAME.test(entry.label) || typeof entry.first !== 'boolean') return null;
   return Object.freeze({ slug: entry.slug, label: entry.label, first: entry.first, state: String(entry.state ?? ''),
     mode: String(entry.mode ?? ''), repository: typeof entry.repository === 'string' ? entry.repository : null,
-    ownerFingerprint: shortFingerprint(entry.ownerFingerprint) });
+    ownerFingerprint: shortFingerprint(entry.ownerFingerprint),
+    ...(publicWebsite(entry.publicWebsite) === null ? {} : { publicWebsite: publicWebsite(entry.publicWebsite) }) });
+}
+
+// The public website's plain status, as the site's gatekeeper reports it.
+function publicWebsite(value) {
+  if (value === null || typeof value !== 'object' || typeof value.provider !== 'string') return null;
+  const text = (item) => (typeof item === 'string' && item.length <= 200 ? item : null);
+  return Object.freeze({ provider: value.provider, label: text(value.label) ?? value.provider,
+    connection: ['connected', 'needs-new-token', 'not-connected'].includes(value.connection) ? value.connection : 'not-connected',
+    publicBaseUrl: text(value.publicBaseUrl), liveCommit: text(value.live?.commit), restored: value.live?.restored === true,
+    hasPrevious: typeof value.previous?.versionId === 'string', lastProblem: value.lastAttempt?.state === 'public-deploy-failed'
+      ? text(value.lastAttempt.code) : null });
 }
 
 /**
@@ -74,6 +87,27 @@ export function createServerAdmin({ request, ring }) {
     pause: async (slug, tap) => (await signed('site-pause', { site: slug }, tap)).reply,
     resume: async (slug, tap) => (await signed('site-resume', { site: slug }, tap)).reply,
     revokeInvitation: async (slug, tap) => (await signed('owner-invite-revoke', { site: slug }, tap)).reply,
+    /**
+     * Connect a site's public website (design/public-deployment.mdx). The
+     * token is sealed on this device to the site gatekeeper's one-use key,
+     * after checking that key is signed by the gatekeeper; the node relays
+     * bytes it cannot open. The token is never stored or logged here.
+     */
+    async connectPublicWebsite(slug, { provider, target, publicBaseUrl, token }, tap) {
+      const statement = await request('readPublicSealKey', { site: slug });
+      const body = statement?.body;
+      if (body?.kind !== 'public-deploy-seal-key' || body.site !== slug || body.provider !== provider || typeof body.sealTo !== 'string'
+        || !HASH.test(body.publisher ?? '') || !await verifyPublisherStatement(body, statement.signature, body.publisher)) {
+        refuse('public-website-unavailable');
+      }
+      const clean = typeof token === 'string' ? token.trim() : '';
+      if (!clean) refuse('public-deploy-token-invalid');
+      const chosen = { site: slug, provider, target, publicBaseUrl, sealTo: body.sealTo };
+      const sealed = await sealFor(body.sealTo, new TextEncoder().encode(clean), publicDeploySealContext(chosen));
+      return (await signed('public-deploy-connect', { ...chosen, sealed }, tap)).reply;
+    },
+    disconnectPublicWebsite: async (slug, tap) => (await signed('public-deploy-disconnect', { site: slug }, tap)).reply,
+    restorePublicWebsite: async (slug, tap) => (await signed('public-deploy-rollback', { site: slug }, tap)).reply,
     /** { links: { app, browser }, siteName, expiresAt }. Show once; never store or log it. */
     async inviteOwner(slug, tap) {
       const { privateKey, sealTo } = await createSealKey();

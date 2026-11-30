@@ -40,7 +40,7 @@ export const IROH_COMMANDS = Object.freeze(['submitProposal', 'submitCapture', '
   // New notes and images (core/bundle-desk.js).
   'stageAsset', 'submitPageBundle', 'readApprovalChunk', 'readPageBundle', 'withdrawPageBundle',
   // Manage server, site 1 only (sites/admin-console.js).
-  'readServerAdmin', 'readAdminChallenge', 'submitAdminRequest']);
+  'readServerAdmin', 'readAdminChallenge', 'submitAdminRequest', 'readPublicSealKey']);
 // After a request verified, a command's own refusal may name one of these
 // fixed reasons so the device can say something useful. Signature, key, grant
 // and binding failures stay the single generic refusal.

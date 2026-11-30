@@ -554,6 +554,12 @@ export function createOwnerCommands({
       if (closedInput(input, 'admin').admin !== true) fail('invalid-command-input', 'admin must be true');
       return adminConsole.challenge();
     }),
+    // A site gatekeeper's signed one-use key for sealing a public deploy token.
+    readPublicSealKey: command(adminGrant, 'admin-unavailable', async (input) => {
+      const { site } = closedInput(input, 'site');
+      if (typeof site !== 'string' || !/^[a-z][a-z0-9-]{0,31}$/u.test(site)) fail('invalid-command-input', 'site must be a site name');
+      return adminConsole.publicSealKey(site);
+    }),
     submitAdminRequest: command(adminGrant, 'admin-refused', async (input) => {
       const { intent, signature } = closedInput(input, 'intent', ['signature']);
       return adminConsole.act({ intent, signature });

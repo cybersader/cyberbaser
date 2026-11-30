@@ -3068,6 +3068,14 @@ export async function runOwnerAlphaServer({
     });
   }).then((results) => { recoveryGate.settle(true); return results; },
     (error) => { recoveryGate.settle(false); throw error; });
+  // The public website (design/public-deployment.mdx): after recovery, the
+  // newest completed job whose public site is not live yet tries again.
+  if (config.publicSite) {
+    recovery.then(async () => {
+      const { resumePublicPhase } = await import('./public-phase.js');
+      await resumePublicPhase({ config, context: storeContext, projectRoot });
+    }).catch(() => {});
+  }
   return Object.freeze({
     ...runtime,
     managementFetch: ownerFetch.managementFetch,

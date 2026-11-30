@@ -24,6 +24,9 @@ import { ownerRequest } from '../src/publisher/owner-control.js';
 import { startOwnerServices } from '../src/publisher/owner-services.js';
 import { removeTree } from '../src/safe-remove.js';
 import { createAdminConsole, gatekeeperRing } from '../src/sites/admin-console.js';
+import { createPublicDeploy } from '../src/publisher/public-deploy/index.js';
+import { deployRequest, startDeployControl } from '../src/publisher/public-deploy/deploy-control.js';
+import { createFakeCloudflare } from './fake-cloudflare.js';
 import { startSiteHost } from '../src/sites/host.js';
 import { openSiteRegistry } from '../src/sites/registry.js';
 
@@ -84,6 +87,7 @@ async function server() {
         openAdminClaim: (record) => ownerRequest({ socketPath: socket, op: 'admin-claim-open', record }),
         closeAdminClaim: (record) => ownerRequest({ socketPath: socket, op: 'admin-claim-close', record }),
         ownerRingFingerprint: async () => { const status = await siteB.ownerKeys.status(); return status.ringState === 'pinned' ? status.head.ringId : null; },
+        publicDeploy: (op, fields = {}) => deployRequest({ socketPath: socket, op, ...fields }),
       }),
       stop: async () => {} };
   };
@@ -114,7 +118,7 @@ async function server() {
   const adminIdentity = { joined: true, pendingClaim: false, publisher: site1.ownerKeys.publisher, keyId: adminRing.device.keyId };
   const client = (overrides = {}) => createServerAdmin({ request: request(), ring: { identity: async () => adminIdentity,
     signAdmin: (intent) => signAdminIntent(adminRing.device.privateKey, intent) }, ...overrides });
-  return { root, site1Owners, siteBOptions, failNextInvite, site1, siteB, host, commands, commandsFor, principal, request, client, adminRing, adminIdentity, logs, sent, wire };
+  return { root, siteBSocket, site1Owners, siteBOptions, failNextInvite, site1, siteB, host, commands, commandsFor, principal, request, client, adminRing, adminIdentity, logs, sent, wire };
 }
 
 test('the administrator adds, pauses and resumes a site from the plugin, through the same site functions', async () => {
@@ -310,4 +314,37 @@ test('once the owner pins, Manage server shows their key ring fingerprint for th
   expect((await admin.sites()).find((site) => site.slug === 'cyberchief').ownerFingerprint)
     .toBe(shortFingerprint(owner.publicHandoff.fingerprint));
   expect(shortFingerprint(owner.publicHandoff.fingerprint)).toMatch(/^[0-9a-f]{4}( [0-9a-f]{4}){3}$/u);
+});
+
+test('the administrator connects a site\'s public website: the token is sealed to that site\'s gatekeeper and never crosses the node', async () => {
+  const s = await server();
+  await s.host.addSite({ label: 'Cyberchief', repository: 'cybersader/cyberchief' });
+  const fake = createFakeCloudflare({ publicBaseUrl: 'https://cyberchief.example/' });
+  const service = await createPublicDeploy({ directory: path.join(s.root, 'b-deploy'), providerName: 'cloudflare-workers-assets',
+    http: fake.http, sleep: async () => {}, liveDelayMs: 0 });
+  const control = await startDeployControl({ socketPath: s.siteBSocket, service, ownerKeys: s.siteB.ownerKeys, site: 'cyberchief',
+    deployJob: async () => { throw new Error('not in this test'); } });
+  try {
+    const admin = s.client();
+    const before = (await admin.sites()).find((site) => site.slug === 'cyberchief');
+    expect(before.publicWebsite).toMatchObject({ provider: 'cloudflare-workers-assets', connection: 'not-connected' });
+    const choice = { provider: 'cloudflare-workers-assets', target: fake.target, publicBaseUrl: 'https://cyberchief.example/', token: fake.token };
+    const reply = await admin.connectPublicWebsite('cyberchief', choice, 'tap');
+    expect(reply.publicWebsite).toMatchObject({ connection: 'connected', target: fake.target });
+    expect((await service.status()).connection).toBe('connected');
+    // Nothing the node received or answered carries the token.
+    expect(JSON.stringify(s.sent)).not.toContain(fake.token);
+    // The signed request is spent: replaying it through the node is refused.
+    const record = s.sent.filter((entry) => entry.name === 'submitAdminRequest' && entry.input).at(-1).input;
+    await expect(s.commands.submitAdminRequest(record, s.principal())).rejects.toMatchObject({ code: 'admin-refused' });
+    // A device outside site 1's ring cannot connect one, even through the gatekeeper directly.
+    const outsider = await createFirstOwnerRing({ sites: [s.site1.ownerKeys.publisher] });
+    const forged = { ...record.intent, keyId: outsider.device.keyId };
+    await expect(deployRequest({ socketPath: s.siteBSocket, op: 'connect',
+      record: { intent: forged, signature: await signAdminIntent(outsider.device.privateKey, forged) } })).rejects.toMatchObject({ code: 'deploy-refused' });
+    // A refused token is named plainly, and nothing is saved.
+    await admin.disconnectPublicWebsite('cyberchief', 'tap');
+    await expect(admin.connectPublicWebsite('cyberchief', { ...choice, token: 'W'.repeat(40) }, 'tap')).rejects.toMatchObject({ code: 'public-deploy-unauthorized' });
+    expect((await service.status()).connection).toBe('not-connected');
+  } finally { await control.close(); }
 });

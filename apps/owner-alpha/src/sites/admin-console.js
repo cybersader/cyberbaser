@@ -23,7 +23,11 @@ const HASH = /^[0-9a-f]{64}$/u;
 const MAX_ENTRIES = 1024;
 // Site errors the plugin may name; anything else is one generic refusal.
 export const ADMIN_SITE_CODES = Object.freeze(['site-exists', 'repository-in-use', 'invalid-repository', 'invalid-site-name',
-  'site-limit', 'site-has-owner', 'site-not-running', 'site-not-found', 'invitation-unavailable']);
+  'site-limit', 'site-has-owner', 'site-not-running', 'site-not-found', 'invitation-unavailable',
+  // Public website (design/public-deployment.mdx): the few reasons worth naming.
+  'public-website-unavailable', 'public-deploy-unauthorized', 'public-deploy-target-missing', 'public-deploy-token-invalid',
+  'public-deploy-target-invalid', 'public-deploy-address-mismatch', 'public-deploy-no-previous']);
+const PUBLIC_STATUS_KEYS = ['provider', 'label', 'connection', 'target', 'publicBaseUrl', 'live', 'previous', 'lastAttempt'];
 
 const exact = (value, keys) => value !== null && typeof value === 'object' && !Array.isArray(value)
   && Object.keys(value).sort().join(',') === [...keys].sort().join(',');
@@ -94,7 +98,33 @@ export function createAdminConsole({ siteAdmin, readRing, now = Date.now, random
     return found;
   }
 
+  // One request to an added site's own gatekeeper about its public website.
+  // The node only relays: the gatekeeper checks the signed request itself.
+  async function publicWebsite(slug, op, record = undefined) {
+    await site(slug);
+    const running = host();
+    if (typeof running.publicDeploy !== 'function') fail('public-website-unavailable', 'this server has no public websites');
+    try { return await running.publicDeploy(slug, op, record === undefined ? {} : { record }); }
+    catch (error) {
+      if (ADMIN_SITE_CODES.includes(error?.code)) fail(error.code, 'the site refused that');
+      fail('public-website-unavailable', 'the public website did not answer');
+    }
+  }
+  const plainStatus = (status) => (status && typeof status === 'object'
+    ? Object.fromEntries(PUBLIC_STATUS_KEYS.filter((key) => Object.hasOwn(status, key)).map((key) => [key, status[key]])) : null);
+
   const actions = Object.freeze({
+    // The credential arrives sealed to the site gatekeeper's key; this node cannot open it.
+    async 'public-deploy-connect'({ site: slug }, admitted) {
+      return { site: slug, publicWebsite: plainStatus(await publicWebsite(slug, 'connect', admitted.record)) };
+    },
+    async 'public-deploy-disconnect'({ site: slug }, admitted) {
+      await publicWebsite(slug, 'disconnect', admitted.record);
+      return { site: slug, publicWebsite: null };
+    },
+    async 'public-deploy-rollback'({ site: slug }, admitted) {
+      return { site: slug, publicWebsite: plainStatus(await publicWebsite(slug, 'rollback', admitted.record)) };
+    },
     async 'site-add'({ label, repository, owner }) {
       const added = await host().addSite({ label, repository, owner }).catch(rethrow);
       return { site: added.slug };
@@ -140,8 +170,26 @@ export function createAdminConsole({ siteAdmin, readRing, now = Date.now, random
     async list() {
       const running = host();
       const sites = await running.list();
-      return { sites: await Promise.all(sites.map(async (entry) => siteView(entry, entry.layout === 'legacy' ? null
-        : await running.ownerRingFingerprint?.(entry.slug).catch(() => null) ?? null))) };
+      return { sites: await Promise.all(sites.map(async (entry) => {
+        const view = siteView(entry, entry.layout === 'legacy' ? null
+          : await running.ownerRingFingerprint?.(entry.slug).catch(() => null) ?? null);
+        if (entry.layout === 'legacy' || typeof running.publicDeploy !== 'function') return view;
+        const status = await running.publicDeploy(entry.slug, 'status', {}).catch(() => null);
+        return status === null ? view : { ...view, publicWebsite: plainStatus(status) };
+      })) };
+    },
+    /**
+     * The one-use key an added site's gatekeeper offers for sealing a deploy
+     * token, as its signed statement. The device checks the signature and
+     * seals to it; only that gatekeeper can open the result.
+     */
+    async publicSealKey(slug) {
+      host();
+      const statement = await publicWebsite(slug, 'seal-key');
+      if (!exact(statement, ['body', 'signature']) || statement.body?.kind !== 'public-deploy-seal-key' || statement.body.site !== slug) {
+        fail('public-website-unavailable', 'no sealing key');
+      }
+      return statement;
     },
     async challenge() {
       host();

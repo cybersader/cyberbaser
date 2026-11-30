@@ -232,6 +232,12 @@ export async function startSiteHost({ firstPort, firstRepository = null, registr
       const value = await target.ownerRingFingerprint();
       return typeof value === 'string' && /^[0-9a-f]{64}$/u.test(value) ? value : null;
     },
+    /** One public website request to an added site's gatekeeper (admin-console.js). */
+    async publicDeploy(slug, op, fields = {}) {
+      const target = live(slug);
+      if (typeof target.publicDeploy !== 'function') throw Object.assign(new Error('public-website-unavailable'), { code: 'public-website-unavailable' });
+      return target.publicDeploy(op, fields);
+    },
     /** Closes the site's live invitation (the console calls this when the claim fails). */
     revokeInvitation(slug) {
       const enrollmentId = invitations.get(slug);
@@ -290,7 +296,13 @@ export async function startProductionSite({ site, layout, setupLayout, onConfigu
     const status = await ownerRequest({ socketPath: layout.publisherSocket, op: 'status' });
     return status?.ringState === 'pinned' ? status.head?.ringId ?? null : null;
   };
-  const adminClaims = { openAdminClaim, closeAdminClaim, ownerRingFingerprint };
+  // The site's public website (publisher/public-deploy/deploy-control.js): status,
+  // a sealing key, and the administrator's signed connect, disconnect and rollback.
+  const publicDeploy = async (op, fields = {}) => {
+    const { deployRequest } = await import('../publisher/public-deploy/deploy-control.js');
+    return deployRequest({ socketPath: layout.publisherSocket, op, ...fields });
+  };
+  const adminClaims = { openAdminClaim, closeAdminClaim, ownerRingFingerprint, publicDeploy };
   const normal = (runtime) => ({ mode: 'normal', origin: runtime.ownerOrigin, readerOrigin: runtime.readerOrigin ?? null,
     issueOwnerInvitation: runtime.issueOwnerInvitation, cancelOwnerInvitation: runtime.cancelOwnerInvitation,
     ownerRingState: runtime.ownerRingState, ...adminClaims });
