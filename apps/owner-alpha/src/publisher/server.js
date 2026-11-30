@@ -14,6 +14,9 @@ import { startForgeControl } from './forge-control.js';
 import { createMirror } from './mirror.js';
 import { createIsolatedPush } from './repository.js';
 import { startOwnerServices } from './owner-services.js';
+import { createPublicDeploy } from './public-deploy/index.js';
+import { startDeployControl } from './public-deploy/deploy-control.js';
+import { createPublicJobDeployer } from './public-deploy/job.js';
 export { OWNER_FILES } from './owner-keys.js';
 
 async function socketStat(socketPath) {
@@ -115,8 +118,11 @@ function rejectionCode(error) {
 
 // owners (signed publish, owner-services.js): { directory, mode, enrollPort, authorizedUids }.
 // Its directory is the publisher's own state, given here and never read from config.
+// publicDeploy (design/public-deployment.mdx): { directory, http?, sleep?, now?,
+// site? }, the publisher's own deploy state for this site. Given only to
+// publishers of sites whose config names a public website.
 export async function startPublisher({ config, context, socketPath, repository, forgeAccess, forgeOptions, socketGroup = null, mirrorOptions = null,
-  owners = null, log = undefined } = {}) {
+  owners = null, log = undefined, publicDeploy = null } = {}) {
   if (!validSocketPath(socketPath) || typeof process.getuid !== 'function' || !validSocketGroup(socketGroup)) {
     fail('publisher-unsafe-socket', 'publisher needs a private local Unix socket');
   }
@@ -130,6 +136,7 @@ export async function startPublisher({ config, context, socketPath, repository, 
   let ownedSocket;
   let forgeControl = null;
   let ownerServices = null;
+  let deployControl = null;
   const server = net.createServer((socket) => {
     socket.on('error', () => socket.destroy());
     const reply = (response) => socket.end(`${JSON.stringify(response)}\n`, () => socket.destroy());
@@ -214,15 +221,28 @@ export async function startPublisher({ config, context, socketPath, repository, 
     await ownerFile.writeFile(fingerprint(ownedSocket));
     await ownerFile.sync();
     if (forgeAccess !== null) forgeControl = await startForgeControl({ socketPath, forgeAccess, uid: Number(uid), socketGroup, mirror });
+    if (publicDeploy !== null && config.publicSite) {
+      const listen = config.listen;
+      const service = await createPublicDeploy({ directory: publicDeploy.directory, providerName: config.publicSite.provider,
+        policy: { ownerOrigins: [`http://${listen.host}:${listen.port}`, `http://${listen.host}:${listen.readerPort}`],
+          tailnetSuffixes: publicDeploy.tailnetSuffixes ?? [] },
+        uid: Number(uid), ...(publicDeploy.http ? { http: publicDeploy.http } : {}), ...(publicDeploy.sleep ? { sleep: publicDeploy.sleep } : {}),
+        ...(publicDeploy.now ? { now: publicDeploy.now } : {}), ...(publicDeploy.liveDelayMs !== undefined ? { liveDelayMs: publicDeploy.liveDelayMs } : {}) });
+      const deployJob = createPublicJobDeployer({ config, context: publisherContext, service, mirror });
+      deployControl = await startDeployControl({ socketPath, service, ownerKeys: ownerServices?.ownerKeys ?? null, deployJob,
+        site: publicDeploy.site ?? 'site-1', uid: Number(uid), socketGroup });
+    }
     ready = true;
   } catch (error) {
     if (server.listening) await new Promise((resolve) => server.close(resolve));
+    await deployControl?.close().catch(() => {});
+    await forgeControl?.close().catch(() => {});
     await ownerServices?.close();
     forgeAccess?.close?.();
     await ownerFile?.close();
     if (error instanceof OwnerAlphaError && [
       'publisher-unsafe-socket', 'publisher-socket-in-use', 'publisher-unsafe-repository', 'publisher-unsafe-store',
-      'publisher-unsafe-mirror', 'publisher-unsafe-owner-state',
+      'publisher-unsafe-mirror', 'publisher-unsafe-owner-state', 'publisher-unsafe-deploy-state', 'public-deploy-provider-unknown',
     ].includes(error.code)) throw error;
     fail('publisher-start-failed', 'publisher Unix socket could not start');
   }
@@ -232,6 +252,7 @@ export async function startPublisher({ config, context, socketPath, repository, 
       ready = false;
       forgeAccess?.close?.();
       const forgeClosed = forgeControl?.close();
+      const deployClosed = deployControl?.close();
       const ownersClosed = ownerServices?.close();
       const idle = new Promise((resolve) => server.close(resolve));
       const pending = active;
@@ -240,6 +261,7 @@ export async function startPublisher({ config, context, socketPath, repository, 
         await pending?.task;
         await idle;
         await forgeClosed;
+        await deployClosed;
         await ownersClosed;
         // net.Server normally removes the socket itself. Don't unlink a successor.
         if (unchanged(ownedSocket, await socketStat(socketPath))) await unlink(socketPath);

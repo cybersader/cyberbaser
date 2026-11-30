@@ -13,9 +13,18 @@ import { canonicalJson } from './intent.js';
 import { b64url, fromB64url, hex, sha256 } from './webcrypto.js';
 
 export const ADMIN_DOMAIN = 'cyberbaser.admin-intent.v1';
-export const ADMIN_KINDS = Object.freeze(['site-add', 'site-pause', 'site-resume', 'owner-invite', 'owner-invite-revoke']);
+export const ADMIN_KINDS = Object.freeze(['site-add', 'site-pause', 'site-resume', 'owner-invite', 'owner-invite-revoke',
+  // A site's public website (design/public-deployment.mdx): connect a deploy
+  // credential sealed to that site's gatekeeper, disconnect it, or restore the
+  // previous public version. None of them can change content or publish.
+  'public-deploy-connect', 'public-deploy-disconnect', 'public-deploy-rollback']);
 export const ADMIN_LIMITS = Object.freeze({ maxLifetimeMs: 5 * 60_000, maxClockSkewMs: 60_000, maxLabel: 48, maxRepository: 140 });
 export const SEAL_INFO = 'cyberbaser.admin-seal.v1';
+export const PUBLIC_DEPLOY_SEAL_DOMAIN = 'cyberbaser.public-deploy-credential.v1';
+const PROVIDER = /^[a-z][a-z0-9-]{0,63}$/u;
+const TARGET_KEY = /^[A-Za-z][A-Za-z0-9]{0,31}$/u;
+const TARGET_VALUE = /^[A-Za-z0-9._-]{1,128}$/u;
+const PUBLIC_BASE = /^https:\/\/[a-z0-9.-]+(?::\d+)?\/(?:[^\s?#<>"]*\/)?$/u;
 
 const HEX32 = /^[0-9a-f]{64}$/u;
 const B64URL32 = /^[A-Za-z0-9_-]{43}$/u;
@@ -56,8 +65,35 @@ function validSubject(kind, subject) {
       const point = fromB64url(subject.sealTo, 65);
       return point !== null && point[0] === 4;
     }
+    // The credential travels sealed to the site gatekeeper's one-use key
+    // (sealTo, from its signed seal-key statement); only that process opens it.
+    // target is provider-specific (for Cloudflare: accountId and script).
+    case 'public-deploy-connect': {
+      if (!exactKeys(subject, ['site', 'provider', 'target', 'publicBaseUrl', 'sealTo', 'sealed'])
+        || typeof subject.site !== 'string' || !SLUG.test(subject.site)
+        || typeof subject.provider !== 'string' || !PROVIDER.test(subject.provider)
+        || !plain(subject.target) || Object.keys(subject.target).length < 1 || Object.keys(subject.target).length > 4
+        || Object.entries(subject.target).some(([key, value]) => !TARGET_KEY.test(key) || typeof value !== 'string' || !TARGET_VALUE.test(value))
+        || typeof subject.publicBaseUrl !== 'string' || subject.publicBaseUrl.length > 200 || !PUBLIC_BASE.test(subject.publicBaseUrl)) return false;
+      const point = fromB64url(subject.sealTo, 65);
+      if (point === null || point[0] !== 4 || !exactKeys(subject.sealed, ['epk', 'iv', 'data'])) return false;
+      const epk = fromB64url(subject.sealed.epk, 65);
+      const data = fromB64url(subject.sealed.data);
+      return epk !== null && fromB64url(subject.sealed.iv, 12) !== null && data !== null && data.length >= 17 && data.length <= 1024;
+    }
+    case 'public-deploy-disconnect':
+    case 'public-deploy-rollback': return exactKeys(subject, ['site']) && typeof subject.site === 'string' && SLUG.test(subject.site);
     default: return false;
   }
+}
+
+/**
+ * The context a public deploy credential is sealed under: everything the
+ * administrator chose except the sealed bytes, so the gatekeeper cannot be
+ * made to save the credential for another site, provider, target or address.
+ */
+export function publicDeploySealContext({ site, provider, target, publicBaseUrl, sealTo }) {
+  return `${PUBLIC_DEPLOY_SEAL_DOMAIN}\n${canonicalJson({ site, provider, target, publicBaseUrl, sealTo })}`;
 }
 
 /** A deep-frozen canonical copy, or AdminIntentError. Unknown members are refused. */

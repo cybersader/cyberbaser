@@ -297,6 +297,9 @@ export async function createOwnerRing({ directory, checkpointDirectory, uid = pr
     claimRing,
     adminClaimOpen,
     adminClaimClose,
+    // Other administrator requests about this site (its public website): the
+    // same admission against site 1's ring, once per request, for this site only.
+    admitAdminRequest: (record, kind) => exclusive(() => admitAdmin(record, kind)),
     async ringClaim({ history, mac }) {
       try {
         return await claimRing(history, mac);

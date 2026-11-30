@@ -32,14 +32,14 @@ import { storeContextFromConfig } from '../src/store.js';
 // owners: signed publish (src/publisher/owner-services.js). The owner-key
 // directory is the publisher's own state, given here, never read from the config.
 export async function runPublisherCli({ configFile, socketPath, repository, projectRoot = DEFAULT_OWNER_ALPHA_PROJECT_ROOT, socketGroup = null,
-  forgeOptions = undefined, owners = null, signal = null }) {
+  forgeOptions = undefined, owners = null, signal = null, publicDeploy = null }) {
   requireEnforcedOwners(owners);
   const lifecycle = publisherLifecycle(signal);
   let publisher;
   try {
     const config = await loadOwnerAlphaConfig(configFile);
     publisher = await startPublisher({ config, context: storeContextFromConfig(config, projectRoot), socketPath, repository, socketGroup,
-      owners, ...(forgeOptions === undefined ? {} : { forgeOptions }) });
+      owners, publicDeploy, ...(forgeOptions === undefined ? {} : { forgeOptions }) });
     if (!lifecycle.stopped()) process.stdout.write('owner-alpha publisher ready\n');
     await lifecycle.stopping;
   } finally {
