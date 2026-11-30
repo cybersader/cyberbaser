@@ -334,6 +334,8 @@ test('the Sites page lets the signed-in administrator add a site, with CSRF and 
     expect(page.status).toBe(200);
     // Real browsers send `Origin: null` on HTML form posts under no-referrer.
     expect(page.headers.get('referrer-policy')).toBe('same-origin');
+    // form-action never widens beyond self plus sites still in setup.
+    expect(page.headers.get('content-security-policy')).toMatch(/form-action 'self'( http:\/\/127\.0\.0\.1:\d+)*;/u);
     const text = await page.text();
     expect(text).toContain('Add a site');
     expect(text).not.toMatch(/[·•∙]/u);

@@ -95,8 +95,16 @@ export async function handleSiteAdminRoutes({ request, url, csrfToken, siteAdmin
     if (keys.some((key) => key !== 'notice') || keys.length > 1) return errorResponse(400, 'unexpected-query');
     const notice = NOTICES[url.searchParams.get('notice')] ?? null;
     if (request.method === 'HEAD') return html(null);
+    const sites = await siteAdmin.list();
     const page = html(pageShell({ title: 'Sites', script: '/owner/assets/sites.js',
-      body: sitesPage({ csrfToken, sites: await siteAdmin.list(), notice }) }));
+      body: sitesPage({ csrfToken, sites, notice }) }));
+    // Connect repository answers with a redirect to that site's own setup
+    // address, and browsers apply form-action to redirects. Allow exactly the
+    // owner origins of sites still in setup, nothing wider.
+    const setupOrigins = sites.filter((site) => site.mode === 'setup' && Number.isSafeInteger(site.port))
+      .map((site) => `http://127.0.0.1:${site.port}`);
+    const csp = page.headers.get('content-security-policy');
+    if (csp && setupOrigins.length) page.headers.set('Content-Security-Policy', csp.replace("form-action 'self'", `form-action 'self' ${setupOrigins.join(' ')}`));
     // Plain HTML form posts carry `Origin: null` under no-referrer, which the
     // Origin check refuses. Same-origin still sends no referrer off this site.
     page.headers.set('Referrer-Policy', 'same-origin');
