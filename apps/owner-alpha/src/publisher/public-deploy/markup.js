@@ -142,6 +142,11 @@ export function urlsIn(text) {
   let i = text.indexOf('//');
   while (i !== -1) {
     let end = i + 2;
+    // A bracketed IPv6 host keeps its brackets (they would otherwise end the URL).
+    if (text[end] === '[') {
+      const close = text.indexOf(']', end + 1);
+      if (close > 0 && close - end <= 64 && /^[0-9A-Za-z:.%_-]+$/u.test(text.slice(end + 1, close))) end = close + 1;
+    }
     while (end < text.length && !URL_STOP.has(text[end])) end += 1;
     let start = i;
     if (text[i - 1] === ':') {

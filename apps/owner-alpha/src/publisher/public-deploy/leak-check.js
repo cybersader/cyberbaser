@@ -99,7 +99,14 @@ function checkPath(relativePath) {
 
 function checkUrl(candidate, policy, relativePath) {
   let url;
-  try { url = new URL(candidate.startsWith('//') ? `https:${candidate}` : candidate); } catch { return; }
+  try { url = new URL(candidate.startsWith('//') ? `https:${candidate}` : candidate); }
+  catch {
+    // A bracketed host the URL parser rejects (for example with a zone ID):
+    // judge the address text itself rather than let it pass unread.
+    const bracketed = /\/\/\[([^\]]{1,64})\]/u.exec(candidate)?.[1];
+    if (bracketed !== undefined && isPrivateIpv6(`[${bracketed.replace(/%.*$/u, '')}]`)) refuse('leak-private-address', relativePath);
+    return;
+  }
   if (!['http:', 'https:', 'ws:', 'wss:', 'ftp:'].includes(url.protocol)) return;
   const host = url.hostname.toLowerCase();
   if ((policy.ownerOrigins ?? []).includes(url.origin)) refuse('leak-owner-origin', relativePath);

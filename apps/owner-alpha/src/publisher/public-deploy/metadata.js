@@ -76,6 +76,29 @@ function webp(bytes) {
   return i === bytes.length ? null : 'malformed';
 }
 
+const KNOWN_FILTERS = new Set(['FlateDecode', 'Fl', 'DCTDecode', 'DCT', 'ASCIIHexDecode', 'AHx', 'ASCII85Decode', 'A85', 'LZWDecode',
+  'LZW', 'RunLengthDecode', 'RL', 'CCITTFaxDecode', 'CCF', 'JBIG2Decode', 'JPXDecode', 'Crypt']);
+const decodeNames = (text) => text.replace(/\/([^\s/<>[\]()%{}]+)/gu,
+  (match, name) => `/${name.replace(/#([0-9a-fA-F]{2})/gu, (m, hex) => String.fromCharCode(parseInt(hex, 16)))}`);
+
+// The filters a stream dictionary names, or null when they cannot be
+// resolved here: an indirect reference, an unknown name, or any other value.
+function streamFilters(dictionary) {
+  const at = dictionary.search(/\/Filter(?![A-Za-z0-9])/u);
+  if (at < 0) return [];
+  const value = dictionary.slice(at + '/Filter'.length).trimStart();
+  let names;
+  if (value.startsWith('/')) names = [/^\/([^\s/<>[\]()%{}]+)/u.exec(value)?.[1]];
+  else if (value.startsWith('[')) {
+    const close = value.indexOf(']');
+    if (close < 0) return null;
+    const inner = value.slice(1, close).trim();
+    if (!/^(?:\/[^\s/<>[\]()%{}]+\s*)*$/u.test(inner)) return null;
+    names = [...inner.matchAll(/\/([^\s/<>[\]()%{}]+)/gu)].map((found) => found[1]);
+  } else return null;
+  return names.every((name) => KNOWN_FILTERS.has(name)) ? names : null;
+}
+
 function pdfText(text) {
   // Names may hide letters as #xx escapes: decode them, then look for the key.
   const names = text.replace(/\/([^\s/<>[\]()%{}]+)/gu, (match, name) => `/${name.replace(/#([0-9a-fA-F]{2})/gu, (m, hex) => String.fromCharCode(parseInt(hex, 16)))}`);
@@ -98,11 +121,16 @@ function pdf(bytes) {
     const end = text.indexOf('endstream', start);
     if (end < 0) return 'unterminated-stream';
     streams.lastIndex = end + 'endstream'.length;
-    // The dictionary just before this stream names its filters.
-    const window = text.slice(Math.max(0, match.index - 4096), match.index);
-    const dictionary = window.slice(Math.max(0, window.lastIndexOf('obj')));
-    const filters = [...dictionary.matchAll(/\/(FlateDecode|Fl|DCTDecode|DCT|ASCIIHexDecode|AHx|ASCII85Decode|A85|LZWDecode|LZW|RunLengthDecode|RL|CCITTFaxDecode|CCF|JBIG2Decode|JPXDecode|Crypt)(?![A-Za-z0-9])/gu)]
-      .map((found) => found[1]);
+    // The dictionary just before this stream names its filters. It must be
+    // found, and its /Filter must be a direct name or an array of names this
+    // check knows; an indirect reference, an unknown name or anything else is
+    // not resolved here and fails the check.
+    const window = text.slice(Math.max(0, match.index - 65536), match.index);
+    const opened = window.lastIndexOf('obj');
+    if (opened < 0) return 'stream-dictionary-unresolved';
+    const dictionary = decodeNames(window.slice(opened));
+    const filters = streamFilters(dictionary);
+    if (filters === null) return 'filter-unresolved';
     const body = bytes.subarray(start, end);
     if (filters.length === 0) {
       const found = pdfText(LATIN1.decode(body));
