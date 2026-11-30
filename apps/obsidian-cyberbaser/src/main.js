@@ -656,6 +656,13 @@ export default class CyberbaserPlugin extends Plugin {
       new Notice('Unpaired. Also revoke this device on your node.');
       this.refreshStatus(true);
     } });
+    // One obvious Publish button in the ribbon: the same sheet as Send to
+    // Cyberbaser, for the note that is open.
+    this.addRibbonIcon('upload-cloud', 'Publish this page', () => {
+      const view = this.app.workspace.getActiveViewOfType(MarkdownView);
+      if (!view?.file) { new Notice('Open the page you want to publish, then click Publish.'); return; }
+      new SendModal(this, view).open();
+    });
     this.addCommand({ id: 'send', name: 'Send to Cyberbaser', checkCallback: (checking) => {
       const view = this.app.workspace.getActiveViewOfType(MarkdownView);
       if (!view?.file) return false;
