@@ -44,8 +44,11 @@ services:
     <<: *role
     # Default Compose bridge; outbound forge only, no published ports.
     user: "65533:65530"
-    mem_limit: 256m
-    memswap_limit: 256m
+    # The publisher renders public sites itself (pinned renderer, confined).
+    # Measured on the Cyberchief site (108 files, real Quartz renderer):
+    # about 645 MiB anonymous peak, about 1.15 GiB with page cache.
+    mem_limit: 1280m
+    memswap_limit: 1280m
     cpus: 1
     pids_limit: 128
     command: [truenas-publisher]
