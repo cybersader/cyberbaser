@@ -186,6 +186,8 @@ export function siteLayout(site, roots = SITE_ROOTS) {
     publisherRepository: path.join(publisherHome, 'push.git'),
     // The public website's deploy credential and state (public-deploy/): the gatekeeper's own.
     publisherDeploy: path.join(publisherHome, 'deploy'),
+    // The publisher's own public build scratch (it renders the public site itself).
+    publisherPublicBuild: path.join(publisherHome, 'public-build'),
     // Inside the gatekeeper's own directory (the first site's checkpoint
     // directory is a whole volume it may write). A separate dataset for cell
     // checkpoints, out of state-history restores, is a later step.

@@ -118,8 +118,9 @@ function rejectionCode(error) {
 
 // owners (signed publish, owner-services.js): { directory, mode, enrollPort, authorizedUids }.
 // Its directory is the publisher's own state, given here and never read from config.
-// publicDeploy (design/public-deployment.mdx): { directory, http?, sleep?, now?,
-// site? }, the publisher's own deploy state for this site. Given only to
+// publicDeploy (design/public-deployment.mdx): { directory, buildDirectory?, site?,
+// http?, sleep?, now?, render? }, the publisher's own deploy state and build
+// scratch for this site. Given only to
 // publishers of sites whose config names a public website.
 export async function startPublisher({ config, context, socketPath, repository, forgeAccess, forgeOptions, socketGroup = null, mirrorOptions = null,
   owners = null, log = undefined, publicDeploy = null } = {}) {
@@ -228,9 +229,13 @@ export async function startPublisher({ config, context, socketPath, repository, 
           tailnetSuffixes: publicDeploy.tailnetSuffixes ?? [] },
         uid: Number(uid), ...(publicDeploy.http ? { http: publicDeploy.http } : {}), ...(publicDeploy.sleep ? { sleep: publicDeploy.sleep } : {}),
         ...(publicDeploy.now ? { now: publicDeploy.now } : {}), ...(publicDeploy.liveDelayMs !== undefined ? { liveDelayMs: publicDeploy.liveDelayMs } : {}) });
-      const deployJob = createPublicJobDeployer({ config, context: publisherContext, service, mirror });
+      // The publisher builds the public site itself, from its own mirror, in
+      // its own scratch (outside the credential directory).
+      const deployJob = createPublicJobDeployer({ config, context: publisherContext, service, mirror, ownerKeys: ownerServices?.ownerKeys ?? null,
+        workDirectory: publicDeploy.buildDirectory ?? path.join(path.dirname(publicDeploy.directory), 'public-build'),
+        ...(publicDeploy.render ? { render: publicDeploy.render } : {}) });
       deployControl = await startDeployControl({ socketPath, service, ownerKeys: ownerServices?.ownerKeys ?? null, deployJob,
-        site: publicDeploy.site ?? 'site-1', uid: Number(uid), socketGroup });
+        site: publicDeploy.site ?? 'site-1', queueFile: path.join(publicDeploy.directory, 'queue.json'), uid: Number(uid), socketGroup });
     }
     ready = true;
   } catch (error) {

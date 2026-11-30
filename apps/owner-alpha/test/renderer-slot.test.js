@@ -13,7 +13,7 @@ import { PINNED_QUARTZ_COMMIT, PINNED_QUARTZ_REF, PINNED_QUARTZ_REPOSITORY } fro
 import { assertRendererDirectory, createConfiguredRenderer, rendererIdentity, rendererTreeDigest } from '../src/renderer-slot.js';
 import { loadSitePage } from '../src/site-review-page.js';
 import { createReaderHandler } from '../src/server.js';
-import { OWNER_SITE_MANIFEST_FILENAME, buildPublicSite, ensureOwnerSite, rebuildOwnerSite, reuseOwnerSite } from '../src/site.js';
+import { OWNER_SITE_MANIFEST_FILENAME, renderPublicSnapshot, ensureOwnerSite, rebuildOwnerSite, reuseOwnerSite } from '../src/site.js';
 
 const cleanup = [];
 let launcherRoot;
@@ -341,36 +341,31 @@ printf 'patch applied' >> "$copy/quartz.config.ts"
 });
 
 describe('public render mode and the renderer pin (design/public-deployment.mdx)', () => {
-  test('a public build gets no provenance, public edit links and no owner origin, and its manifest lists every file', async () => {
+  test('a public build gets no provenance, public edit links and no owner origin, and is read into one snapshot', async () => {
     const setup = await fixture('public');
-    const outputRoot = path.join(setup.root, 'public-artifact');
-    const manifest = await buildPublicSite({ config: setup.config, projectRoot: setup.projectRoot, outputRoot, commit: HEAD,
-      renderer: configured(setup) }, { assertCheckoutReady: ready(setup.checkout), createBuildId: () => 'public-one' });
-    expect(manifest).toMatchObject({ artifactType: 'cyberbaser-public-site', commit: HEAD, publicBaseUrl: 'https://cybersader.github.io/cyberbase/',
-      renderer: { name: 'cyberchief', mode: 'public' }, htmlPages: 2 });
-    expect(manifest.files.map((file) => file.path)).toEqual(['index.html', 'pub/Page.html', 'site.css']);
-    expect(manifest.artifactDigest).toMatch(/^sha256:[0-9a-f]{64}$/u);
-    expect(JSON.parse(await readFile(path.join(outputRoot, 'manifest.json'), 'utf8')).artifactDigest).toBe(manifest.artifactDigest);
-    const env = await readFile(path.join(setup.projectRoot, '.workspace', 'owner-alpha', 'cache', 'quartz-public', 'build-env.txt'), 'utf8');
+    const workRoot = path.join(setup.root, 'public-work');
+    const built = await renderPublicSnapshot({ config: setup.config, sourceRoot: setup.checkout, workRoot, render: configured(setup) });
+    expect(built.renderer).toEqual({ name: 'cyberchief', revision: PINNED_QUARTZ_COMMIT, mode: 'public' });
+    expect(built.files.map((file) => file.path)).toEqual(['index.html', 'pub/Page.html', 'site.css']);
+    // Same projection as the owner site: the public page carries the owner's bytes.
+    expect(built.files[1].bytes.toString()).toContain('Canonical owner bytes.');
+    const env = await readFile(path.join(workRoot, 'renderer-workspace', 'build-env.txt'), 'utf8');
     expect(env).toContain('prov=disabled\n');
     expect(env).toContain('mode=public\n');
     expect(env).toContain('origin=\n');
     expect(env).toContain('report=\n');
     expect(env).toContain('offline=true\n');
-    // Same projection as the owner site: the public page carries the owner's bytes.
-    expect(await readFile(path.join(outputRoot, 'site', 'pub', 'Page.html'), 'utf8')).toContain('Canonical owner bytes.');
-    // The owner site was not touched.
+    // No network inside the build.
+    expect((await readFile(path.join(workRoot, 'renderer-workspace', 'build-net.txt'), 'utf8')).trim().split('\n')).toEqual(['lo']);
     await expect(lstat(siteRootOf(setup))).rejects.toHaveProperty('code', 'ENOENT');
   });
 
-  test('a public build refuses another commit, an existing output and an owner origin', async () => {
+  test('a public build refuses existing scratch and an owner origin', async () => {
     const setup = await fixture('public-refusals');
-    const outputRoot = path.join(setup.root, 'public-artifact');
-    await expectCode(() => buildPublicSite({ config: setup.config, projectRoot: setup.projectRoot, outputRoot, commit: 'c'.repeat(40),
-      renderer: configured(setup) }, { assertCheckoutReady: ready(setup.checkout) }), 'public-build-head-mismatch');
-    await mkdir(outputRoot);
-    await expectCode(() => buildPublicSite({ config: setup.config, projectRoot: setup.projectRoot, outputRoot, commit: HEAD,
-      renderer: configured(setup) }, { assertCheckoutReady: ready(setup.checkout) }), 'site-build-path-exists');
+    const workRoot = path.join(setup.root, 'public-work');
+    await mkdir(workRoot);
+    await expectCode(() => renderPublicSnapshot({ config: setup.config, sourceRoot: setup.checkout, workRoot, render: configured(setup) }),
+      'site-build-path-exists');
     const render = configured(setup);
     await expectCode(() => render({ contentDir: setup.checkout, outputDir: path.join(setup.root, 'o'), workspaceDir: path.join(setup.root, 'w'),
       ownerOrigin: 'http://127.0.0.1:4317', mode: 'public' }), 'invalid-render-input');

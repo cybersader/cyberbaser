@@ -1,27 +1,18 @@
-// The public build's file list (design/public-deployment.mdx). The node
-// writes it next to the public build; the publisher recomputes it from the
-// bytes before every upload and never trusts the node's copy.
+// The public build as one immutable in-memory snapshot (design/public-deployment.mdx).
+// The publisher renders it itself, reads it once with descriptor-relative,
+// no-follow traversal (site-files.js snapshotSiteOutput), and then scans,
+// hashes, uploads and live-checks exactly these bytes. Nothing is reopened
+// from disk after the snapshot is taken.
 //
 // artifactDigest = sha256 over, for every file in byte order of its path,
 // `<path>\0<size>\0<sha256 hex>\n`. Paths are relative, '/'-separated.
 import { createHash } from 'node:crypto';
-import { constants } from 'node:fs';
-import { lstat, open, readdir } from 'node:fs/promises';
-import path from 'node:path';
 import { fail } from './errors.js';
-import { validateJobId } from './job-state.js';
 
-/** Where one job's public build lives, relative to the job store both processes share. */
-export function publicArtifactStorePath(jobId) {
-  return `public/${validateJobId(jobId)}`;
-}
-
-// Cloudflare's own limits for Workers static assets (free plan), used as the
-// default ceiling for every provider. A provider may only lower them.
-export const PUBLIC_ARTIFACT_LIMITS = Object.freeze({ maxFiles: 20_000, maxFileBytes: 25 * 1024 * 1024, maxTotalBytes: 1024 * 1024 * 1024,
+// Cloudflare's own limits for Workers static assets (free plan) as the file
+// limits; the total is bounded by memory, since the snapshot is held whole.
+export const PUBLIC_ARTIFACT_LIMITS = Object.freeze({ maxFiles: 20_000, maxFileBytes: 25 * 1024 * 1024, maxTotalBytes: 512 * 1024 * 1024,
   maxPathBytes: 512 });
-
-const SAFE_SEGMENT = /^[^\u0000-\u001f\u007f\\/]+$/u;
 
 export function artifactDigestOf(files) {
   const hash = createHash('sha256');
@@ -29,55 +20,39 @@ export function artifactDigestOf(files) {
   return `sha256:${hash.digest('hex')}`;
 }
 
-/** Read one regular file without following links; refuse anything else. */
-export async function readArtifactFile(root, relativePath, maxBytes = PUBLIC_ARTIFACT_LIMITS.maxFileBytes) {
-  const handle = await open(path.join(root, ...relativePath.split('/')), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
-    .catch((error) => fail('public-artifact-unreadable', 'a public file could not be read', { path: relativePath, cause: error?.code ?? 'unknown' }));
-  try {
-    const metadata = await handle.stat();
-    if (!metadata.isFile() || metadata.nlink !== 1) fail('public-artifact-not-regular', 'a public file is not one regular file', { path: relativePath });
-    if (metadata.size > maxBytes) fail('public-artifact-file-too-large', 'a public file is too large', { path: relativePath });
-    const bytes = await handle.readFile();
-    if (bytes.length !== metadata.size) fail('public-artifact-changed', 'a public file changed while it was read', { path: relativePath });
-    return bytes;
-  } finally {
-    await handle.close();
-  }
-}
-
 /**
- * Every file under `siteDir` with its size and SHA-256, in byte order of
- * path. Symlinks and other non-regular entries are refused, as are trees over
- * the limits. `onFile(path, bytes)` sees each file's bytes once (the leak check).
+ * Freeze one snapshot ([{ path, bytes }]) under the limits. Returns
+ * { files: [{ path, size, sha256 }], artifactDigest, totalBytes, read(path) }.
+ * The bytes are private copies; read() hands out a fresh copy every time, so
+ * no caller can change what another caller sees.
  */
-export async function listPublicArtifact(siteDir, { limits = PUBLIC_ARTIFACT_LIMITS, onFile = null } = {}) {
-  const root = await lstat(siteDir).catch(() => null);
-  if (root === null || !root.isDirectory()) fail('public-artifact-missing', 'the public build is missing');
-  const paths = [];
-  async function walk(relative) {
-    const absolute = relative === '' ? siteDir : path.join(siteDir, ...relative.split('/'));
-    for (const name of await readdir(absolute)) {
-      if (!SAFE_SEGMENT.test(name) || name === '.' || name === '..') fail('public-artifact-path-refused', 'a public file name is unsafe');
-      const child = relative === '' ? name : `${relative}/${name}`;
-      const metadata = await lstat(path.join(absolute, name));
-      if (metadata.isDirectory()) await walk(child);
-      else if (metadata.isFile()) {
-        paths.push(child);
-        if (paths.length > limits.maxFiles) fail('public-artifact-too-many-files', 'the public build has too many files');
-      } else fail('public-artifact-not-regular', 'the public build contains a link or special file', { path: child });
-    }
-  }
-  await walk('');
-  paths.sort((a, b) => Buffer.compare(Buffer.from(a, 'utf8'), Buffer.from(b, 'utf8')));
+export function freezeSnapshot(snapshot, limits = PUBLIC_ARTIFACT_LIMITS) {
+  if (!Array.isArray(snapshot)) fail('public-artifact-missing', 'the public build is missing');
+  if (snapshot.length > limits.maxFiles) fail('public-artifact-too-many-files', 'the public build has too many files');
+  const held = new Map();
   const files = [];
   let total = 0;
-  for (const relativePath of paths) {
-    if (Buffer.byteLength(relativePath, 'utf8') > limits.maxPathBytes) fail('public-artifact-path-refused', 'a public file path is too long');
-    const bytes = await readArtifactFile(siteDir, relativePath, limits.maxFileBytes);
-    total += bytes.length;
+  const ordered = [...snapshot].sort((a, b) => Buffer.compare(Buffer.from(a.path, 'utf8'), Buffer.from(b.path, 'utf8')));
+  for (const entry of ordered) {
+    if (typeof entry?.path !== 'string' || !(entry.bytes instanceof Uint8Array) || held.has(entry.path)) {
+      fail('public-artifact-path-refused', 'the public build has an invalid or repeated path');
+    }
+    if (Buffer.byteLength(entry.path, 'utf8') > limits.maxPathBytes) fail('public-artifact-path-refused', 'a public file path is too long');
+    if (entry.bytes.length > limits.maxFileBytes) fail('public-artifact-file-too-large', 'a public file is too large', { path: entry.path });
+    total += entry.bytes.length;
     if (total > limits.maxTotalBytes) fail('public-artifact-too-large', 'the public build is too large');
-    if (onFile !== null) await onFile(relativePath, bytes);
-    files.push({ path: relativePath, size: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex') });
+    const copy = Buffer.from(entry.bytes);
+    held.set(entry.path, copy);
+    files.push(Object.freeze({ path: entry.path, size: copy.length, sha256: createHash('sha256').update(copy).digest('hex') }));
   }
-  return { files, artifactDigest: artifactDigestOf(files), totalBytes: total };
+  return Object.freeze({
+    files: Object.freeze(files),
+    artifactDigest: artifactDigestOf(files),
+    totalBytes: total,
+    read(relativePath) {
+      const bytes = held.get(relativePath);
+      if (bytes === undefined) fail('public-artifact-missing', 'that file is not in the public build');
+      return Buffer.from(bytes);
+    },
+  });
 }

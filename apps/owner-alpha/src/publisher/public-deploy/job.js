@@ -1,39 +1,34 @@
-// The publisher's own check before it deploys a job's public build. It takes
-// a job ID only, never a path, commit or address from the node, and re-reads
-// everything itself:
-// - the job is completed (pushed, private site rebuilt) under the current
-//   publication policy, with matching commit and push evidence;
-// - the commit is the head of the branch this publisher holds in its mirror,
-//   so only the newest pushed commit goes public (an older job is superseded);
-// - the public build's manifest names that commit and this site's address;
-// - the bytes are re-hashed and leak-checked by the service before upload.
-import { constants } from 'node:fs';
-import { open } from 'node:fs/promises';
+// The publisher's own public build and deploy of one job
+// (design/public-deployment.mdx). It takes a job ID only, never a path,
+// commit, file or digest from the node, and derives everything itself:
+//
+// 1. The job is completed under the current public website policy, with
+//    commit and push evidence, and the push evidence carries this
+//    gatekeeper's own signed receipt for that commit, remote and branch.
+// 2. The commit is the head of the branch in this publisher's own mirror (the
+//    newest pushed commit); an older job is superseded.
+// 3. The commit's tree is read from that mirror (not the node's checkout)
+//    into publisher-owned scratch, projected with publish.yml, and rendered
+//    in public mode by the pinned renderer under render isolation.
+// 4. The rendered output is read once into an in-memory snapshot; that
+//    snapshot is what is leak-checked, hashed, uploaded and live-checked.
+// 5. Just before activation the mirror head is checked again.
+// Missing evidence refuses the deploy.
+import { execFile } from 'node:child_process';
+import { mkdir, mkdtemp } from 'node:fs/promises';
 import path from 'node:path';
+import { promisify } from 'node:util';
+import { verifyStatement } from '../../../../../packages/signed-intent/src/index.js';
 import { readJsonArtifact } from '../../artifacts.js';
 import { computePolicyRevision } from '../../config.js';
 import { OwnerAlphaError, fail } from '../../errors.js';
 import { loadDurableJob, validateJobId } from '../../job-state.js';
 import { pipelineArtifactPaths } from '../../pipeline.js';
-import { publicArtifactStorePath } from '../../public-artifact.js';
-import { PUBLIC_SITE_ARTIFACT_TYPE } from '../../site.js';
-import { resolveStorePath } from '../../store.js';
+import { renderPublicSnapshot } from '../../site.js';
+import { removeTree } from '../../safe-remove.js';
 
-const MAX_MANIFEST_BYTES = 8 * 1024 * 1024;
-
-async function readManifest(file) {
-  let handle;
-  try { handle = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW); }
-  catch { fail('public-artifact-missing', 'the public build is missing'); }
-  try {
-    const metadata = await handle.stat();
-    if (!metadata.isFile() || metadata.size > MAX_MANIFEST_BYTES) fail('public-artifact-missing', 'the public build manifest is invalid');
-    return JSON.parse(await handle.readFile('utf8'));
-  } catch (error) {
-    if (error instanceof OwnerAlphaError) throw error;
-    fail('public-artifact-missing', 'the public build manifest is invalid');
-  } finally { await handle.close(); }
-}
+const execFileAsync = promisify(execFile);
+const COMMIT = /^[0-9a-f]{40}$/u;
 
 async function record(context, relativePath, artifactType, jobId, options) {
   try {
@@ -42,10 +37,34 @@ async function record(context, relativePath, artifactType, jobId, options) {
   } catch { return null; }
 }
 
-/** mirror: the publisher's mirror (head() without network), or null in a fixture without one. */
-export function createPublicJobDeployer({ config, context, service, mirror = null }) {
+function signedReceipt(pushed, ownerKeys, { commit, config }) {
+  if (typeof ownerKeys?.publisher !== 'string' || typeof pushed?.publisherReceiptBase64 !== 'string') return false;
+  let receipt;
+  try { receipt = JSON.parse(Buffer.from(pushed.publisherReceiptBase64, 'base64').toString('utf8')); } catch { return false; }
+  const body = receipt?.body;
+  return body?.kind === 'pushed' && body.commit === commit && body.remote === config.repository.remote.url
+    && body.branch === config.repository.branch && verifyStatement(body, receipt.signature, ownerKeys.publisher);
+}
+
+/** Git as this publisher, against its own mirror only. */
+export function mirrorGit(gitDirectory) {
+  return (args, options = {}) => execFileAsync('git', ['--git-dir', gitDirectory, '-c', 'core.autocrlf=false', '-c', 'core.symlinks=true',
+    '-c', `safe.directory=${gitDirectory}`, ...args], { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024,
+    env: { PATH: process.env.PATH ?? '/usr/bin:/bin', HOME: '/nonexistent', GIT_CONFIG_NOSYSTEM: '1', GIT_TERMINAL_PROMPT: '0', ...options.env } });
+}
+
+/**
+ * config: the publisher's own config copy. context: the job store (the
+ * publisher's view). service: createPublicDeploy(...). mirror: the publisher's
+ * mirror ({ head() }) and config.publisher.mirror its git directory.
+ * ownerKeys: this gatekeeper ({ publisher }). workDirectory: publisher-owned
+ * scratch for builds (outside its credential directory).
+ * render / git: injectable for tests; by default the configured renderer.
+ */
+export function createPublicJobDeployer({ config, context, service, mirror, ownerKeys, workDirectory, render = null, git = null }) {
   const options = { maxBytes: config.limits.maxArtifactBytes };
   const policyRevision = computePolicyRevision(config);
+  const gitDirectory = config.publisher?.mirror ?? null;
   return async function deployJob(id) {
     const jobId = validateJobId(id);
     const paths = pipelineArtifactPaths(jobId);
@@ -57,22 +76,41 @@ export function createPublicJobDeployer({ config, context, service, mirror = nul
     }
     const committed = await record(context, paths.committed, 'owner-alpha-committed-effect', jobId, options);
     const pushed = await record(context, paths.pushed, 'owner-alpha-pushed-effect', jobId, options);
-    if (committed === null || pushed === null || !['pushed', 'already-pushed'].includes(pushed.status) || pushed.commit !== committed.commit
-      || pushed.branch !== config.repository.branch) {
-      fail('publication-evidence-missing', 'the job has no matching push evidence');
+    const commit = committed?.commit;
+    if (typeof commit !== 'string' || !COMMIT.test(commit) || pushed?.commit !== commit || pushed.branch !== config.repository.branch
+      || !['pushed', 'already-pushed'].includes(pushed.status) || !signedReceipt(pushed, ownerKeys, { commit, config })) {
+      fail('publication-evidence-missing', 'the job has no push receipt signed by this gatekeeper for its commit');
     }
-    const commit = committed.commit;
-    if (mirror !== null) {
+    if (mirror === null || mirror === undefined || typeof gitDirectory !== 'string') {
+      fail('publication-evidence-missing', 'this publisher holds no mirror to build the public site from');
+    }
+    const newest = async () => {
       const held = await mirror.head().catch(() => null);
-      if (held?.head !== commit) fail('public-deploy-superseded', 'a newer commit is on the branch; it deploys instead');
+      if (held?.head !== commit || (held.branch !== undefined && held.branch !== config.repository.branch)) {
+        fail('public-deploy-superseded', 'a newer commit is on the branch; it deploys instead');
+      }
+    };
+    await newest();
+    if (typeof workDirectory !== 'string' || !path.isAbsolute(workDirectory)) fail('publisher-unsafe-deploy-state', 'no build directory');
+    await mkdir(workDirectory, { recursive: true, mode: 0o700 });
+    const scratch = await mkdtemp(path.join(workDirectory, 'build-'));
+    try {
+      const run = git ?? mirrorGit(gitDirectory);
+      // The exact tree of the commit, from this publisher's own objects.
+      const type = (await run(['cat-file', '-t', commit])).stdout?.trim?.() ?? '';
+      if (type !== 'commit') fail('publication-evidence-missing', 'the commit is not in this publisher\'s mirror');
+      const source = path.join(scratch, 'source');
+      await mkdir(source, { mode: 0o700 });
+      const index = { env: { GIT_INDEX_FILE: path.join(scratch, 'index') } };
+      await run(['--work-tree', source, 'read-tree', commit], index);
+      await run(['--work-tree', source, 'checkout-index', '--all', '--force'], index);
+      const built = await renderPublicSnapshot({ config, sourceRoot: source, workRoot: path.join(scratch, 'work'), ...(render ? { render } : {}) });
+      return await service.deploy({ snapshot: built.files, commit, expectedBaseUrl: config.live.baseUrl, beforeActivate: newest });
+    } catch (error) {
+      if (error instanceof OwnerAlphaError) throw error;
+      fail('public-deploy-failed', 'the public site could not be built here');
+    } finally {
+      await removeTree(scratch);
     }
-    const root = resolveStorePath(context, publicArtifactStorePath(jobId));
-    const manifest = await readManifest(path.join(root, 'manifest.json'));
-    if (manifest?.artifactType !== PUBLIC_SITE_ARTIFACT_TYPE || manifest.commit !== commit || manifest.publicBaseUrl !== config.live.baseUrl
-      || manifest.renderer?.mode !== 'public' || typeof manifest.artifactDigest !== 'string') {
-      fail('public-artifact-missing', 'the public build does not belong to this commit and address');
-    }
-    return service.deploy({ siteDir: path.join(root, 'site'), commit, expectedBaseUrl: config.live.baseUrl,
-      expectedArtifactDigest: manifest.artifactDigest });
   };
 }

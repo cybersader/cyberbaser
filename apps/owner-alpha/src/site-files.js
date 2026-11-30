@@ -145,3 +145,47 @@ export async function copySiteOutput(staging, candidate, limits = SITE_LIMITS) {
     fail('site-output-copy-failed', 'renderer output could not be copied as regular files', { cause: error?.code ?? 'unknown' });
   }
 }
+
+/**
+ * Read a whole rendered site into memory with the same descriptor-relative,
+ * no-follow traversal as copySiteOutput: one immutable snapshot whose bytes
+ * are what gets scanned, hashed and uploaded (public-deploy). Returns
+ * [{ path, bytes }] in byte order of path. Links, special files, files with
+ * more than one link and files changed while read are refused.
+ */
+export async function snapshotSiteOutput(staging, limits = SITE_LIMITS) {
+  const files = [];
+  let entries = 0;
+  let bytes = 0;
+  async function visit(source, prefix, depth) {
+    if (depth > limits.depth) fail('site-output-limit', 'renderer output exceeds the directory depth limit');
+    const reader = await opendir(fdPath(source));
+    for await (const entry of reader) {
+      if (++entries > limits.entries) fail('site-output-limit', 'renderer output exceeds the entry limit');
+      const relative = prefix === '' ? entry.name : `${prefix}/${entry.name}`;
+      if (entry.isDirectory()) {
+        const directory = await open(fdPath(source, entry.name), DIRECTORY_HANDLE);
+        try { await visit(directory, relative, depth + 1); } finally { await directory.close(); }
+        continue;
+      }
+      if (!entry.isFile()) throw invalidEntry();
+      const { file, stat } = await openRegular(source, entry.name);
+      try {
+        if (stat.size > limits.fileBytes || stat.size > limits.bytes - bytes) fail('site-output-limit', 'renderer output exceeds the byte limit');
+        bytes += stat.size;
+        const contents = Buffer.alloc(stat.size);
+        await exactBytes(file, async (chunk, length, position) => { chunk.copy(contents, position, 0, length); }, Buffer.allocUnsafe(128 * 1024), stat.size);
+        await assertUnchanged(file, stat);
+        files.push({ path: relative, bytes: contents });
+      } finally { await file.close(); }
+    }
+  }
+  try {
+    const source = await openDirectory(staging);
+    try { await visit(source, '', 0); } finally { await source.close(); }
+  } catch (error) {
+    if (error instanceof OwnerAlphaError) throw error;
+    fail('site-output-copy-failed', 'renderer output could not be read as regular files', { cause: error?.code ?? 'unknown' });
+  }
+  return files.sort((a, b) => Buffer.compare(Buffer.from(a.path), Buffer.from(b.path)));
+}
