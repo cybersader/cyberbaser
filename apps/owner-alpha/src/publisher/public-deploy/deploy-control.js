@@ -40,7 +40,7 @@ const RECORD_OPS = Object.freeze({ connect: 'public-deploy-connect', disconnect:
   redeploy: 'public-deploy-redeploy' });
 export const DEPLOY_CODES = Object.freeze([...PUBLIC_DEPLOY_CODES, 'deploy-invalid-request', 'deploy-unsupported', 'deploy-refused',
   'deploy-busy', 'publisher-job-not-admitted', 'public-deploy-superseded', 'publication-evidence-missing', 'public-deploy-not-authorized',
-  'public-deploy-withdrawn']);
+  'public-deploy-withdrawn', 'deploy-queue-unreadable']);
 const SEAL_TTL_MS = 5 * 60_000;
 const MAX_SEAL_KEYS = 4;
 const subtle = () => globalThis.crypto.subtle;
@@ -80,9 +80,11 @@ function parseRequest(text) {
  * ({ publisher, signStatement, admitAdminRequest }). deployJob(jobId): the
  * publisher's own job check and deploy (server.js). site: this site's slug.
  */
-// pauses (tests only): async hooks at beforeClaim, afterClaim and afterQueueWrite.
+// pauses (tests only): async hooks at beforeClaim, afterClaim, beforeAcknowledge and afterQueueWrite.
+// retryMs: how long after a queue fault a new drainer starts.
 export async function startDeployControl({ socketPath, service, ownerKeys, deployJob, site, queueFile = null, uid = process.getuid(), socketGroup = null,
-  now = Date.now, onDrained = () => {}, pauses = null }) {
+  now = Date.now, onDrained = () => {}, onFault = () => {}, pauses = null, retryMs = 30_000 }) {
+  let closed = false;
   const address = deploySocketPath(socketPath);
   try {
     const present = await lstat(address);
@@ -112,11 +114,26 @@ export async function startDeployControl({ socketPath, service, ownerKeys, deplo
     const directory = await open(path.dirname(file), constants.O_RDONLY | constants.O_DIRECTORY);
     try { await directory.sync(); } finally { await directory.close(); }
   }
+  // A queue file that is absent is no work. Any other read error is an I/O
+  // fault: it is reported and the file is kept, never treated as absent. A
+  // file that reads but is not a valid entry is moved aside (kept, never
+  // deleted) so it cannot block the queue.
   async function readEntry(file) {
+    let text;
+    try { text = await readFile(file, 'utf8'); }
+    catch (error) {
+      if (error?.code === 'ENOENT') return null;
+      throw new OwnerAlphaError('deploy-queue-unreadable', 'the deploy queue could not be read', { cause: error?.code ?? 'unknown' });
+    }
     try {
-      const value = JSON.parse(await readFile(file, 'utf8'));
-      return value?.v === 1 ? { jobId: validateJobId(value.jobId), commit: String(value.commit ?? '') } : null;
-    } catch { return null; }
+      const value = JSON.parse(text);
+      if (value?.v !== 1) throw new Error('version');
+      return { jobId: validateJobId(value.jobId), commit: String(value.commit ?? '') };
+    } catch {
+      await rename(file, `${file}.unreadable-${randomBytes(6).toString('hex')}`);
+      await syncDirectory(file);
+      return null;
+    }
   }
   // The newest admitted job, durable before admission answers.
   async function writeQueue(entry) {
@@ -137,17 +154,16 @@ export async function startDeployControl({ socketPath, service, ownerKeys, deplo
     }
     const leftover = await readEntry(claimFile);
     if (leftover !== null) return leftover;
-    await unlink(claimFile).catch(() => {});
     try { await rename(queueFile, claimFile); } catch (error) { if (error?.code === 'ENOENT') return null; throw error; }
     await syncDirectory(claimFile);
     const entry = await readEntry(claimFile);
-    if (entry === null) { await acknowledge(); return claimNext(); }
-    return entry;
+    // An invalid entry was moved aside by readEntry: look again.
+    return entry ?? claimNext();
   }
   async function acknowledge() {
     if (queueFile === null) { memoryClaim = null; return; }
-    await unlink(claimFile).catch(() => {});
-    await syncDirectory(claimFile).catch(() => {});
+    try { await unlink(claimFile); } catch (error) { if (error?.code !== 'ENOENT') throw error; }
+    await syncDirectory(claimFile);
   }
   async function waitingEntry() {
     return queueFile === null ? memoryQueue : readEntry(queueFile);
@@ -163,6 +179,18 @@ export async function startDeployControl({ socketPath, service, ownerKeys, deplo
       waiters.set(jobId, list);
     });
   }
+  // A queue fault (I/O error claiming or acknowledging) stops this drainer
+  // without losing anything: the claim stays on disk, its waiters stay
+  // pending, and a new drainer is scheduled after retryMs.
+  let retryTimer = null;
+  function scheduleRecovery() {
+    if (retryTimer !== null || closed) return;
+    retryTimer = setTimeout(() => {
+      retryTimer = null;
+      locked(async () => { if (!draining) startDrainer(); }).catch(() => {});
+    }, retryMs);
+    retryTimer.unref?.();
+  }
   async function drain() {
     for (;;) {
       await pause('beforeClaim');
@@ -175,13 +203,18 @@ export async function startDeployControl({ socketPath, service, ownerKeys, deplo
       await pause('afterClaim', entry);
       let outcome;
       try { outcome = { ok: true, value: await deployJob(entry.jobId) }; } catch (error) { outcome = { ok: false, error }; }
+      await pause('beforeAcknowledge', entry);
       await locked(acknowledge);
       settle(entry.jobId, outcome);
     }
   }
   function startDrainer() {
     draining = true;
-    drain().catch(() => { draining = false; });
+    drain().catch(async () => {
+      await locked(async () => { draining = false; }).catch(() => { draining = false; });
+      onFault();
+      scheduleRecovery();
+    });
   }
   // Admission: check, persist, and make sure a drainer runs, all under the lock.
   // Answers with the job's own outcome once it ran, or "superseded" when a
@@ -277,7 +310,7 @@ export async function startDeployControl({ socketPath, service, ownerKeys, deplo
             });
             try {
               result = await deployJob.redeploy(subject.commit, { provider: service.provider, target: subject.target,
-                publicBaseUrl: status.publicBaseUrl });
+                publicBaseUrl: status.publicBaseUrl }, subject.generation);
             } finally {
               await locked(async () => {
                 draining = false;
@@ -311,6 +344,8 @@ export async function startDeployControl({ socketPath, service, ownerKeys, deplo
     address,
     draining: () => draining,
     async close() {
+      closed = true;
+      if (retryTimer !== null) clearTimeout(retryTimer);
       await new Promise((resolve) => server.close(resolve));
       try { await unlink(address); } catch (error) { if (error?.code !== 'ENOENT') throw error; }
     },

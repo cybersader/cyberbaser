@@ -87,23 +87,25 @@ export async function runPublicPhase({ config, context, jobId }, dependencies = 
 
 /**
  * After a restart: every completed job whose public record is not final yet
- * (or, for the newest, missing) is asked for again, oldest first. The
- * publisher answers older ones "superseded" and runs its own claimed or
- * waiting work itself, so nothing acknowledged is left behind. Bounded to the
- * newest MAX_RESUME jobs.
+ * (or, for the newest, missing) is asked for again, oldest first, through all
+ * jobs in pages of PAGE (no job is skipped for being old). The publisher
+ * answers older ones "superseded" and runs its own claimed or waiting work
+ * itself, so nothing acknowledged is left behind.
  */
-const MAX_RESUME = 20;
+const PAGE = 20;
 export async function resumePublicPhase({ config, context }, dependencies = {}) {
   if (!hasPublicSite(config)) return null;
   const options = { maxBytes: config.limits.maxArtifactBytes };
   const jobs = (await listDurableJobs(context, options)).filter((job) => job.state === 'completed')
-    .sort((a, b) => String(a.updatedAt).localeCompare(String(b.updatedAt))).slice(-MAX_RESUME);
+    .sort((a, b) => String(a.updatedAt).localeCompare(String(b.updatedAt)));
   let last = null;
-  for (const [index, job] of jobs.entries()) {
-    const record = await readPublicRecord(context, job.jobId, options);
-    if (record !== null && TERMINAL.has(record.state)) { last = record; continue; }
-    if (record === null && index !== jobs.length - 1) continue;
-    last = await runPublicPhase({ config, context, jobId: job.jobId }, dependencies);
+  for (let start = 0; start < jobs.length; start += PAGE) {
+    for (const [offset, job] of jobs.slice(start, start + PAGE).entries()) {
+      const record = await readPublicRecord(context, job.jobId, options);
+      if (record !== null && TERMINAL.has(record.state)) { last = record; continue; }
+      if (record === null && start + offset !== jobs.length - 1) continue;
+      last = await runPublicPhase({ config, context, jobId: job.jobId }, dependencies);
+    }
   }
   return last;
 }

@@ -28,7 +28,7 @@ export const ADMIN_SITE_CODES = Object.freeze(['site-exists', 'repository-in-use
   'public-website-unavailable', 'public-deploy-unauthorized', 'public-deploy-target-missing', 'public-deploy-token-invalid',
   'public-deploy-target-invalid', 'public-deploy-address-mismatch', 'public-deploy-no-previous', 'public-deploy-version-mismatch',
   'public-deploy-withdrawn', 'public-deploy-state-ambiguous', 'public-deploy-superseded']);
-const PUBLIC_STATUS_KEYS = ['provider', 'label', 'connection', 'target', 'publicBaseUrl', 'live', 'previous', 'activationUnconfirmed', 'withdrawnCommit',
+const PUBLIC_STATUS_KEYS = ['provider', 'label', 'connection', 'target', 'publicBaseUrl', 'live', 'previous', 'activationUnconfirmed', 'withdrawnCommit', 'generation',
   'head', 'lastAttempt'];
 
 const exact = (value, keys) => value !== null && typeof value === 'object' && !Array.isArray(value)

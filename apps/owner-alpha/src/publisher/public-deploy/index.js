@@ -43,6 +43,11 @@ export const CREDENTIAL_FILE = 'credential.json';
 export const STATE_FILE = 'public-state.json';
 // Publisher-held push authorizations (written when the publisher itself pushes).
 export const AUTHORIZATIONS_FILE = 'push-authorizations.json';
+// The site's restore generation: one durable, monotonic counter, independent
+// of the credential and of public-state.json. A restore increments it; a
+// disconnect, reconnect or new target never resets it. Every push
+// authorization and every signed redeploy names the generation it belongs to.
+export const GENERATION_FILE = 'generation.json';
 const MAX_AUTHORIZATIONS = 64;
 // Codes the console and the job record may show. Anything else is 'public-deploy-failed'.
 export const PUBLIC_DEPLOY_CODES = Object.freeze(['public-deploy-not-connected', 'public-deploy-busy', 'public-deploy-unauthorized', 'public-deploy-rate-limited',
@@ -169,10 +174,24 @@ export async function createPublicDeploy({ directory, providerName, providers = 
     }
     return { token: provider.validateToken(stored.token), target: provider.validateTarget(stored.target), publicBaseUrl: stored.publicBaseUrl };
   }
-  const blank = () => ({ v: 2, connection: 'not-connected', live: null, previous: null, pending: null, lastAttempt: null, restoreWatermark: null, restoreEpoch: 0 });
+  const blank = () => ({ v: 2, connection: 'not-connected', live: null, previous: null, pending: null, lastAttempt: null, restoreWatermark: null });
   const readState = async () => ({ ...blank(), ...((await readPrivate(stateFile, uid)) ?? {}) });
   const save = (state) => writePrivate(stateFile, state);
   const client = (saved) => provider.create({ ...saved, http });
+  const generationFile = path.join(directory, GENERATION_FILE);
+  async function generation() {
+    const stored = await readPrivate(generationFile, uid);
+    if (stored === null) return 0;
+    if (stored?.v !== 1 || !Number.isSafeInteger(stored.generation) || stored.generation < 0) {
+      fail('publisher-unsafe-deploy-state', 'the restore generation is not valid');
+    }
+    return stored.generation;
+  }
+  async function advanceGeneration() {
+    const next = (await generation()) + 1;
+    await writePrivate(generationFile, { v: 1, generation: next, at: now() });
+    return next;
+  }
   const required = async () => {
     const saved = await credential();
     if (saved === null) fail('public-deploy-not-connected', 'no public website is connected');
@@ -287,7 +306,7 @@ export async function createPublicDeploy({ directory, providerName, providers = 
         previous: describeVersion(state.previous),
         activationUnconfirmed: state.pending !== null,
         withdrawnCommit: state.restoreWatermark?.withdrawnCommit ?? null,
-        restoreEpoch: Number.isSafeInteger(state.restoreEpoch) ? state.restoreEpoch : 0,
+        generation: await generation(),
         lastAttempt: state.lastAttempt,
       });
     },
@@ -321,6 +340,8 @@ export async function createPublicDeploy({ directory, providerName, providers = 
     async current() {
       return client(await required()).current();
     },
+    /** The site's current restore generation (signed into every redeploy). */
+    generation,
     /**
      * Record that this publisher itself pushed `commit` for `jobId` (or a
      * page bundle, jobId null) under `policyRevision` while this public
@@ -332,9 +353,8 @@ export async function createPublicDeploy({ directory, providerName, providers = 
       const file = path.join(directory, AUTHORIZATIONS_FILE);
       const stored = (await readPrivate(file, uid)) ?? { v: 1, entries: [] };
       // The restore epoch: a restore later on withdraws every authorization made before it.
-      const epoch = (await readState()).restoreEpoch ?? 0;
       const entry = { jobId, commit, policyRevision, target: { provider: provider.name, target: saved.target, publicBaseUrl: saved.publicBaseUrl },
-        epoch, at: now() };
+        generation: await generation(), at: now() };
       const entries = [...(Array.isArray(stored.entries) ? stored.entries : []).filter((e) => !(e.commit === commit && e.jobId === jobId)), entry]
         .slice(-MAX_AUTHORIZATIONS);
       await writePrivate(file, { v: 1, entries });
@@ -346,9 +366,11 @@ export async function createPublicDeploy({ directory, providerName, providers = 
       if (saved === null) return null;
       const stored = await readPrivate(path.join(directory, AUTHORIZATIONS_FILE), uid);
       const target = JSON.stringify({ provider: provider.name, target: saved.target, publicBaseUrl: saved.publicBaseUrl });
-      const epoch = (await readState()).restoreEpoch ?? 0;
+      const current = await generation();
+      // An entry without a generation (made before generations existed) never counts.
       return (stored?.entries ?? []).find((entry) => entry.commit === commit && (entry.jobId === null || entry.jobId === jobId)
-        && entry.policyRevision === policyRevision && JSON.stringify(entry.target) === target && (entry.epoch ?? 0) === epoch) ?? null;
+        && entry.policyRevision === policyRevision && JSON.stringify(entry.target) === target
+        && Number.isSafeInteger(entry.generation) && entry.generation === current) ?? null;
     },
     /** Settle a journaled activation (on start, and before every deploy or rollback). */
     async reconcile() {
@@ -480,7 +502,7 @@ export async function createPublicDeploy({ directory, providerName, providers = 
         state.pending = { kind: 'rollback', at: now(), before: state.live, intended: state.previous };
         // The restore decision withdraws every push authorization made before
         // it, durably and before anything is activated.
-        state.restoreEpoch = (Number.isSafeInteger(state.restoreEpoch) ? state.restoreEpoch : 0) + 1;
+        await advanceGeneration();
         await save(state);
         await withRetries(() => provided.activate(restore, 'cyberbaser rollback'), state, expectLive(provided, expectedActive, restore));
         state.live = { ...state.pending.intended, deployedAt: now(), confirmedAt: null, restored: true };

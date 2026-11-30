@@ -55,6 +55,7 @@ function publicWebsite(value) {
     liveVersionId: version(value.live?.versionId), previousVersionId: version(value.previous?.versionId),
     head: typeof value.head === 'string' && /^[0-9a-f]{40}$/u.test(value.head) ? value.head : null,
     withdrawnCommit: typeof value.withdrawnCommit === 'string' ? value.withdrawnCommit : null,
+    generation: Number.isSafeInteger(value.generation) && value.generation >= 0 ? value.generation : null,
     hasPrevious: version(value.previous?.versionId) !== null, lastProblem: value.lastAttempt?.state === 'public-deploy-failed'
       ? text(value.lastAttempt.code) : null });
 }
@@ -139,9 +140,11 @@ export function createServerAdmin({ request, ring, pins = memoryPins() }) {
     },
     disconnectPublicWebsite: async (slug, tap) => (await signed('public-deploy-disconnect', { site: slug }, tap)).reply,
     /** Publish the current version now (first upload, or after a restore): signed over the target and commit. */
-    async publishCurrentVersion(slug, { target, head }, tap) {
-      if (target === null || typeof head !== 'string' || !/^[0-9a-f]{40}$/u.test(head)) refuse('public-website-unavailable');
-      return (await signed('public-deploy-redeploy', { site: slug, target, commit: head }, tap)).reply;
+    async publishCurrentVersion(slug, { target, head, generation }, tap) {
+      if (target === null || typeof head !== 'string' || !/^[0-9a-f]{40}$/u.test(head) || !Number.isSafeInteger(generation)) {
+        refuse('public-website-unavailable');
+      }
+      return (await signed('public-deploy-redeploy', { site: slug, target, commit: head, generation }, tap)).reply;
     },
     /** Restore exactly the version shown: the request names the target, the live version and the one to restore. */
     async restorePublicWebsite(slug, { target, liveVersionId, previousVersionId }, tap) {

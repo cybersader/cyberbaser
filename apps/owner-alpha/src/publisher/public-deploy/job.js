@@ -9,9 +9,10 @@
 //    config. A private-only push never becomes a first public upload.
 // 2. The commit is the head of the branch in this publisher's own mirror; an
 //    older job is superseded.
-// 3. A restore withdraws every authorization made before it (the restore
-//    epoch): only a commit pushed after it, or the administrator's fresh
-//    signed redeploy for that exact target and commit, goes live again.
+// 3. A restore withdraws every authorization made before it (the site's
+//    durable restore generation, never reset by a reconnect): only a commit
+//    pushed after it, or the administrator's fresh signed redeploy for that
+//    exact target, commit and generation, goes live again.
 // 4. The commit's tree is read from that mirror into publisher-owned scratch,
 //    projected with publish.yml and rendered in public mode by the renderer
 //    named in this publisher's own pin file (administrator-installed, held
@@ -149,7 +150,7 @@ export function createPublicJobDeployer({ config, context, service, mirror, owne
     const found = await service.pushAuthorization({ jobId, commit, policyRevision });
     if (found !== null) return found;
     const status = await service.status();
-    const earlier = (status.restoreEpoch ?? 0) > 0 && status.withdrawnCommit !== null;
+    const earlier = (status.generation ?? 0) > 0;
     fail(earlier ? 'public-deploy-withdrawn' : 'public-deploy-not-authorized',
       earlier ? 'a restore withdrew this approval; a newer approved change or a redeploy is needed'
         : 'this commit was not pushed by this publisher for the public website under the current policy');
@@ -189,15 +190,24 @@ export function createPublicJobDeployer({ config, context, service, mirror, owne
   deployJob.head = head;
   /**
    * The administrator's fresh signed redeploy of the current head, for the
-   * exact target it names (also after a restore). target: { provider, target, publicBaseUrl }.
+   * exact target and restore generation it names. target: { provider,
+   * target, publicBaseUrl }. Every check before upload and activation
+   * requires the signed generation to still be the current one, so a
+   * restore that lands during the build aborts it.
    */
-  deployJob.redeploy = async (commit, target) => {
+  deployJob.redeploy = async (commit, target, signedGeneration) => {
     if (typeof commit !== 'string' || !COMMIT.test(commit) || await head() !== commit) {
       fail('public-deploy-superseded', 'only the current head can be redeployed');
     }
+    const sameGeneration = async () => {
+      if (!Number.isSafeInteger(signedGeneration) || await service.generation() !== signedGeneration) {
+        fail('public-deploy-withdrawn', 'a restore happened since this redeploy was signed; open Public website again');
+      }
+    };
+    await sameGeneration();
     const built = await build(commit);
     return service.deploy({ snapshot: built.files, commit, expectedBaseUrl: config.live.baseUrl, expectedTarget: target,
-      revalidate: newest(commit), redeploy: true });
+      revalidate: async () => { await newest(commit)(); await sameGeneration(); }, redeploy: true });
   };
   return deployJob;
 }

@@ -89,8 +89,11 @@ function validSubject(kind, subject) {
     // since it was signed, the gatekeeper refuses it.
     // An explicit redeploy of the current head (for example the first public
     // upload of a site, or after a restore), bound to the target and commit.
-    case 'public-deploy-redeploy': return exactKeys(subject, ['site', 'target', 'commit']) && typeof subject.site === 'string'
-      && SLUG.test(subject.site) && validTarget(subject.target) && typeof subject.commit === 'string' && /^[0-9a-f]{40}$/u.test(subject.commit);
+    // generation: the site's restore generation the gatekeeper showed; a
+    // restore since then makes the request stale.
+    case 'public-deploy-redeploy': return exactKeys(subject, ['site', 'target', 'commit', 'generation']) && typeof subject.site === 'string'
+      && SLUG.test(subject.site) && validTarget(subject.target) && typeof subject.commit === 'string' && /^[0-9a-f]{40}$/u.test(subject.commit)
+      && Number.isSafeInteger(subject.generation) && subject.generation >= 0;
     case 'public-deploy-rollback': return exactKeys(subject, ['site', 'target', 'expectedActive', 'restore'])
       && typeof subject.site === 'string' && SLUG.test(subject.site) && validTarget(subject.target)
       && typeof subject.expectedActive === 'string' && VERSION.test(subject.expectedActive)
