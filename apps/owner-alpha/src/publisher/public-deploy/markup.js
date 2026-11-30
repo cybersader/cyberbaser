@@ -141,13 +141,20 @@ export function urlsIn(text) {
   const urls = [];
   let i = text.indexOf('//');
   while (i !== -1) {
+    // The whole authority, [userinfo@]host[:port], where host may be a
+    // bracketed IPv6 literal (its brackets would otherwise end the URL).
     let end = i + 2;
-    // A bracketed IPv6 host keeps its brackets (they would otherwise end the URL).
-    if (text[end] === '[') {
-      const close = text.indexOf(']', end + 1);
-      if (close > 0 && close - end <= 64 && /^[0-9A-Za-z:.%_-]+$/u.test(text.slice(end + 1, close))) end = close + 1;
+    let inAuthority = true;
+    while (end < text.length) {
+      const c = text[end];
+      if (inAuthority && c === '[') {
+        const close = text.indexOf(']', end + 1);
+        if (close > 0 && close - end <= 64 && /^[0-9A-Za-z:.%_-]+$/u.test(text.slice(end + 1, close))) { end = close + 1; continue; }
+      }
+      if (URL_STOP.has(c)) break;
+      if (c === '/' || c === '?' || c === '#') inAuthority = false;
+      end += 1;
     }
-    while (end < text.length && !URL_STOP.has(text[end])) end += 1;
     let start = i;
     if (text[i - 1] === ':') {
       let k = i - 2;

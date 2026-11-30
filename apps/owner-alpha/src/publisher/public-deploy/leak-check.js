@@ -103,7 +103,7 @@ function checkUrl(candidate, policy, relativePath) {
   catch {
     // A bracketed host the URL parser rejects (for example with a zone ID):
     // judge the address text itself rather than let it pass unread.
-    const bracketed = /\/\/\[([^\]]{1,64})\]/u.exec(candidate)?.[1];
+    const bracketed = /\/\/(?:[^/?#@[\]]*@)?\[([^\]]{1,64})\]/u.exec(candidate)?.[1];
     if (bracketed !== undefined && isPrivateIpv6(`[${bracketed.replace(/%.*$/u, '')}]`)) refuse('leak-private-address', relativePath);
     return;
   }

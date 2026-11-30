@@ -81,24 +81,6 @@ const KNOWN_FILTERS = new Set(['FlateDecode', 'Fl', 'DCTDecode', 'DCT', 'ASCIIHe
 const decodeNames = (text) => text.replace(/\/([^\s/<>[\]()%{}]+)/gu,
   (match, name) => `/${name.replace(/#([0-9a-fA-F]{2})/gu, (m, hex) => String.fromCharCode(parseInt(hex, 16)))}`);
 
-// The filters a stream dictionary names, or null when they cannot be
-// resolved here: an indirect reference, an unknown name, or any other value.
-function streamFilters(dictionary) {
-  const at = dictionary.search(/\/Filter(?![A-Za-z0-9])/u);
-  if (at < 0) return [];
-  const value = dictionary.slice(at + '/Filter'.length).trimStart();
-  let names;
-  if (value.startsWith('/')) names = [/^\/([^\s/<>[\]()%{}]+)/u.exec(value)?.[1]];
-  else if (value.startsWith('[')) {
-    const close = value.indexOf(']');
-    if (close < 0) return null;
-    const inner = value.slice(1, close).trim();
-    if (!/^(?:\/[^\s/<>[\]()%{}]+\s*)*$/u.test(inner)) return null;
-    names = [...inner.matchAll(/\/([^\s/<>[\]()%{}]+)/gu)].map((found) => found[1]);
-  } else return null;
-  return names.every((name) => KNOWN_FILTERS.has(name)) ? names : null;
-}
-
 function pdfText(text) {
   // Names may hide letters as #xx escapes: decode them, then look for the key.
   const names = text.replace(/\/([^\s/<>[\]()%{}]+)/gu, (match, name) => `/${name.replace(/#([0-9a-fA-F]{2})/gu, (m, hex) => String.fromCharCode(parseInt(hex, 16)))}`);
@@ -107,31 +89,142 @@ function pdfText(text) {
   return null;
 }
 
+// One linear pass over the file's PDF tokens, to real object boundaries:
+// strings (with nesting and escapes), hex strings, comments, names,
+// dictionaries and arrays. At each `stream` keyword the dictionary that just
+// closed at the top level of that object is the stream's dictionary; its
+// /Filter value is read as tokens. Anything that cannot be resolved this way
+// (no dictionary before the stream, an unterminated string or dictionary, an
+// indirect or unknown filter) fails the check.
+function pdfStreams(text) {
+  const endOfLine = /[\r\n]/gu;
+  const streams = [];
+  let i = 0;
+  let depth = 0;
+  let dictStart = -1;
+  let lastDict = null;
+  let lastToken = null;
+  const n = text.length;
+  while (i < n) {
+    const c = text[i];
+    if (c === '%') { endOfLine.lastIndex = i; const eol = endOfLine.exec(text); i = eol === null ? n : eol.index; continue; }
+    if (c === '(') {
+      let level = 1;
+      i += 1;
+      while (i < n && level > 0) {
+        if (text[i] === '\\') i += 2;
+        else { if (text[i] === '(') level += 1; else if (text[i] === ')') level -= 1; i += 1; }
+      }
+      if (level > 0) return null;
+      lastToken = 'string';
+      continue;
+    }
+    if (c === '<' && text[i + 1] === '<') {
+      if (depth === 0) dictStart = i;
+      depth += 1;
+      i += 2;
+      lastToken = '<<';
+      continue;
+    }
+    if (c === '>' && text[i + 1] === '>') {
+      depth -= 1;
+      if (depth < 0) return null;
+      i += 2;
+      if (depth === 0) { lastDict = text.slice(dictStart, i); lastToken = '>>'; } else lastToken = 'inner>>';
+      continue;
+    }
+    if (c === '<') {
+      const end = text.indexOf('>', i + 1);
+      if (end < 0) return null;
+      i = end + 1;
+      lastToken = 'hex';
+      continue;
+    }
+    if (/\s/u.test(c)) { i += 1; continue; }
+    // A regular token: a name, number or keyword.
+    let j = i + 1;
+    while (j < n && !/[\s()<>[\]{}/%]/u.test(text[j])) j += 1;
+    const token = text.slice(i, j);
+    i = j;
+    if (token === 'stream' && depth === 0) {
+      if (lastToken !== '>>' || lastDict === null) return null;
+      const start = i + (text[i] === '\r' && text[i + 1] === '\n' ? 2 : text[i] === '\n' || text[i] === '\r' ? 1 : 0);
+      const end = text.indexOf('endstream', start);
+      if (end < 0) return null;
+      streams.push({ dictionary: lastDict, start, end });
+      i = end + 'endstream'.length;
+      lastDict = null;
+      lastToken = 'endstream';
+      continue;
+    }
+    if (token === 'endobj' || token === 'obj') lastDict = null;
+    lastToken = token;
+  }
+  return depth === 0 ? streams : null;
+}
+
+// The filters of one stream dictionary from its top-level tokens, or null.
+function dictionaryFilters(dictionary) {
+  const body = decodeNames(dictionary.slice(2, -2));
+  // Walk top-level key/value pairs; nested dictionaries and arrays are skipped as values.
+  let i = 0;
+  const n = body.length;
+  const skipSpace = () => { while (i < n && /\s/u.test(body[i])) i += 1; };
+  const readValue = () => {
+    skipSpace();
+    const start = i;
+    if (body.startsWith('<<', i)) {
+      let level = 0;
+      while (i < n) {
+        if (body.startsWith('<<', i)) { level += 1; i += 2; } else if (body.startsWith('>>', i)) { level -= 1; i += 2; if (level === 0) break; } else i += 1;
+      }
+    } else if (body[i] === '[') {
+      const end = body.indexOf(']', i);
+      i = end < 0 ? n : end + 1;
+    } else if (body[i] === '(') {
+      let level = 0;
+      while (i < n) { if (body[i] === '\\') { i += 2; continue; } if (body[i] === '(') level += 1; if (body[i] === ')') { level -= 1; if (level === 0) { i += 1; break; } } i += 1; }
+    } else {
+      i += 1;
+      while (i < n && !/[\s/<>[\]()]/u.test(body[i])) i += 1;
+      // An indirect reference: "N G R".
+      const rest = /^\s+\d+\s+R(?![A-Za-z0-9])/u.exec(body.slice(i));
+      if (/^\d+$/u.test(body.slice(start, i)) && rest) i += rest[0].length;
+    }
+    return body.slice(start, i).trim();
+  };
+  let filter = [];
+  while (i < n) {
+    skipSpace();
+    if (i >= n) break;
+    if (body[i] !== '/') return null;
+    let j = i + 1;
+    while (j < n && !/[\s/<>[\]()]/u.test(body[j])) j += 1;
+    const key = body.slice(i + 1, j);
+    i = j;
+    const value = readValue();
+    if (key === 'Filter') {
+      if (/^\/[^\s/<>[\]()]+$/u.test(value)) filter = [value.slice(1)];
+      else if (/^\[(?:\s*\/[^\s/<>[\]()]+)*\s*\]$/u.test(value)) filter = [...value.matchAll(/\/([^\s/<>[\]()]+)/gu)].map((m) => m[1]);
+      else return null;
+    }
+  }
+  return filter.every((name) => KNOWN_FILTERS.has(name)) ? filter : null;
+}
+
 function pdf(bytes) {
   const text = LATIN1.decode(bytes);
   if (!text.startsWith('%PDF-')) return 'not-a-pdf';
   const plain = pdfText(text);
   if (plain) return plain;
-  if (/\/Encrypt(?![A-Za-z0-9])/u.test(text)) return 'encrypted';
-  let count = 0;
-  const streams = /stream\r?\n/gu;
-  for (let match = streams.exec(text); match !== null; match = streams.exec(text)) {
-    if (++count > MAX_STREAMS) return 'too-many-streams';
-    const start = match.index + match[0].length;
-    const end = text.indexOf('endstream', start);
-    if (end < 0) return 'unterminated-stream';
-    streams.lastIndex = end + 'endstream'.length;
-    // The dictionary just before this stream names its filters. It must be
-    // found, and its /Filter must be a direct name or an array of names this
-    // check knows; an indirect reference, an unknown name or anything else is
-    // not resolved here and fails the check.
-    const window = text.slice(Math.max(0, match.index - 65536), match.index);
-    const opened = window.lastIndexOf('obj');
-    if (opened < 0) return 'stream-dictionary-unresolved';
-    const dictionary = decodeNames(window.slice(opened));
-    const filters = streamFilters(dictionary);
+  if (/\/Encrypt(?![A-Za-z0-9])/u.test(decodeNames(text))) return 'encrypted';
+  const streams = pdfStreams(text);
+  if (streams === null) return 'structure-unresolved';
+  if (streams.length > MAX_STREAMS) return 'too-many-streams';
+  for (const stream of streams) {
+    const filters = dictionaryFilters(stream.dictionary);
     if (filters === null) return 'filter-unresolved';
-    const body = bytes.subarray(start, end);
+    const body = bytes.subarray(stream.start, stream.end);
     if (filters.length === 0) {
       const found = pdfText(LATIN1.decode(body));
       if (found) return found;
@@ -146,7 +239,6 @@ function pdf(bytes) {
       continue;
     }
     if (filters[0] === 'DCTDecode' || filters[0] === 'DCT') {
-      // An embedded JPEG: its own segments are checked.
       const embedded = jpeg(body);
       if (embedded !== null) return embedded;
       continue;
