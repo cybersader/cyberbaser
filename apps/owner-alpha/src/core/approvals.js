@@ -243,5 +243,6 @@ export function publisherSigningFromSocket({ socketPath, ownerRequest }) {
     ringPage: ({ head, offset }) => ownerRequest({ socketPath, op: 'ring-page', head, offset }),
     ringUpdate: ({ entry }) => ownerRequest({ socketPath, op: 'ring-update', entry }),
     enroll: (record) => ownerRequest({ socketPath, op: 'enroll', record }),
+    siteCertificate: (site) => ownerRequest({ socketPath, op: 'site-certificate', site }),
   });
 }

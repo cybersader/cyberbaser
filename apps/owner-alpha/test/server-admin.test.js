@@ -14,7 +14,7 @@ import { ringKeyId } from '../../../packages/signed-intent/src/ring.js';
 import { readRingReadOnly, RING_FILES } from '../src/publisher/owner-ring.js';
 import { writePrivate } from '../src/publisher/owner-keys.js';
 import { readHashPayload } from '../../obsidian-cyberbaser/src/core/browser-runtime.js';
-import { createServerAdmin, shortFingerprint } from '../../obsidian-cyberbaser/src/core/server-admin.js';
+import { createServerAdmin, memoryPins, shortFingerprint } from '../../obsidian-cyberbaser/src/core/server-admin.js';
 import { setupFromLink } from '../../obsidian-cyberbaser/src/core/setup-link.js';
 import { validateOwnerAlphaConfig } from '../src/config.js';
 import { publisherSigningFromSocket } from '../src/core/approvals.js';
@@ -27,6 +27,8 @@ import { createAdminConsole, gatekeeperRing } from '../src/sites/admin-console.j
 import { createPublicDeploy } from '../src/publisher/public-deploy/index.js';
 import { deployRequest, startDeployControl } from '../src/publisher/public-deploy/deploy-control.js';
 import { createFakeCloudflare } from './fake-cloudflare.js';
+import { randomBytes } from 'node:crypto';
+import { ed25519FromSeed, signStatement } from '../../../packages/signed-intent/src/index.js';
 import { startSiteHost } from '../src/sites/host.js';
 import { openSiteRegistry } from '../src/sites/registry.js';
 
@@ -53,7 +55,11 @@ async function server() {
   // Site 1's gatekeeper and the administrator's ring (one device, as the plugin makes it).
   const site1Owners = { directory: path.join(root, 's1-owners'), checkpointDirectory: path.join(root, 's1-checkpoint') };
   const site1Socket = await ipc('ipc1');
-  const site1 = await startOwnerServices({ owners: site1Owners, socketPath: site1Socket, uid: process.getuid(), log });
+  // Site 1's gatekeeper certifies the added site's gatekeeper key; the
+  // publisher process supplies it from that gatekeeper's own state.
+  const gatekeeperKeys = new Map();
+  const site1 = await startOwnerServices({ owners: { ...site1Owners, siteGatekeepers: async (slug) => gatekeeperKeys.get(slug) ?? null },
+    socketPath: site1Socket, uid: process.getuid(), log });
   clean.push(() => site1.close());
   const adminRing = await createFirstOwnerRing({ sites: [site1.ownerKeys.publisher] });
   await site1.ownerKeys.importHistory(adminRing.publicHandoff.history, { pin: adminRing.publicHandoff.fingerprint });
@@ -63,6 +69,7 @@ async function server() {
     admin: { ring: site1Owners, site: 'cyberchief' } }, socketPath: siteBSocket, uid: process.getuid(), log };
   const siteB = await startOwnerServices(siteBOptions);
   clean.push(() => siteB.close());
+  gatekeeperKeys.set('cyberchief', siteB.ownerKeys.publisher);
   const failNextInvite = { value: false };
 
   const roots = fakeRoots(path.join(root, 'host'));
@@ -97,8 +104,9 @@ async function server() {
 
   // Site 1's node: the console, behind the same device commands the carrier serves.
   const config = validateOwnerAlphaConfig(example);
-  const adminConsole = createAdminConsole({ siteAdmin: () => host,
-    readRing: gatekeeperRing({ gatekeeper: publisherSigningFromSocket({ socketPath: site1Socket, ownerRequest }) }) });
+  const site1Gatekeeper = publisherSigningFromSocket({ socketPath: site1Socket, ownerRequest });
+  const adminConsole = createAdminConsole({ siteAdmin: () => host, readRing: gatekeeperRing({ gatekeeper: site1Gatekeeper }),
+    certifySite: (slug) => site1Gatekeeper.siteCertificate(slug) });
   const adapter = { ownerId: config.owner.identity, isVerified: (p) => p?.verified === true, hasGrant: (p, g) => p.grants.includes(g),
     consumeRequest: () => true };
   const commandsFor = (consoleOrNull) => createOwnerCommands({ config, projectRoot: root, devicePrincipalAdapter: adapter,
@@ -118,7 +126,7 @@ async function server() {
   const adminIdentity = { joined: true, pendingClaim: false, publisher: site1.ownerKeys.publisher, keyId: adminRing.device.keyId };
   const client = (overrides = {}) => createServerAdmin({ request: request(), ring: { identity: async () => adminIdentity,
     signAdmin: (intent) => signAdminIntent(adminRing.device.privateKey, intent) }, ...overrides });
-  return { root, siteBSocket, site1Owners, siteBOptions, failNextInvite, site1, siteB, host, commands, commandsFor, principal, request, client, adminRing, adminIdentity, logs, sent, wire };
+  return { root, siteBSocket, gatekeeperKeys, site1Owners, siteBOptions, failNextInvite, site1, siteB, host, commands, commandsFor, principal, request, client, adminRing, adminIdentity, logs, sent, wire };
 }
 
 test('the administrator adds, pauses and resumes a site from the plugin, through the same site functions', async () => {
@@ -316,7 +324,7 @@ test('once the owner pins, Manage server shows their key ring fingerprint for th
   expect(shortFingerprint(owner.publicHandoff.fingerprint)).toMatch(/^[0-9a-f]{4}( [0-9a-f]{4}){3}$/u);
 });
 
-test('the administrator connects a site\'s public website: the token is sealed to that site\'s gatekeeper and never crosses the node', async () => {
+async function publicWebsiteFixture() {
   const s = await server();
   await s.host.addSite({ label: 'Cyberchief', repository: 'cybersader/cyberchief' });
   const fake = createFakeCloudflare({ publicBaseUrl: 'https://cyberchief.example/' });
@@ -324,27 +332,82 @@ test('the administrator connects a site\'s public website: the token is sealed t
     http: fake.http, sleep: async () => {}, liveDelayMs: 0 });
   const control = await startDeployControl({ socketPath: s.siteBSocket, service, ownerKeys: s.siteB.ownerKeys, site: 'cyberchief',
     deployJob: async () => { throw new Error('not in this test'); } });
-  try {
-    const admin = s.client();
-    const before = (await admin.sites()).find((site) => site.slug === 'cyberchief');
-    expect(before.publicWebsite).toMatchObject({ provider: 'cloudflare-workers-assets', connection: 'not-connected' });
-    const choice = { provider: 'cloudflare-workers-assets', target: fake.target, publicBaseUrl: 'https://cyberchief.example/', token: fake.token };
-    const reply = await admin.connectPublicWebsite('cyberchief', choice, 'tap');
-    expect(reply.publicWebsite).toMatchObject({ connection: 'connected', target: fake.target });
-    expect((await service.status()).connection).toBe('connected');
-    // Nothing the node received or answered carries the token.
-    expect(JSON.stringify(s.sent)).not.toContain(fake.token);
-    // The signed request is spent: replaying it through the node is refused.
-    const record = s.sent.filter((entry) => entry.name === 'submitAdminRequest' && entry.input).at(-1).input;
-    await expect(s.commands.submitAdminRequest(record, s.principal())).rejects.toMatchObject({ code: 'admin-refused' });
-    // A device outside site 1's ring cannot connect one, even through the gatekeeper directly.
-    const outsider = await createFirstOwnerRing({ sites: [s.site1.ownerKeys.publisher] });
-    const forged = { ...record.intent, keyId: outsider.device.keyId };
-    await expect(deployRequest({ socketPath: s.siteBSocket, op: 'connect',
-      record: { intent: forged, signature: await signAdminIntent(outsider.device.privateKey, forged) } })).rejects.toMatchObject({ code: 'deploy-refused' });
-    // A refused token is named plainly, and nothing is saved.
-    await admin.disconnectPublicWebsite('cyberchief', 'tap');
-    await expect(admin.connectPublicWebsite('cyberchief', { ...choice, token: 'W'.repeat(40) }, 'tap')).rejects.toMatchObject({ code: 'public-deploy-unauthorized' });
-    expect((await service.status()).connection).toBe('not-connected');
-  } finally { await control.close(); }
+  clean.push(() => control.close());
+  const choice = { provider: 'cloudflare-workers-assets', target: fake.target, publicBaseUrl: 'https://cyberchief.example/', token: fake.token };
+  return { s, fake, service, control, choice };
+}
+
+// A node that answers readPublicSealKey with its own key: the request goes
+// through the real commands, then the reply is replaced.
+function substituting(s, replace) {
+  const real = s.request();
+  return async (name, input) => {
+    const reply = await real(name, input);
+    return name === 'readPublicSealKey' ? replace(reply) : reply;
+  };
+}
+
+function forgedStatement(reply, seed = randomBytes(32)) {
+  const publisher = Buffer.from(ed25519FromSeed(seed).publicKey).toString('hex');
+  const body = { ...reply.statement.body, publisher };
+  return { seed, publisher, statement: { body, signature: signStatement(body, seed) } };
+}
+
+test('the administrator connects a site\'s public website: the token is sealed to the certified gatekeeper and never crosses the node', async () => {
+  const { s, fake, service, choice } = await publicWebsiteFixture();
+  const admin = s.client();
+  const before = (await admin.sites()).find((site) => site.slug === 'cyberchief');
+  expect(before.publicWebsite).toMatchObject({ provider: 'cloudflare-workers-assets', connection: 'not-connected' });
+  const reply = await admin.connectPublicWebsite('cyberchief', choice, 'tap');
+  expect(reply.publicWebsite).toMatchObject({ connection: 'connected', target: fake.target });
+  expect((await service.status()).connection).toBe('connected');
+  expect(JSON.stringify(s.sent)).not.toContain(fake.token);
+  const record = s.sent.filter((entry) => entry.name === 'submitAdminRequest' && entry.input).at(-1).input;
+  await expect(s.commands.submitAdminRequest(record, s.principal())).rejects.toMatchObject({ code: 'admin-refused' });
+  const outsider = await createFirstOwnerRing({ sites: [s.site1.ownerKeys.publisher] });
+  const forged = { ...record.intent, keyId: outsider.device.keyId };
+  await expect(deployRequest({ socketPath: s.siteBSocket, op: 'connect',
+    record: { intent: forged, signature: await signAdminIntent(outsider.device.privateKey, forged) } })).rejects.toMatchObject({ code: 'deploy-refused' });
+  await admin.disconnectPublicWebsite('cyberchief', 'tap');
+  await expect(admin.connectPublicWebsite('cyberchief', { ...choice, token: 'W'.repeat(40) }, 'tap')).rejects.toMatchObject({ code: 'public-deploy-unauthorized' });
+});
+
+test('first use: a node that substitutes its own sealing key, with or without a certificate, gets nothing sealed', async () => {
+  const { s, choice } = await publicWebsiteFixture();
+  let signs = 0;
+  const ring = { identity: async () => s.adminIdentity, signAdmin: (intent) => { signs += 1; return signAdminIntent(s.adminRing.device.privateKey, intent); } };
+  // Self-signed substitute, keeping site 1's real certificate for the real key.
+  const keepCertificate = s.client({ ring, request: substituting(s, (reply) => ({ ...reply, statement: forgedStatement(reply).statement })) });
+  await expect(keepCertificate.connectPublicWebsite('cyberchief', choice, 'tap')).rejects.toMatchObject({ reason: 'public-website-unverified' });
+  // Self-signed substitute with a matching self-made "certificate".
+  const selfCertified = s.client({ ring, request: substituting(s, (reply) => {
+    const forged = forgedStatement(reply);
+    const certificate = { ...reply.certificate.body, publisher: forged.publisher };
+    return { statement: forged.statement, certificate: { body: certificate, signature: signStatement(certificate, forged.seed) } };
+  }) });
+  await expect(selfCertified.connectPublicWebsite('cyberchief', choice, 'tap')).rejects.toMatchObject({ reason: 'public-website-unverified' });
+  // No certificate at all.
+  const none = s.client({ ring, request: substituting(s, (reply) => ({ statement: reply.statement })) });
+  await expect(none.connectPublicWebsite('cyberchief', choice, 'tap')).rejects.toMatchObject({ reason: 'public-website-unverified' });
+  expect(signs).toBe(0);
+});
+
+test('reconnect: a changed gatekeeper key is refused even when site 1 certifies it, and a substitute is refused too', async () => {
+  const { s, choice } = await publicWebsiteFixture();
+  const pins = memoryPins();
+  let signs = 0;
+  const ring = { identity: async () => s.adminIdentity, signAdmin: (intent) => { signs += 1; return signAdminIntent(s.adminRing.device.privateKey, intent); } };
+  await s.client({ ring, pins }).connectPublicWebsite('cyberchief', choice, 'tap');
+  const connected = signs;
+  // The node offers a different, self-signed key on the next connect.
+  const substitute = s.client({ ring, pins, request: substituting(s, (reply) => ({ ...reply, statement: forgedStatement(reply).statement })) });
+  await expect(substitute.connectPublicWebsite('cyberchief', choice, 'tap')).rejects.toMatchObject({ reason: 'public-website-unverified' });
+  // Site 1 now certifies another key for the site (a replaced gatekeeper): this device still refuses until its pin is cleared.
+  const changed = s.client({ ring, pins, request: substituting(s, (reply) => {
+    const forged = forgedStatement(reply);
+    const certificate = { ...reply.certificate.body, publisher: forged.publisher };
+    return { statement: forged.statement, certificate: { body: certificate, signature: s.site1.ownerKeys.signStatement(certificate) } };
+  }) });
+  await expect(changed.connectPublicWebsite('cyberchief', choice, 'tap')).rejects.toMatchObject({ reason: 'public-website-key-changed' });
+  expect(signs).toBe(connected);
 });

@@ -684,7 +684,9 @@ export async function runPublisherService({ appRoot, signal = null }) {
   const enrollUid = record?.state === 'container' ? process.getuid() : desktopEnrollUid(record?.enrollUid);
   const owners = { directory: plan.owners, ...(plan.checkpointDirectory === undefined
     ? { enrollPort: plan.enrollPort, authorizedUids: enrollUid === null ? [] : [enrollUid] }
-    : { checkpointDirectory: plan.checkpointDirectory }) };
+    : { checkpointDirectory: plan.checkpointDirectory,
+      // Site 1's gatekeeper certifies added sites' gatekeeper keys (public website sealing).
+      ...(record?.state === 'container' ? { siteGatekeepers: async (slug) => (await import('./container-sites.js')).addedGatekeeperIdentity(slug) } : {}) }) };
   // Added sites' gatekeepers run beside the first site's, in this process.
   const added = record?.state === 'container'
     ? await (await import('./container-sites.js')).startAddedGatekeepers({ appRoot, socketGroup, http, signal,

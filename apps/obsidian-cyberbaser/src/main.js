@@ -620,7 +620,16 @@ export default class CyberbaserPlugin extends Plugin {
       // Its own database: the approval key never shares a record with pairing.
       signingStore: createSigningStore(indexedDbBackend(globalThis.indexedDB, signingDatabase()), scope),
       ringStore: ringBackend, ringScope: scope,
-      unlockProvider: this.#localUnlock });
+      unlockProvider: this.#localUnlock,
+      // This device's record of each added site's gatekeeper key (device-local, never synced).
+      gatekeeperPins: {
+        get: async (site) => { try { return JSON.parse(this.app.loadLocalStorage?.('cyberbaser-gatekeeper-pins') ?? '{}')[site] ?? null; } catch { return null; } },
+        set: async (site, key) => {
+          let pins = {};
+          try { pins = JSON.parse(this.app.loadLocalStorage?.('cyberbaser-gatekeeper-pins') ?? '{}') ?? {}; } catch { pins = {}; }
+          this.app.saveLocalStorage?.('cyberbaser-gatekeeper-pins', JSON.stringify({ ...pins, [site]: key }));
+        },
+      } });
     this.signingEnrolled = false;
     this.controller.signingDevice().then((device) => { this.signingEnrolled = device !== null; }, () => {});
     this.replies = new Map(); // path -> last node reply, for local re-checks while typing

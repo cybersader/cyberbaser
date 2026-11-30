@@ -27,7 +27,7 @@ export const ADMIN_SITE_CODES = Object.freeze(['site-exists', 'repository-in-use
   // Public website (design/public-deployment.mdx): the few reasons worth naming.
   'public-website-unavailable', 'public-deploy-unauthorized', 'public-deploy-target-missing', 'public-deploy-token-invalid',
   'public-deploy-target-invalid', 'public-deploy-address-mismatch', 'public-deploy-no-previous']);
-const PUBLIC_STATUS_KEYS = ['provider', 'label', 'connection', 'target', 'publicBaseUrl', 'live', 'previous', 'lastAttempt'];
+const PUBLIC_STATUS_KEYS = ['provider', 'label', 'connection', 'target', 'publicBaseUrl', 'live', 'previous', 'activationUnconfirmed', 'lastAttempt'];
 
 const exact = (value, keys) => value !== null && typeof value === 'object' && !Array.isArray(value)
   && Object.keys(value).sort().join(',') === [...keys].sort().join(',');
@@ -78,7 +78,10 @@ function siteView(site, ownerFingerprint = null) {
  * readRing: as gatekeeperRing returns. access: optional console access with
  * extra providers; the ring-intent provider is always present.
  */
-export function createAdminConsole({ siteAdmin, readRing, now = Date.now, random = randomBytes, providers = [] }) {
+// certifySite(slug): site 1's gatekeeper's signed statement naming that added
+// site's gatekeeper key (owner-control site-certificate). The device trusts
+// site 1's gatekeeper already; this node only relays the statement.
+export function createAdminConsole({ siteAdmin, readRing, now = Date.now, random = randomBytes, providers = [], certifySite = null }) {
   if (typeof siteAdmin !== 'function' || typeof readRing !== 'function') throw new TypeError('admin console needs its site host and ring');
   const nonces = createNonceBook({ random, ttlMs: ADMIN_LIMITS.maxLifetimeMs, max: 16 });
   const access = createConsoleAccess({ providers: [ringIntentAccess({ readRing, nonces, now }), ...providers] });
@@ -185,11 +188,15 @@ export function createAdminConsole({ siteAdmin, readRing, now = Date.now, random
      */
     async publicSealKey(slug) {
       host();
+      if (typeof certifySite !== 'function') fail('public-website-unavailable', 'site 1 cannot vouch for this site');
       const statement = await publicWebsite(slug, 'seal-key');
       if (!exact(statement, ['body', 'signature']) || statement.body?.kind !== 'public-deploy-seal-key' || statement.body.site !== slug) {
         fail('public-website-unavailable', 'no sealing key');
       }
-      return statement;
+      let certificate;
+      try { certificate = await certifySite(slug); } catch { fail('public-website-unavailable', 'site 1 did not vouch for this site'); }
+      if (!exact(certificate, ['body', 'signature'])) fail('public-website-unavailable', 'site 1 did not vouch for this site');
+      return { statement, certificate };
     },
     async challenge() {
       host();

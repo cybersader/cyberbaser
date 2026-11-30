@@ -94,8 +94,13 @@ export async function readRingReadOnly({ directory, checkpointDirectory, uid = p
  * site: this site's slug }. It lets the server administrator, a device in
  * site 1's ring, open this site's first-device claim sealed to their device.
  */
+// siteGatekeepers (site 1's gatekeeper only, a trusted launch option):
+// async (slug) -> that added site's gatekeeper key (hex) or null, read by the
+// publisher process from the added gatekeeper's own state, never from the
+// node. With it this gatekeeper certifies each added site's key, so the
+// administrator's device can trust it before sealing a deploy token to it.
 export async function createOwnerRing({ directory, checkpointDirectory, uid = process.getuid(), now = Date.now, random = randomBytes,
-  admin = null }) {
+  admin = null, siteGatekeepers = null }) {
   if (admin !== null && (typeof admin?.site !== 'string' || !/^[a-z][a-z0-9-]{0,31}$/u.test(admin.site)
     || typeof admin.ring?.directory !== 'string' || typeof admin.ring.checkpointDirectory !== 'string'
     || [admin.ring.directory, admin.ring.checkpointDirectory].some((dir) => encloses(dir, directory) || encloses(directory, dir)
@@ -300,6 +305,14 @@ export async function createOwnerRing({ directory, checkpointDirectory, uid = pr
     // Other administrator requests about this site (its public website): the
     // same admission against site 1's ring, once per request, for this site only.
     admitAdminRequest: (record, kind) => exclusive(() => admitAdmin(record, kind)),
+    async siteCertificate(site) {
+      if (typeof siteGatekeepers !== 'function') throw new OwnerAlphaError('owner-unsupported', 'this gatekeeper certifies no sites');
+      if (typeof site !== 'string' || !/^[a-z][a-z0-9-]{0,31}$/u.test(site)) throw new OwnerAlphaError('owner-invalid-request', 'no such site');
+      const key = await siteGatekeepers(site);
+      if (!isHash(key) || key === publisher) throw new OwnerAlphaError('owner-unsupported', 'no such site gatekeeper');
+      const body = { v: 1, kind: 'site-gatekeeper', admin: publisher, site, publisher: key };
+      return { body, signature: signStatement(body, owner.seed) };
+    },
     async ringClaim({ history, mac }) {
       try {
         return await claimRing(history, mac);

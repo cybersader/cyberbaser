@@ -141,12 +141,25 @@ export async function addedSiteGatekeeper(slug, { roots = SITE_ROOTS, registry =
   const uid = process.getuid();
   const gid = process.getgid();
   for (const [dir, mode] of [[path.join(roots.publisherHome, 'sites'), 0o700], [layout.publisherHome, 0o700],
-    [layout.publisherForge, 0o700], [layout.publisherOwners, 0o700], [layout.publisherRingCheckpoint, 0o700], [layout.publisherDeploy, 0o700],
+    [layout.publisherForge, 0o700], [layout.publisherOwners, 0o700], [layout.publisherRingCheckpoint, 0o700], [layout.publisherDeploy, 0o700], [layout.publisherPublicBuild, 0o700],
     [path.join(roots.publisherRun, 'sites'), 0o710], [layout.publisherRun, 0o710],
     [path.join(roots.mirrorParent, 'sites'), 0o750], [layout.mirrorParent, 0o750]]) {
     await ownedDirectory(dir, uid, gid, mode);
   }
   return Object.freeze({ site, ...layout });
+}
+
+/**
+ * The gatekeeper key of one added site, read by the publisher process from
+ * that gatekeeper's own state (never from the node). Site 1's gatekeeper
+ * certifies it so the administrator's device can seal a deploy token to it.
+ */
+export async function addedGatekeeperIdentity(slug, { registry = null } = {}) {
+  const current = registry ?? await publisherRegistry();
+  const site = current?.sites.find((entry) => entry.slug === slug && entry.layout === 'cell' && entry.state !== 'removed');
+  if (!site) return null;
+  const { readGatekeeperIdentity } = await import('../../../apps/owner-alpha/src/publisher/owner-keys.js');
+  return readGatekeeperIdentity(siteLayout(site).publisherOwners);
 }
 
 /** True when an added site's config copy is one private file of the publisher. */
@@ -178,7 +191,7 @@ export async function startAddedGatekeepers({ appRoot, socketGroup, http, signal
       ? publisherCli.runPublisherCli({ configFile: layout.publisherConfig, socketPath: layout.publisherSocket,
         repository: layout.publisherRepository, projectRoot: appRoot, socketGroup, owners, signal, ...(http ? { forgeOptions: { http } } : {}),
         // Used only when the site's config names a public website.
-        publicDeploy: { directory: layout.publisherDeploy, site: site.slug } })
+        publicDeploy: { directory: layout.publisherDeploy, buildDirectory: layout.publisherPublicBuild, site: site.slug } })
       : publisherCli.runSetupForgeCli({ socketPath: layout.publisherSocket, stateDirectory: layout.publisherForge, clientId: null,
         mirror: layout.mirror, checkout: layout.checkout, socketGroup, http, owners, signal });
     running.push(run.catch((error) => log(`site ${site.slug}: gatekeeper stopped${error?.code ? `: ${error.code}` : ''}`)));

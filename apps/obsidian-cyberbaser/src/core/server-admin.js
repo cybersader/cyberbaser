@@ -42,21 +42,34 @@ function site(entry) {
 }
 
 // The public website's plain status, as the site's gatekeeper reports it.
+const VERSION = /^[0-9a-f-]{8,64}$/u;
 function publicWebsite(value) {
   if (value === null || typeof value !== 'object' || typeof value.provider !== 'string') return null;
   const text = (item) => (typeof item === 'string' && item.length <= 200 ? item : null);
+  const version = (item) => (typeof item === 'string' && VERSION.test(item) ? item : null);
+  const target = value.target !== null && typeof value.target === 'object' && !Array.isArray(value.target)
+    && Object.values(value.target).every((item) => typeof item === 'string' && item.length <= 128) ? { ...value.target } : null;
   return Object.freeze({ provider: value.provider, label: text(value.label) ?? value.provider,
     connection: ['connected', 'needs-new-token', 'not-connected'].includes(value.connection) ? value.connection : 'not-connected',
-    publicBaseUrl: text(value.publicBaseUrl), liveCommit: text(value.live?.commit), restored: value.live?.restored === true,
-    hasPrevious: typeof value.previous?.versionId === 'string', lastProblem: value.lastAttempt?.state === 'public-deploy-failed'
+    target, publicBaseUrl: text(value.publicBaseUrl), liveCommit: text(value.live?.commit), restored: value.live?.restored === true,
+    liveVersionId: version(value.live?.versionId), previousVersionId: version(value.previous?.versionId),
+    hasPrevious: version(value.previous?.versionId) !== null, lastProblem: value.lastAttempt?.state === 'public-deploy-failed'
       ? text(value.lastAttempt.code) : null });
+}
+
+/** In-memory gatekeeper pins; the plugin passes a device-local store. */
+export function memoryPins() {
+  const pins = new Map();
+  return { get: async (site) => pins.get(site) ?? null, set: async (site, key) => { pins.set(site, key); } };
 }
 
 /**
  * request(command, input): one signed request to the paired node.
  * ring: { identity(), signAdmin(intent, tap) } from the owner-ring client.
  */
-export function createServerAdmin({ request, ring }) {
+// pins: { get(site), set(site, key) }, this device's record of each added
+// site's gatekeeper key, set the first time a certified key is used.
+export function createServerAdmin({ request, ring, pins = memoryPins() }) {
   async function signed(kind, subject, tap) {
     const identity = await ring.identity();
     if (!identity?.joined || identity.pendingClaim) refuse('admin-not-ring');
@@ -94,20 +107,40 @@ export function createServerAdmin({ request, ring }) {
      * bytes it cannot open. The token is never stored or logged here.
      */
     async connectPublicWebsite(slug, { provider, target, publicBaseUrl, token }, tap) {
-      const statement = await request('readPublicSealKey', { site: slug });
-      const body = statement?.body;
-      if (body?.kind !== 'public-deploy-seal-key' || body.site !== slug || body.provider !== provider || typeof body.sealTo !== 'string'
-        || !HASH.test(body.publisher ?? '') || !await verifyPublisherStatement(body, statement.signature, body.publisher)) {
-        refuse('public-website-unavailable');
+      // Who may receive the token is decided here, not by the node: site 1's
+      // gatekeeper (the key this device's ring was made for) must certify the
+      // added site's gatekeeper key, and that key must sign the sealing key.
+      const identity = await ring.identity();
+      if (!identity?.joined || identity.pendingClaim || !HASH.test(identity.publisher ?? '')) refuse('admin-not-ring');
+      const reply = await request('readPublicSealKey', { site: slug });
+      const certificate = reply?.certificate?.body;
+      const body = reply?.statement?.body;
+      if (certificate?.v !== 1 || certificate.kind !== 'site-gatekeeper' || certificate.admin !== identity.publisher || certificate.site !== slug
+        || !HASH.test(certificate.publisher ?? '') || !await verifyPublisherStatement(certificate, reply.certificate.signature, identity.publisher)) {
+        refuse('public-website-unverified');
       }
+      if (body?.kind !== 'public-deploy-seal-key' || body.site !== slug || body.provider !== provider || typeof body.sealTo !== 'string'
+        || body.publisher !== certificate.publisher || !Number.isSafeInteger(body.expiresAt)
+        || !await verifyPublisherStatement(body, reply.statement.signature, certificate.publisher)) {
+        refuse('public-website-unverified');
+      }
+      // A site's gatekeeper key never changes silently: a different key than
+      // the one this device used before is refused before anything is sealed.
+      const pinned = await pins.get(slug);
+      if (pinned !== null && pinned !== certificate.publisher) refuse('public-website-key-changed');
       const clean = typeof token === 'string' ? token.trim() : '';
       if (!clean) refuse('public-deploy-token-invalid');
       const chosen = { site: slug, provider, target, publicBaseUrl, sealTo: body.sealTo };
       const sealed = await sealFor(body.sealTo, new TextEncoder().encode(clean), publicDeploySealContext(chosen));
+      if (pinned === null) await pins.set(slug, certificate.publisher);
       return (await signed('public-deploy-connect', { ...chosen, sealed }, tap)).reply;
     },
     disconnectPublicWebsite: async (slug, tap) => (await signed('public-deploy-disconnect', { site: slug }, tap)).reply,
-    restorePublicWebsite: async (slug, tap) => (await signed('public-deploy-rollback', { site: slug }, tap)).reply,
+    /** Restore exactly the version shown: the request names the target, the live version and the one to restore. */
+    async restorePublicWebsite(slug, { target, liveVersionId, previousVersionId }, tap) {
+      if (target === null || !VERSION.test(liveVersionId ?? '') || !VERSION.test(previousVersionId ?? '')) refuse('public-deploy-no-previous');
+      return (await signed('public-deploy-rollback', { site: slug, target, expectedActive: liveVersionId, restore: previousVersionId }, tap)).reply;
+    },
     /** { links: { app, browser }, siteName, expiresAt }. Show once; never store or log it. */
     async inviteOwner(slug, tap) {
       const { privateKey, sealTo } = await createSealKey();

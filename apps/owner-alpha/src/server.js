@@ -3043,7 +3043,8 @@ export async function runOwnerAlphaServer({
         // Manage server from the plugin: only site 1 of a server with several
         // sites, checked against site 1's ring through its own gatekeeper.
         adminConsole: siteAdmin === null || signingPublisher === null ? null
-          : createAdminConsole({ siteAdmin: () => siteAdmin.current, readRing: gatekeeperRing({ gatekeeper: signingPublisher }) }) });
+          : createAdminConsole({ siteAdmin: () => siteAdmin.current, readRing: gatekeeperRing({ gatekeeper: signingPublisher }),
+            certifySite: typeof signingPublisher.siteCertificate === 'function' ? (slug) => signingPublisher.siteCertificate(slug) : null }) });
       iroh = startIrohCarrier({ ...binding, commands, verifier, pairing: devices.pairing });
       devices.store.setRevokeListener((key) => { if (key.irohNodeId) iroh.closePeer(key.irohNodeId); });
       devices.pairing.attachNode({ nodeId, ticket: iroh.ticket });

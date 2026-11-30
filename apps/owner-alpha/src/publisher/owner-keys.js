@@ -112,6 +112,18 @@ function validOwners(value, publisher) {
 }
 
 /** The publisher's key and current owner list, created on first use. */
+/**
+ * Read only: the publisher key (hex) a gatekeeper's owner directory holds, or
+ * null when it has none yet. Never creates a key. Used by the publisher
+ * process to let site 1's gatekeeper certify an added site's gatekeeper.
+ */
+export async function readGatekeeperIdentity(directory, uid = process.getuid()) {
+  const stored = await readPrivate(path.join(directory, OWNER_FILES.key), uid).catch(() => null);
+  const seed = fromB64url(stored?.seed, 32);
+  if (stored?.v !== 1 || seed === null) return null;
+  return ed25519FromSeed(seed).publicKey.toString('hex');
+}
+
 export async function openOwnerState({ directory, uid = process.getuid(), random = randomBytes }) {
   await ensureOwnerDirectory(directory, uid);
   const keyFile = path.join(directory, OWNER_FILES.key);

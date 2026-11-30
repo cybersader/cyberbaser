@@ -21,7 +21,8 @@ export async function startOwnerServices({ owners, socketPath, uid, socketGroup 
   requireEnforcedOwners(owners);
   const { directory, checkpointDirectory } = owners;
   const ownerKeys = checkpointDirectory === undefined ? await createOwnerKeys({ directory, uid, log, now })
-    : await createOwnerRing({ directory, checkpointDirectory, uid, now, admin: owners.admin ?? null });
+    : await createOwnerRing({ directory, checkpointDirectory, uid, now, admin: owners.admin ?? null,
+      siteGatekeepers: owners.siteGatekeepers ?? null });
   const gate = createApprovalGate({ ownerKeys, now });
   const publishStarter = mirror === null || starterCheckout === null ? null
     : ({ commit, record }) => mirror.publishStarter({ checkout: starterCheckout, commit,
