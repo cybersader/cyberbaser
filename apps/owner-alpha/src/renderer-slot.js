@@ -7,7 +7,8 @@
 // owned by this user and not writable by anyone else. Builds run offline
 // and one at a time per directory.
 import { execFile } from 'node:child_process';
-import { lstat, mkdir, mkdtemp, realpath, rm } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { lstat, mkdir, mkdtemp, open, readdir, readlink, realpath, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { fail } from './errors.js';
@@ -29,6 +30,17 @@ export const RENDERER_NAME_RE = /^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/u;
 export const RENDERER_BUILD_FILE = 'build';
 export const MAX_RENDERER_FINGERPRINT_ENTRIES = 64;
 const OFFLINE_NAMESPACE = '/usr/bin/unshare';
+// Render modes. 'owner': the private reader's build, with source provenance
+// and owner edit links. 'public': the build that may leave the server, with
+// no provenance, public edit links and no owner origin at all.
+export const RENDER_MODES = Object.freeze(['owner', 'public']);
+export const RENDERER_DIGEST_RE = /^sha256:[0-9a-f]{64}$/u;
+// The tree digest covers the whole installed renderer package (its Quartz,
+// node_modules and overrides), not only the fingerprinted files.
+const MAX_RENDERER_TREE_ENTRIES = 200_000;
+const MAX_RENDERER_TREE_BYTES = 4 * 1024 * 1024 * 1024;
+// Never copied into a build (see the rsync below), so never part of the pin.
+const RENDERER_TREE_EXCLUDES = new Set(['.quartz-cache', 'quartz/.quartz-cache']);
 const MAX_COMMAND_OUTPUT_BYTES = 64 * 1024 * 1024;
 
 /**
@@ -43,7 +55,8 @@ export function rendererIdentity(config) {
       repository: PINNED_QUARTZ_REPOSITORY, directory: undefined });
   }
   return Object.freeze({ name: configured.name, revision: configured.quartzCommit, tag: PINNED_QUARTZ_REF,
-    repository: PINNED_QUARTZ_REPOSITORY, directory: configured.directory });
+    repository: PINNED_QUARTZ_REPOSITORY, directory: configured.directory,
+    ...(configured.digest === undefined ? {} : { digest: configured.digest }) });
 }
 
 function ownedByThisUser(metadata) {
@@ -88,6 +101,85 @@ export async function assertRendererDirectory(renderer) {
   return directory;
 }
 
+/**
+ * The SHA-256 of an installed renderer tree: every entry under the directory
+ * in byte order of its relative path, regular files by content and symlinks
+ * by their link text (dependency trees carry relative links). Any other entry
+ * type, or a tree over the limits, is refused. Format: sha256:<64 hex>.
+ */
+export async function rendererTreeDigest(directory) {
+  const hash = createHash('sha256');
+  let entries = 0;
+  let bytes = 0;
+  const update = (kind, relativePath, contents) => {
+    hash.update(Buffer.from(`${kind}\0${relativePath}\0${contents.length}\0`, 'utf8'));
+    hash.update(contents);
+  };
+  async function walk(relative) {
+    const absolute = relative === '' ? directory : path.join(directory, ...relative.split('/'));
+    const names = (await readdir(absolute)).sort((a, b) => (Buffer.compare(Buffer.from(a), Buffer.from(b))));
+    for (const name of names) {
+      const child = relative === '' ? name : `${relative}/${name}`;
+      if (RENDERER_TREE_EXCLUDES.has(child)) continue;
+      entries += 1;
+      if (entries > MAX_RENDERER_TREE_ENTRIES) fail('renderer-tree-too-large', 'the renderer has too many files to pin');
+      const target = path.join(absolute, name);
+      const metadata = await lstat(target);
+      if (metadata.isSymbolicLink()) {
+        update('l', child, Buffer.from(await readlink(target), 'utf8'));
+      } else if (metadata.isDirectory()) {
+        update('d', child, Buffer.alloc(0));
+        await walk(child);
+      } else if (metadata.isFile()) {
+        bytes += metadata.size;
+        if (bytes > MAX_RENDERER_TREE_BYTES) fail('renderer-tree-too-large', 'the renderer is too large to pin');
+        const handle = await open(target, 'r');
+        try { update('f', child, await handle.readFile()); } finally { await handle.close(); }
+      } else {
+        fail('renderer-tree-invalid', 'the renderer contains an entry that is not a file, folder or link', { path: child });
+      }
+    }
+  }
+  await walk('');
+  return `sha256:${hash.digest('hex')}`;
+}
+
+/** Refuse a renderer whose installed tree no longer matches its pinned digest. */
+export async function assertRendererDigest(renderer) {
+  if (renderer?.digest === undefined) return null;
+  const directory = await assertRendererDirectory(renderer);
+  if (typeof renderer.digest !== 'string' || !RENDERER_DIGEST_RE.test(renderer.digest)) {
+    fail('renderer-digest-invalid', 'the renderer pin must be sha256: and 64 hex digits');
+  }
+  const actual = await rendererTreeDigest(directory);
+  if (actual !== renderer.digest) {
+    fail('renderer-digest-mismatch', 'the installed renderer does not match its pinned digest; the admin must reinstall it');
+  }
+  return actual;
+}
+
+/** The validated render mode: 'owner' (default) or 'public'. */
+export function renderMode(value) {
+  const mode = value ?? 'owner';
+  if (!RENDER_MODES.includes(mode)) fail('invalid-render-mode', 'render mode must be owner or public');
+  return mode;
+}
+
+/**
+ * The renderer contract environment for one mode. A public build gets no
+ * owner origin and no provenance report: nothing that names this server.
+ */
+export function renderModeEnvironment(mode, ownerOrigin) {
+  if (renderMode(mode) === 'public') {
+    if (ownerOrigin !== undefined && ownerOrigin !== null) {
+      fail('invalid-render-input', 'a public build takes no owner origin');
+    }
+    return { CYBERBASER_SOURCE_PROVENANCE: 'disabled', CYBERBASER_EDIT_LINK_MODE: 'public' };
+  }
+  validatePrivateNetworkHttpOrigin(ownerOrigin, 'ownerOrigin');
+  return { CYBERBASER_SOURCE_PROVENANCE: 'enabled', CYBERBASER_EDIT_LINK_MODE: 'owner', CYBERBASER_OWNER_ORIGIN: ownerOrigin };
+}
+
 // One build at a time per renderer directory.
 const queues = new Map();
 async function exclusive(key, task) {
@@ -123,25 +215,30 @@ function buildEnvironment(overrides) {
 
 /**
  * The render function for a configured renderer, with the same call shape as
- * renderPinnedQuartz. The owner-private build always carries source
- * provenance (the review places changes with it) and owner edit links.
+ * renderPinnedQuartz. The owner build (default) carries source provenance
+ * (the review places changes with it) and owner edit links; the public build
+ * (mode 'public') carries neither, and never sees the owner origin.
  * `launcher` is injectable for tests only; it must still run the build with
  * no network.
  */
 export function createConfiguredRenderer(renderer, { launcher } = {}) {
   if (renderer === undefined || renderer === null) fail('renderer-not-configured', 'no renderer is configured');
   const identity = rendererIdentity({ renderer });
-  return async function renderConfigured({ contentDir, outputDir, workspaceDir, outputWriteRoot = null, ownerOrigin, suggestions = null }) {
+  return async function renderConfigured({ contentDir, outputDir, workspaceDir, outputWriteRoot = null, ownerOrigin, suggestions = null,
+    mode = 'owner' }) {
     const content = absolute(contentDir, 'contentDir');
     const output = absolute(outputDir, 'outputDir');
     const workspace = absolute(workspaceDir, 'workspaceDir');
     const writeRoot = outputWriteRoot === null ? output : absolute(outputWriteRoot, 'outputWriteRoot');
-    validatePrivateNetworkHttpOrigin(ownerOrigin, 'ownerOrigin');
+    const modeEnvironment = renderModeEnvironment(mode, ownerOrigin);
+    const publicMode = renderMode(mode) === 'public';
     if (suggestions !== null) {
       fail('renderer-form-unsupported', 'the suggestion form needs the bundled renderer');
     }
     return exclusive(identity.directory, async () => {
       const directory = await assertRendererDirectory(renderer);
+      // A pinned package is re-checked before every build, owner or public.
+      await assertRendererDigest(renderer);
       const inside = (parent, child) => {
         const relative = path.relative(parent, child);
         return relative === '' || (relative !== '..' && !relative.startsWith('../') && !path.isAbsolute(relative));
@@ -157,7 +254,7 @@ export function createConfiguredRenderer(renderer, { launcher } = {}) {
       await mkdir(workspace, { recursive: true, mode: 0o700 });
       const report = path.join(workspace, PROVENANCE_REPORT_FILE);
       await rm(report, { force: true });
-      const reportEnvironment = { CYBERBASER_PROVENANCE_REPORT: report };
+      const reportEnvironment = publicMode ? {} : { CYBERBASER_PROVENANCE_REPORT: report };
       const copy = await mkdtemp(path.join(workspace, 'renderer-copy-'));
       let command;
       let result;
@@ -167,10 +264,7 @@ export function createConfiguredRenderer(renderer, { launcher } = {}) {
         await execFileAsync('/usr/bin/rsync', ['-rlp', '--safe-links', '--chmod=u+rwX', '--exclude=/.quartz-cache',
           '--exclude=/quartz/.quartz-cache', '--', `${directory}/`, `${copy}/`]);
         const args = [path.join(copy, RENDERER_BUILD_FILE), content, output];
-        const env = buildEnvironment({
-          CYBERBASER_SOURCE_PROVENANCE: 'enabled', CYBERBASER_EDIT_LINK_MODE: 'owner',
-          CYBERBASER_OWNER_ORIGIN: ownerOrigin, ...reportEnvironment,
-        });
+        const env = buildEnvironment({ ...modeEnvironment, ...reportEnvironment });
         const options = { cwd: workspace, encoding: 'utf8', maxBuffer: MAX_COMMAND_OUTPUT_BYTES, env };
         const executable = launcher ?? await rendererLauncher();
         const native = !containerRendererIsolation();
@@ -194,6 +288,7 @@ export function createConfiguredRenderer(renderer, { launcher } = {}) {
         tag: identity.tag,
         outputDir: output,
         suggestionForm: false,
+        mode: renderMode(mode),
         provenanceSkipped: await readProvenanceReport(reportEnvironment),
         commands: { build: command },
         logs: {

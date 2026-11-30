@@ -21,6 +21,7 @@ import { canonicalJson, deepFreeze, isPlainObject } from './json.js';
 import { renderPinnedQuartz } from './quartz-renderer.js';
 import { copySiteOutput } from './site-files.js';
 import { assertRendererDirectory, createConfiguredRenderer, rendererIdentity } from './renderer-slot.js';
+import { listPublicArtifact } from './public-artifact.js';
 import { assertCheckoutReady } from './source.js';
 import {
   retainPublication as retainPublicationDefault,
@@ -580,7 +581,8 @@ function sameRendererIdentity(recorded, expected) {
     && recorded.revision === expected.revision
     && recorded.tag === expected.tag
     && recorded.repository === expected.repository
-    && recorded.directory === expected.directory;
+    && recorded.directory === expected.directory
+    && recorded.digest === expected.digest;
 }
 
 function reusableManifest(value, config, checkout, htmlPages, resources, outputTree) {
@@ -610,6 +612,77 @@ function reusableManifest(value, config, checkout, htmlPages, resources, outputT
     return null;
   }
   return deepFreeze(jsonSafe(value, 'reusable owner site manifest'));
+}
+
+// The verified public projection of one checkout: publish.yml selection,
+// byte-preserving projection and its explicit verification. Shared by the
+// owner build and the public build, so both see exactly the same bytes.
+async function selectAndProject(checkoutRoot, projectionRoot, { selectPublic, projectPublic, verifyPublic }) {
+  const before = { root: checkoutRoot };
+  let selection;
+  try {
+    selection = await selectPublic(before.root, { audience: 'public' });
+  } catch (error) {
+    fail('site-selection-failed', 'public publication selection failed', {
+      cause: error?.code ?? error?.message ?? 'unknown',
+    });
+  }
+  if (!isPlainObject(selection)
+    || !Array.isArray(selection.published)
+    || !Array.isArray(selection.errors)
+    || !isPlainObject(selection.report)
+    || selection.published.length === 0
+    || !isPlainObject(selection.report.published)
+    || !Array.isArray(selection.report.published.pages)
+    || selection.report.published.pages.length === 0) {
+    fail('site-publication-empty', 'public publication selection must contain at least one page');
+  }
+
+  let projection;
+  try {
+    projection = await projectPublic(before.root, projectionRoot, {
+      audience: 'public',
+      selectResult: selection,
+      lowercase: false,
+      verify: true,
+      writeReport: false,
+    });
+  } catch (error) {
+    if (error instanceof OwnerAlphaError) throw error;
+    fail('site-projection-failed', 'public projection threw before verification', {
+      cause: error?.code ?? error?.message ?? 'unknown',
+    });
+  }
+  if (!isPlainObject(projection) || projection.ok !== true) {
+    fail('site-projection-failed', 'public projection did not complete successfully', {
+      failures: Array.isArray(projection?.failures) ? projection.failures.slice(0, 20) : [],
+    });
+  }
+
+  let explicitVerification;
+  try {
+    explicitVerification = await verifyPublic(before.root, projectionRoot, selection, {
+      lowercase: false,
+    });
+  } catch (error) {
+    fail('site-projection-verification-failed', 'explicit projection verification threw', {
+      cause: error?.code ?? error?.message ?? 'unknown',
+    });
+  }
+  if (!isPlainObject(explicitVerification) || explicitVerification.ok !== true) {
+    fail('site-projection-verification-failed', 'explicit projection verification did not pass', {
+      unexpected: explicitVerification?.unexpected?.slice?.(0, 20) ?? [],
+      missing: explicitVerification?.missing?.slice?.(0, 20) ?? [],
+      deniedPresent: explicitVerification?.deniedPresent?.slice?.(0, 20) ?? [],
+    });
+  }
+  await inspectRegularTree(projectionRoot, 'public projection');
+  const byteVerification = await verifyBytePreservingProjection(
+    before.root,
+    projectionRoot,
+    selection.published,
+  );
+  return { selection, projection, explicitVerification, byteVerification };
 }
 
 /** Reuse only a complete owner site bound to the current checkout and policy. */
@@ -813,69 +886,8 @@ export async function rebuildOwnerSite({
 
   let published = false;
   try {
-    let selection;
-    try {
-      selection = await selectPublic(before.root, { audience: 'public' });
-    } catch (error) {
-      fail('site-selection-failed', 'public publication selection failed', {
-        cause: error?.code ?? error?.message ?? 'unknown',
-      });
-    }
-    if (!isPlainObject(selection)
-      || !Array.isArray(selection.published)
-      || !Array.isArray(selection.errors)
-      || !isPlainObject(selection.report)
-      || selection.published.length === 0
-      || !isPlainObject(selection.report.published)
-      || !Array.isArray(selection.report.published.pages)
-      || selection.report.published.pages.length === 0) {
-      fail('site-publication-empty', 'public publication selection must contain at least one page');
-    }
-
-    let projection;
-    try {
-      projection = await projectPublic(before.root, projectionRoot, {
-        audience: 'public',
-        selectResult: selection,
-        lowercase: false,
-        verify: true,
-        writeReport: false,
-      });
-    } catch (error) {
-      if (error instanceof OwnerAlphaError) throw error;
-      fail('site-projection-failed', 'public projection threw before verification', {
-        cause: error?.code ?? error?.message ?? 'unknown',
-      });
-    }
-    if (!isPlainObject(projection) || projection.ok !== true) {
-      fail('site-projection-failed', 'public projection did not complete successfully', {
-        failures: Array.isArray(projection?.failures) ? projection.failures.slice(0, 20) : [],
-      });
-    }
-
-    let explicitVerification;
-    try {
-      explicitVerification = await verifyPublic(before.root, projectionRoot, selection, {
-        lowercase: false,
-      });
-    } catch (error) {
-      fail('site-projection-verification-failed', 'explicit projection verification threw', {
-        cause: error?.code ?? error?.message ?? 'unknown',
-      });
-    }
-    if (!isPlainObject(explicitVerification) || explicitVerification.ok !== true) {
-      fail('site-projection-verification-failed', 'explicit projection verification did not pass', {
-        unexpected: explicitVerification?.unexpected?.slice?.(0, 20) ?? [],
-        missing: explicitVerification?.missing?.slice?.(0, 20) ?? [],
-        deniedPresent: explicitVerification?.deniedPresent?.slice?.(0, 20) ?? [],
-      });
-    }
-    await inspectRegularTree(projectionRoot, 'public projection');
-    const byteVerification = await verifyBytePreservingProjection(
-      before.root,
-      projectionRoot,
-      selection.published,
-    );
+    const { selection, projection, explicitVerification, byteVerification } = await selectAndProject(before.root, projectionRoot,
+      { selectPublic, projectPublic, verifyPublic });
 
     // When the form is on, the pages must point at one retained binding for
     // exactly this publication, and the intake must be able to read these
@@ -1038,6 +1050,7 @@ export async function rebuildOwnerSite({
         tag: expectedRenderer.tag,
         repository: expectedRenderer.repository,
         ...(expectedRenderer.directory === undefined ? {} : { directory: expectedRenderer.directory }),
+        ...(expectedRenderer.digest === undefined ? {} : { digest: expectedRenderer.digest }),
         editLinkMode: 'owner',
         ownerOrigin: `http://${config.listen.host}:${config.listen.port}`,
         resources,
@@ -1084,3 +1097,128 @@ export async function rebuildOwnerSite({
 }
 
 export const buildOwnerSite = rebuildOwnerSite;
+
+export const PUBLIC_SITE_SCHEMA_VERSION = 1;
+export const PUBLIC_SITE_ARTIFACT_TYPE = 'cyberbaser-public-site';
+
+/**
+ * Render the public build of one exact commit (design/public-deployment.mdx):
+ * the same verified projection as the owner site, rendered in public mode (no
+ * provenance, public edit links, no owner origin), into `outputRoot/site`,
+ * with `outputRoot/manifest.json` naming the commit, the renderer and every
+ * file with its SHA-256. `outputRoot` must not exist yet. Nothing here leaves
+ * the server: the publisher re-hashes and checks the artifact before upload.
+ */
+export async function buildPublicSite({
+  config: configInput,
+  projectRoot = DEFAULT_OWNER_ALPHA_PROJECT_ROOT,
+  outputRoot,
+  commit,
+  renderer = null,
+} = {}, dependencyOverrides = {}) {
+  const config = validateOwnerAlphaConfig(configInput);
+  if (typeof commit !== 'string' || !COMMIT_RE.test(commit)) fail('invalid-public-build', 'commit must be one full commit ID');
+  const project = await exactExistingDirectory(projectRoot, 'projectRoot');
+  const expectedRenderer = rendererIdentity(config);
+  const workspaceRoot = contained(project, path.resolve(project, config.workspace.root), {
+    strict: true, code: 'site-workspace-outside-project',
+  });
+  const cacheRoot = contained(workspaceRoot, path.resolve(project, config.workspace.cache), {
+    strict: true, code: 'site-path-outside-workspace',
+  });
+  const output = exactAbsolutePath(outputRoot, 'public outputRoot');
+  if (pathsOverlap(output, cacheRoot)) fail('public-build-path-overlap', 'the public artifact must be outside the build cache');
+  const checkCheckout = dependencyOverrides.assertCheckoutReady ?? assertCheckoutReady;
+  const selectPublic = dependencyOverrides.select ?? select;
+  const projectPublic = dependencyOverrides.project ?? projectContent;
+  const verifyPublic = dependencyOverrides.verifyProjection ?? verifyProjection;
+  const render = dependencyOverrides.renderPinnedQuartz ?? renderer
+    ?? (config.renderer ? createConfiguredRenderer(config.renderer) : renderPinnedQuartz);
+  const now = dependencyOverrides.now ?? (() => new Date());
+  const createBuildId = dependencyOverrides.createBuildId ?? randomUUID;
+  for (const [name, value] of Object.entries({ checkCheckout, selectPublic, projectPublic, verifyPublic, render, now, createBuildId })) {
+    if (typeof value !== 'function') fail('invalid-site-dependency', `${name} must be an injected function`);
+  }
+
+  const before = checkoutSnapshot(await checkCheckout(config), config);
+  if (before.head !== commit) {
+    fail('public-build-head-mismatch', 'the checkout is not at the commit to publish; a newer commit supersedes this one');
+  }
+  if (pathsOverlap(before.root, workspaceRoot) || pathsOverlap(before.root, output)) {
+    fail('site-checkout-workspace-overlap', 'public build paths must be outside the canonical checkout');
+  }
+  await prepareContainedDirectory(project, workspaceRoot, cacheRoot, 'cache root');
+  try {
+    await lstat(output);
+    fail('site-build-path-exists', 'the public artifact directory already exists');
+  } catch (error) {
+    if (error instanceof OwnerAlphaError) throw error;
+    if (error?.code !== 'ENOENT') throw error;
+  }
+  const buildId = exactBuildId(createBuildId());
+  const buildRoot = contained(cacheRoot, path.join(cacheRoot, 'public-builds', buildId), { strict: true, code: 'site-build-outside-cache' });
+  const projectionRoot = path.join(buildRoot, 'projection');
+  const rendererWorkspace = contained(cacheRoot, path.join(cacheRoot, 'quartz-public'), { strict: true, code: 'site-renderer-workspace-outside-cache' });
+  const stagingRoot = path.join(buildRoot, 'renderer-handoff');
+  const stagingSite = path.join(stagingRoot, 'site');
+  await assertAbsent(project, buildRoot, 'public build workspace');
+  await mkdir(buildRoot, { recursive: true, mode: 0o700 });
+  await prepareContainedDirectory(project, workspaceRoot, rendererWorkspace, 'public renderer workspace');
+  let done = false;
+  try {
+    const { selection, byteVerification } = await selectAndProject(before.root, projectionRoot, { selectPublic, projectPublic, verifyPublic });
+    let rendered;
+    try {
+      rendered = await render({
+        siteConfigPath: await vaultSiteSettings(before.root),
+        sourceCheckout: before.root,
+        contentDir: projectionRoot,
+        outputDir: stagingSite,
+        outputWriteRoot: stagingRoot,
+        workspaceDir: rendererWorkspace,
+        editLinkMode: 'public',
+        mode: 'public',
+        ownerOrigin: null,
+        suggestions: null,
+      });
+    } catch (error) {
+      if (error instanceof OwnerAlphaError) throw error;
+      fail('site-render-failed', 'public render failed', { cause: error?.code ?? error?.message ?? 'unknown' });
+    }
+    if (!isPlainObject(rendered) || rendered.renderer !== expectedRenderer.name || rendered.revision !== expectedRenderer.revision
+      || rendered.tag !== expectedRenderer.tag || rendered.mode !== 'public'
+      || (rendered.outputDir !== undefined && path.resolve(rendered.outputDir) !== stagingSite)) {
+      fail('site-renderer-identity-mismatch', 'renderer result did not prove a public build by the configured renderer');
+    }
+    await mkdir(output, { mode: 0o700 });
+    const siteDir = path.join(output, 'site');
+    await copySiteOutput(stagingSite, siteDir);
+    const html = await inspectHtmlSite(siteDir);
+    const listing = await listPublicArtifact(siteDir);
+    const after = checkoutSnapshot(await checkCheckout(config), config);
+    if (!sameCheckout(before, after)) fail('site-checkout-changed', 'the checkout changed while the public site was built');
+    const manifest = deepFreeze(jsonSafe({
+      schemaVersion: PUBLIC_SITE_SCHEMA_VERSION,
+      artifactType: PUBLIC_SITE_ARTIFACT_TYPE,
+      generatedAt: timestamp(now),
+      commit,
+      publicBaseUrl: config.live.baseUrl,
+      renderer: {
+        name: expectedRenderer.name,
+        revision: expectedRenderer.revision,
+        ...(expectedRenderer.digest === undefined ? {} : { digest: expectedRenderer.digest }),
+        mode: 'public',
+      },
+      publication: { selectedFiles: selection.published.length, sourceDigest: byteVerification.sourceDigest ?? null },
+      htmlPages: html.pages,
+      artifactDigest: listing.artifactDigest,
+      files: listing.files,
+    }, 'public site manifest'));
+    await writeFile(path.join(output, 'manifest.json'), `${canonicalJson(manifest)}\n`, { encoding: 'utf8', flag: 'wx', mode: 0o600 });
+    done = true;
+    return manifest;
+  } finally {
+    if (!done) await removeTree(output);
+    await removeTree(buildRoot);
+  }
+}

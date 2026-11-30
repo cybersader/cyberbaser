@@ -432,6 +432,11 @@ export function isPrivateSite(config) {
   return config?.workflow?.provider === PRIVATE_SITE_PROVIDER;
 }
 
+/** True when approved commits are also deployed to a public website. */
+export function hasPublicSite(config) {
+  return isPrivateSite(config) && typeof config?.publicSite?.provider === 'string';
+}
+
 function validatePrivateSiteWorkflow(value, repository) {
   const input = objectAt(value, '$.workflow', ['provider', 'branch']);
   if (input.provider !== PRIVATE_SITE_PROVIDER) fail('invalid-config', '$.workflow.provider must be exactly "private-site"');
@@ -908,6 +913,7 @@ function validatePublisher(value) {
 // enters the policy revision; the owner site manifest records and re-checks it.
 const RENDERER_NAME_PATTERN = /^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/u;
 const MAX_RENDERER_FINGERPRINT = 64;
+const RENDERER_DIGEST_PATTERN = /^sha256:[0-9a-f]{64}$/u;
 
 function overlaps(left, right) {
   const relative = path.relative(left, right);
@@ -917,7 +923,10 @@ function overlaps(left, right) {
 }
 
 function validateRenderer(value, repository) {
-  const input = objectAt(value, '$.renderer', ['name', 'directory', 'quartzCommit', 'fingerprint']);
+  // digest (optional): the admin-installed package's pin, sha256 over the
+  // fingerprinted tree. Every build re-checks it before running the renderer.
+  const input = objectAt(value, '$.renderer', ['name', 'directory', 'quartzCommit', 'fingerprint',
+    ...(isPlainObject(value) && Object.hasOwn(value, 'digest') ? ['digest'] : [])]);
   const name = exactString(input.name, '$.renderer.name', { max: 64 });
   if (!RENDERER_NAME_PATTERN.test(name)) {
     fail('invalid-config', '$.renderer.name must be lowercase letters, digits and hyphens');
@@ -947,7 +956,30 @@ function validateRenderer(value, repository) {
   if (fingerprint.some((entry) => fingerprint.some((other) => other.startsWith(`${entry}/`)))) {
     fail('invalid-config', '$.renderer.fingerprint entries must not contain one another');
   }
-  return { name, directory, quartzCommit: input.quartzCommit, fingerprint };
+  if (Object.hasOwn(input, 'digest') && (typeof input.digest !== 'string' || !RENDERER_DIGEST_PATTERN.test(input.digest))) {
+    fail('invalid-config', '$.renderer.digest must be sha256: and 64 lowercase hex digits');
+  }
+  return { name, directory, quartzCommit: input.quartzCommit, fingerprint,
+    ...(Object.hasOwn(input, 'digest') ? { digest: input.digest } : {}) };
+}
+
+// Public website (design/public-deployment.mdx). A private-site publication
+// may also deploy a public build of each approved commit through the
+// publisher's public deployment provider. The public address is the site's
+// identity address (live.baseUrl); the provider name is checked against the
+// publisher's registry, not here, so a new provider needs no config change.
+const PUBLIC_DEPLOY_PROVIDER_PATTERN = /^[a-z][a-z0-9-]{0,63}$/u;
+
+function validatePublicSite(value, publication, hasPublisher) {
+  const input = objectAt(value, '$.publicSite', ['provider']);
+  if (typeof input.provider !== 'string' || !PUBLIC_DEPLOY_PROVIDER_PATTERN.test(input.provider)) {
+    fail('invalid-config', '$.publicSite.provider must be one provider name');
+  }
+  if (publication !== PRIVATE_SITE_PROVIDER) {
+    fail('public-site-unsupported', '$.publicSite needs the private-site publication (the node renders both builds)');
+  }
+  if (!hasPublisher) fail('public-site-needs-publisher', '$.publicSite needs $.publisher: only the publisher holds a deploy credential');
+  return { provider: input.provider };
 }
 
 export function validateOwnerAlphaConfig(value) {
@@ -973,6 +1005,7 @@ export function validateOwnerAlphaConfig(value) {
     ...(isPlainObject(value) && Object.hasOwn(value, 'iroh') ? ['iroh'] : []),
     ...(isPlainObject(value) && Object.hasOwn(value, 'forgeAccess') ? ['forgeAccess'] : []),
     ...(isPlainObject(value) && Object.hasOwn(value, 'renderer') ? ['renderer'] : []),
+    ...(isPlainObject(value) && Object.hasOwn(value, 'publicSite') ? ['publicSite'] : []),
   ]);
   if (input.schemaVersion !== CONFIG_SCHEMA_VERSION) {
     fail('unsupported-config-version', `schemaVersion must be ${CONFIG_SCHEMA_VERSION}`);
@@ -1035,6 +1068,10 @@ export function validateOwnerAlphaConfig(value) {
     ...(Object.hasOwn(input, 'forgeAccess') ? { forgeAccess: validateForgeAccess(input.forgeAccess, provider) } : {}),
     // Local build routing, not publication policy.
     ...(Object.hasOwn(input, 'renderer') ? { renderer: validateRenderer(input.renderer, repository) } : {}),
+    // Publication policy: it enters the policy revision, so a job approved
+    // before the public website was switched on never deploys publicly.
+    ...(Object.hasOwn(input, 'publicSite')
+      ? { publicSite: validatePublicSite(input.publicSite, publication, Object.hasOwn(input, 'publisher')) } : {}),
   };
   if (normalized.renderer && normalized.suggestions.form.enabled) {
     fail('renderer-form-unsupported', 'the suggestion form needs the bundled renderer; remove $.renderer or turn the form off');
@@ -1067,6 +1104,7 @@ export function policyDocument(configInput) {
     // Only present when declared, so existing policy revisions are unchanged.
     ...(config.forgeAccess ? { forgeAccess: { provider: config.forgeAccess.provider,
       ...(config.forgeAccess.clientId ? { clientId: config.forgeAccess.clientId } : {}) } } : {}),
+    ...(config.publicSite ? { publicSite: config.publicSite } : {}),
   });
 }
 

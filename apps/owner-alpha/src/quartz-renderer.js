@@ -158,7 +158,15 @@ export async function readProvenanceReport(environment) {
   }
 }
 
-export async function renderPinnedQuartz({ contentDir, outputDir, workspaceDir, ownerOrigin, suggestions = null, siteConfigPath = null, sourceCheckout = null }) {
+export async function renderPinnedQuartz({ contentDir, outputDir, workspaceDir, ownerOrigin, suggestions = null, siteConfigPath = null, sourceCheckout = null,
+  mode = 'owner' }) {
+  // A public build (design/public-deployment.mdx) has no owner origin, no
+  // provenance and no suggestion form: nothing that names this server.
+  const publicMode = mode === 'public';
+  if (!['owner', 'public'].includes(mode)) fail('invalid-render-mode', 'render mode must be owner or public');
+  if (publicMode && (suggestions !== null || (ownerOrigin !== undefined && ownerOrigin !== null))) {
+    fail('invalid-render-input', 'a public build takes no owner origin and no suggestion form');
+  }
   // The vault's own site settings (.cyberbaser/site.yml), when it has one.
   if (sourceCheckout !== null && (typeof sourceCheckout !== 'string' || !path.isAbsolute(sourceCheckout) || path.normalize(sourceCheckout) !== sourceCheckout)) {
     fail('invalid-render-path', 'sourceCheckout must be null or one normalized absolute path');
@@ -169,7 +177,7 @@ export async function renderPinnedQuartz({ contentDir, outputDir, workspaceDir, 
   const content = absoluteDirectory(contentDir, 'contentDir');
   const output = absoluteDirectory(outputDir, 'outputDir');
   const workspace = absoluteDirectory(workspaceDir, 'workspaceDir');
-  validatePrivateNetworkHttpOrigin(ownerOrigin, 'ownerOrigin');
+  if (!publicMode) validatePrivateNetworkHttpOrigin(ownerOrigin, 'ownerOrigin');
   const formEnvironment = suggestionEnvironment(suggestions);
   const launcher = await rendererLauncher();
   const seedEnvironment = await offlineSeedEnvironment();
@@ -234,8 +242,8 @@ export async function renderPinnedQuartz({ contentDir, outputDir, workspaceDir, 
         env: commandEnvironment({
           COPY_CONTENT: '1',
           OUTPUT_DIR: output,
-          CYBERBASER_EDIT_LINK_MODE: 'owner',
-          CYBERBASER_OWNER_ORIGIN: ownerOrigin,
+          ...(publicMode ? { CYBERBASER_EDIT_LINK_MODE: 'public' }
+            : { CYBERBASER_EDIT_LINK_MODE: 'owner', CYBERBASER_OWNER_ORIGIN: ownerOrigin }),
           ...(stagedSiteConfig ? { CYBERBASER_SITE_CONFIG: stagedSiteConfig } : {}),
           // Read-only: dates for notes without frontmatter dates come from its git history.
           ...(sourceCheckout ? { CYBERBASER_SOURCE_CHECKOUT: sourceCheckout } : {}),
@@ -253,6 +261,7 @@ export async function renderPinnedQuartz({ contentDir, outputDir, workspaceDir, 
       tag: PINNED_QUARTZ_REF,
       outputDir: output,
       suggestionForm: formEnvironment.CYBERBASER_ACCOUNT_FREE_INTAKE === 'enabled',
+      mode,
       provenanceSkipped,
       commands: {
         setup: ['bash', SETUP_SCRIPT, quartzDir],
