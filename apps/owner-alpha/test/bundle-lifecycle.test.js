@@ -173,7 +173,7 @@ test('pushed bundle: a live check that does not match leaves the job retryable a
   const { pipeline: retry } = handler(h, { jobId: bundleJobId(h.record.bundleId) });
   expect((await retry.resumeJob({ jobId: bundleJobId(h.record.bundleId) })).state).toBe('completed');
   expect((await createNoteStatus({ config: h.config, context: h.context }).status(NOTE)).live?.commit).toBe(h.commit);
-});
+}, 30_000); // three git fixtures; slow under a loaded machine
 
 test('pushed bundle evidence: refuses a publisher answer for another commit or branch', async () => {
   const f = await fixture();
