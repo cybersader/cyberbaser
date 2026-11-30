@@ -55,11 +55,17 @@ async function ownedDirectory(dir, uid, gid, mode) {
   if (!info.isDirectory()) throw new Error('unsafe site directory');
   if (info.uid !== uid || info.gid !== gid) {
     // Only a directory this step just created (root-owned, empty) is adopted.
+    // Set its mode while root still owns it: the reconciler has no FOWNER, so
+    // it cannot change the mode of a directory another account owns.
     const { readdir, chown } = await import('node:fs/promises');
     if (info.uid !== 0 || (await readdir(dir)).length !== 0) throw new Error('unsafe site directory');
+    await chmod(dir, mode);
     await chown(dir, uid, gid);
+    return;
   }
-  await chmod(dir, mode);
+  // Already owned by its account: accept the wanted mode or a stricter one;
+  // anything that grants more than the wanted mode is refused, not repaired.
+  if ((info.mode & 0o7777 & ~mode) !== 0) throw new Error('unsafe site directory mode');
 }
 
 /**
