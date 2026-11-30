@@ -18,6 +18,8 @@ export function createFakeCloudflare({ accountId = 'a'.repeat(32), scripts = ['c
   const completions = new Map();
   const versions = new Map();
   const deployments = new Map(scripts.map((name) => [name, []]));
+  // A new Worker answers on workers.dev and on preview addresses (Cloudflare's defaults).
+  const subdomains = new Map(scripts.map((name) => [name, { enabled: true, previews_enabled: true }]));
   const faults = [];
   const calls = [];
   const hooks = { dropAfter: null, omitCompletion: false, pauseUpload: null, next: null };
@@ -53,6 +55,13 @@ export function createFakeCloudflare({ accountId = 'a'.repeat(32), scripts = ['c
     const [, script, sub = ''] = scriptMatch;
     if (!deployments.has(script)) return problem(404, 10007);
     if (sub === '/settings' && request.method === 'GET') return ok({ bindings: [] });
+    if (sub === '/subdomain' && request.method === 'GET') return ok({ ...subdomains.get(script) });
+    if (sub === '/subdomain' && request.method === 'POST') {
+      const body = JSON.parse(request.body);
+      if (typeof body.enabled !== 'boolean') return problem(400, 10023);
+      subdomains.set(script, { enabled: body.enabled, previews_enabled: body.previews_enabled ?? subdomains.get(script).previews_enabled });
+      return ok({ ...subdomains.get(script) });
+    }
     if (sub === '/assets-upload-session' && request.method === 'POST') {
       const { manifest } = JSON.parse(request.body);
       const missing = [...new Set(Object.values(manifest).map((entry) => entry.hash))].filter((hash) => !assets.has(hash));
@@ -151,6 +160,9 @@ export function createFakeCloudflare({ accountId = 'a'.repeat(32), scripts = ['c
     networkDown(count = 1) { for (let i = 0; i < count; i += 1) faults.push({ network: true }); },
     /** The next `count` matching requests take effect, but the answer is lost. */
     dropAnswer(method, pattern, count = 1) { hooks.dropAfter = { method, pattern, count }; },
+    /** The Worker's workers.dev and preview settings, as Cloudflare holds them. */
+    subdomain: (script = scripts[0]) => ({ ...subdomains.get(script) }),
+    setSubdomain: (settings, script = scripts[0]) => { subdomains.set(script, { ...subdomains.get(script), ...settings }); },
     /** The upload completes with status 201 but no completion token. */
     omitCompletion() { hooks.omitCompletion = true; },
     /** Someone splits traffic in the dashboard: half the old live version, half another. */

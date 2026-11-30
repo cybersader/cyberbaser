@@ -302,6 +302,29 @@ export async function createPublicDeploy({ directory, providerName, providers = 
     fail(last, 'the public website does not show the new pages yet');
   }
 
+  // Defense in depth: a Worker version can be reachable on its own preview
+  // address, and the Worker on workers.dev, besides the custom domain. Preview
+  // addresses are turned off (allowed by the Workers Scripts Edit token);
+  // workers.dev is left as it is and reported, since turning it off changes
+  // how the site is reached. Anything not confirmed is reported, not assumed.
+  async function guardExposure(provided) {
+    const checkedAt = now();
+    if (typeof provided.exposure !== 'function') return { previews: 'unknown', workersDev: 'unknown', checkedAt };
+    let seen;
+    try { seen = await provided.exposure(); } catch { return { previews: 'unknown', workersDev: 'unknown', checkedAt }; }
+    let previews = seen.previews ? 'on' : 'off';
+    if (seen.previews && typeof provided.disablePreviews === 'function') {
+      try { previews = (await provided.disablePreviews(seen)).previews ? 'on' : 'off'; } catch { previews = 'on'; }
+    }
+    return { previews, workersDev: seen.workersDev ? 'on' : 'off', checkedAt };
+  }
+  const warningsOf = (exposure) => [
+    ...(exposure?.previews === 'on' ? ['preview-urls-enabled'] : []),
+    ...(exposure?.previews === 'unknown' ? ['preview-urls-unknown'] : []),
+    ...(exposure?.workersDev === 'on' ? ['workers-dev-enabled'] : []),
+    ...(exposure?.workersDev === 'unknown' ? ['workers-dev-unknown'] : []),
+  ];
+
   const describeVersion = (version) => (version === null ? null : { commit: version.commit ?? null, versionId: version.versionId,
     artifactDigest: version.artifactDigest ?? null });
 
@@ -320,6 +343,7 @@ export async function createPublicDeploy({ directory, providerName, providers = 
           deployedAt: state.live.deployedAt, confirmedAt: state.live.confirmedAt ?? null, restored: state.live.restored === true },
         previous: describeVersion(state.previous),
         activationUnconfirmed: state.pending !== null,
+        warnings: state.exposure ? warningsOf(state.exposure) : [],
         withdrawnCommit: state.restoreWatermark?.withdrawnCommit ?? null,
         generation: await generation(),
         lastAttempt: state.lastAttempt,
@@ -340,7 +364,9 @@ export async function createPublicDeploy({ directory, providerName, providers = 
         const state = await readState();
         const sameTarget = previous !== null && JSON.stringify(previous.target) === JSON.stringify(saved.target)
           && previous.publicBaseUrl === saved.publicBaseUrl;
-        await save(sameTarget ? { ...state, connection: 'connected' } : { ...blank(), connection: 'connected' });
+        const next = sameTarget ? { ...state, connection: 'connected' } : { ...blank(), connection: 'connected' };
+        next.exposure = await guardExposure(client(saved));
+        await save(next);
         return api.status();
       });
     },
@@ -438,26 +464,30 @@ export async function createPublicDeploy({ directory, providerName, providers = 
           const frozen = checkPublicSnapshot(snapshot, { publicBaseUrl: saved.publicBaseUrl, ownerOrigins: policy.ownerOrigins ?? [],
             tailnetSuffixes: policy.tailnetSuffixes ?? [] });
           artifactDigest = frozen.artifactDigest;
+          // expectArtifactDigest (a signed redeploy): decided before any request
+          // to the host, so a mismatch never creates an upload session or a
+          // version (a version can be reachable on its own preview address).
+          if (expectArtifactDigest !== null && expectArtifactDigest !== artifactDigest) {
+            state.lastAttempt = { commit, artifactDigest, state: 'artifact-mismatch', at: attemptAt, attempts, code: null };
+            await save(state);
+            return Object.freeze({ state: 'artifact-mismatch', commit, expected: expectArtifactDigest, liveVersionId: state.live?.versionId ?? null,
+              ...report(frozen) });
+          }
           const files = Object.fromEntries(frozen.files.map((file) => [file.path, file.sha256]));
           const provided = client(saved);
           state = await settle(state, provided);
           const { value: active } = await withRetries(() => provided.current(), state);
           if (active?.split) fail('public-deploy-state-ambiguous', 'the public website serves more than one version');
+          // Preview addresses off before anything is uploaded (warn when they cannot be).
+          state.exposure = await guardExposure(provided);
+          await save(state);
           const recorded = (version) => (version === null ? null
             : state.live?.versionId === version.versionId ? state.live
               : state.previous?.versionId === version.versionId ? state.previous : { versionId: version.versionId, commit: version.commit ?? null });
           let versionId;
           let uploaded = 0;
           let reused = false;
-          // expectArtifactDigest (a signed redeploy): activate only exactly that site.
-          const mismatch = async (versionId) => {
-            state.lastAttempt = { commit, artifactDigest, state: 'artifact-mismatch', at: attemptAt, attempts, code: null };
-            await save(state);
-            return Object.freeze({ state: 'artifact-mismatch', commit, expected: expectArtifactDigest, stagedVersionId: versionId,
-              liveVersionId: active?.versionId ?? null, ...report(frozen) });
-          };
           if (provided.matches(active, commit, artifactDigest)) {
-            if (expectArtifactDigest !== null && expectArtifactDigest !== artifactDigest) return await mismatch(null);
             // Already live (a retry after a lost answer): keep the history as it is.
             versionId = active.versionId;
             reused = true;
@@ -474,8 +504,6 @@ export async function createPublicDeploy({ directory, providerName, providers = 
             attempts = result.attempts;
             versionId = result.value.versionId;
             uploaded = result.value.uploaded;
-            // Uploaded as a version, never activated unless it is the expected artifact.
-            if (expectArtifactDigest !== null && expectArtifactDigest !== artifactDigest) return await mismatch(versionId);
             // Journal first: what was live and what is about to be, before activating.
             state.pending = { kind: 'deploy', at: now(), before: recorded(active),
               intended: { commit, versionId, artifactDigest, files } };

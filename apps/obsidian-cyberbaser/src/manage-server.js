@@ -82,6 +82,7 @@ export class ManageServerModal extends Modal {
       const pub = site.publicWebsite;
       if (pub?.connection === 'needs-new-token') name.createSpan({ cls: 'cyberbaser-site-status', text: 'Public website needs a new token' });
       else if (pub?.queueFault) name.createSpan({ cls: 'cyberbaser-site-status', text: 'Public website queue needs attention' });
+      else if (pub?.warnings?.length) name.createSpan({ cls: 'cyberbaser-site-status', text: 'Public website reachable at another address' });
       else if (pub?.lastProblem) name.createSpan({ cls: 'cyberbaser-site-status', text: 'Public website not updated' });
       if (pub) this.button(actions, 'Public website', () => this.showPublicWebsite(site));
       if (site.state === 'paused') this.button(actions, 'Resume', async (tap) => { await this.server.resume(site.slug, tap); await this.showSites('Site resumed.'); });
@@ -172,7 +173,9 @@ export class ManageServerModal extends Modal {
   // Publish current version: the certified challenge is fetched and verified
   // first, shown, and only the tap on Publish (or Check only) signs exactly it.
   // If it expired or the version moved on, it is fetched again.
-  async showRedeploy(site, notice = null) {
+  // keepDigest: the expected digest typed before a refresh, kept so a retry
+  // never goes out unpinned by accident.
+  async showRedeploy(site, notice = null, keepDigest = '') {
     const { contentEl } = this;
     contentEl.empty();
     this.setTitle?.(`Publish ${site.label}`);
@@ -183,7 +186,8 @@ export class ManageServerModal extends Modal {
     const shown = prepared.display;
     const facts = contentEl.createEl('dl', { cls: 'cyberbaser-facts' });
     const fact = (label, value) => { facts.createEl('dt', { text: label }); facts.createEl('dd', { text: value }); };
-    fact('Site', site.label);
+    // The site as the gatekeeper's certified challenge names it, not the node's label.
+    fact('Site', shown.site);
     fact('Worker', shown.worker ?? 'unknown');
     fact('Address', shown.address ?? 'unknown');
     fact('Version', shown.subject ? `${shown.commit} ${shown.subject}` : shown.commit);
@@ -192,6 +196,7 @@ export class ManageServerModal extends Modal {
     const wrapper = form.createEl('label', { cls: 'cyberbaser-field' });
     wrapper.createSpan({ text: 'Expected digest (optional)' });
     const expected = wrapper.createEl('input', { attr: { autocomplete: 'off', spellcheck: 'false', placeholder: 'sha256:…', maxlength: '71' } });
+    expected.value = keepDigest;
     const outcome = (reply) => {
       if (reply?.state === 'checked') return `Checked: ${reply.fileCount} files, digest ${reply.artifactDigest}. Nothing was uploaded.`;
       if (reply?.state === 'artifact-mismatch') return `Not published: the built site is ${reply.artifactDigest} (${reply.fileCount} files), not the expected digest. The public website is unchanged.`;
@@ -204,7 +209,7 @@ export class ManageServerModal extends Modal {
         else await this.showSites(outcome(reply));
       } catch (error) {
         if (['public-redeploy-expired', 'public-deploy-superseded', 'deploy-refused'].includes(error?.reason ?? error?.code)) {
-          await this.showRedeploy(site, 'The version changed or the confirmation expired. Here is the current one.');
+          await this.showRedeploy(site, 'The version changed or the confirmation expired. Here is the current one.', expected.value.trim());
         } else this.status(messageFor(error));
       }
     };

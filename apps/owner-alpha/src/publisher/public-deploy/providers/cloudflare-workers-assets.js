@@ -213,6 +213,17 @@ export function create({ token, target, publicBaseUrl, http }) {
       if (typeof versionId !== 'string' || !VERSION.test(versionId)) fail('public-deploy-response-invalid', 'Cloudflare made no version');
       return Object.freeze({ versionId, uploaded, message });
     },
+    /** Whether the Worker answers on workers.dev and on per-version preview addresses. */
+    async exposure() {
+      const result = await call('GET', `${script}/subdomain`);
+      if (typeof result?.enabled !== 'boolean') fail('public-deploy-response-invalid', 'Cloudflare gave no subdomain settings');
+      return Object.freeze({ workersDev: result.enabled, previews: result.previews_enabled === true });
+    },
+    /** Turn preview addresses off, leaving workers.dev as it is. Returns the new settings. */
+    async disablePreviews(current) {
+      const result = await call('POST', `${script}/subdomain`, json({ enabled: current.workersDev === true, previews_enabled: false }));
+      return Object.freeze({ workersDev: result?.enabled === true, previews: result?.previews_enabled === true });
+    },
     /** Make one existing version live at 100%. Idempotent. */
     async activate(versionId, message = `${MESSAGE_PREFIX}activate`) {
       return Object.freeze({ versionId, deploymentId: await activate(versionId, message) });

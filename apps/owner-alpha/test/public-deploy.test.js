@@ -61,13 +61,38 @@ describe('Cloudflare Workers static assets specifics', () => {
     expect(message.length).toBeLessThanOrEqual(100);
   });
 
+  test('preview addresses are turned off on connect and before each upload; what stays reachable is a status warning', async () => {
+    const fake = createFakeCloudflare();
+    const service = await connected(await temporary('cf-exposure'), fake);
+    // Connected: previews off, workers.dev left on and reported.
+    expect(fake.subdomain()).toEqual({ enabled: true, previews_enabled: false });
+    expect((await service.status()).warnings).toEqual(['workers-dev-enabled']);
+    // Someone turns previews back on: the next deploy turns them off before uploading.
+    fake.setSubdomain({ previews_enabled: true });
+    const uploadAt = () => fake.calls.findIndex((call) => call.url.includes('assets-upload-session'));
+    await service.deploy({ snapshot: snapshotOf(CLEAN_SITE), commit: 'c'.repeat(40), expectedBaseUrl: fake.publicBaseUrl });
+    const posted = fake.calls.findIndex((call) => call.method === 'POST' && call.url.endsWith('/subdomain'));
+    expect(posted).toBeGreaterThanOrEqual(0);
+    expect(posted).toBeLessThan(uploadAt());
+    expect(fake.subdomain().previews_enabled).toBe(false);
+    // When they cannot be turned off, or read, it says so.
+    fake.setSubdomain({ previews_enabled: true, enabled: false });
+    fake.failMatching('POST', /\/subdomain$/u, 500);
+    await service.deploy({ snapshot: snapshotOf({ ...CLEAN_SITE, 'b.html': '<html>b</html>' }), commit: 'd'.repeat(40), expectedBaseUrl: fake.publicBaseUrl });
+    expect((await service.status()).warnings).toEqual(['preview-urls-enabled']);
+    fake.failMatching('GET', /\/subdomain$/u, 500);
+    await service.deploy({ snapshot: snapshotOf({ ...CLEAN_SITE, 'c.html': '<html>c</html>' }), commit: 'e'.repeat(40), expectedBaseUrl: fake.publicBaseUrl });
+    expect((await service.status()).warnings).toEqual(['preview-urls-unknown', 'workers-dev-unknown']);
+  });
+
   test('every request goes to the one bound account and Worker; nothing creates a Worker or a route', async () => {
     const fake = createFakeCloudflare();
     const service = await connected(await temporary('cf-bound'), fake);
     await service.deploy({ snapshot: snapshotOf(CLEAN_SITE), commit: 'c'.repeat(40), expectedBaseUrl: fake.publicBaseUrl });
     for (const call of fake.calls.filter((entry) => entry.url.startsWith('https://api.cloudflare.com/'))) {
       expect(call.url.startsWith(`https://api.cloudflare.com/client/v4/accounts/${fake.accountId}/`)).toBe(true);
-      expect(call.url).not.toMatch(/\/routes|\/domains|\/subdomain/u);
+      // The Worker's own preview setting may change; routes, domains and the account's subdomain never do.
+      expect(call.url).not.toMatch(/\/routes|\/domains|\/workers\/subdomain/u);
       if (call.url.includes('/workers/scripts/')) expect(call.url).toMatch(/\/workers\/scripts\/cyberchief\//u);
       expect(call.method === 'PUT' && /\/workers\/scripts\/[^/]+$/u.test(call.url)).toBe(false);
     }
@@ -260,11 +285,32 @@ describe('leak check', () => {
       object(3, '<< /Filter [/FlateDecode] >>', deflateSync(Buffer.from('BT (y) Tj ET')))]))).toBeNull();
   });
 
+  test('PDF caps: total objects and inflated bytes per file; NUL is whitespace', async () => {
+    const { deflateSync } = await import('node:zlib');
+    const meta = (bytes) => { try { checkPublicFile('d/x.pdf', bytes, policy); return null; } catch (error) { return error.code; } };
+    const started = performance.now();
+    expect(meta(Buffer.from(`%PDF-1.7\n1 0 obj [${'<<>>'.repeat(210_000)}] endobj\n%%EOF`, 'latin1'))).toBe('leak-file-metadata');
+    expect(performance.now() - started).toBeLessThan(5000);
+    const zeros = deflateSync(Buffer.alloc(4 * 1024 * 1024));
+    const many = Buffer.concat([Buffer.from('%PDF-1.7\n', 'latin1'), ...Array.from({ length: 10 }, (_, k) => Buffer.concat([
+      Buffer.from(`${k + 1} 0 obj << /Filter /FlateDecode >>\nstream\n`, 'latin1'), zeros, Buffer.from('\nendstream\nendobj\n', 'latin1')])),
+      Buffer.from('%%EOF', 'latin1')]);
+    expect(meta(many)).toBe('leak-file-metadata');
+    // NUL separates tokens like any whitespace: a clean file with NULs reads, and an author is still found.
+    expect(meta(Buffer.from('%PDF-1.7\n1\u00000\u0000obj\u0000<<\u0000/Type\u0000/Catalog\u0000>>\u0000endobj\n%%EOF', 'latin1'))).toBeNull();
+    const hidden = deflateSync(Buffer.from('<< /Author (Dad) >>', 'latin1'));
+    expect(meta(Buffer.concat([Buffer.from('%PDF-1.7\n1\u00000\u0000obj\u0000<<\u0000/Filter\u0000/FlateDecode\u0000>>\u0000stream\n', 'latin1'),
+      hidden, Buffer.from('\nendstream\nendobj\n%%EOF', 'latin1')]))).toBe('leak-file-metadata');
+  });
+
   test('URL authorities are read by RFC 3986 and as code delimits them', () => {
     refused('a.js', 'fetch("http://a,b@10.0.0.2/x")', 'leak-private-address');
     refused('a.js', "fetch('http://us;er:p!@[::1]:4317/x')", 'leak-private-address');
     refused('a.css', '.x{background:url(http://10.0.0.1)}', 'leak-private-address');
     refused('a.css', ".x{background:url('//x=y@[fd00::2]/a.png')}", 'leak-private-address');
+    // A pathless private host after userinfo with a comma, then a closing quote.
+    refused('a.js', "fetch('http://a,b@10.0.0.1')", 'leak-private-address');
+    refused('a.js', "const u = '//u,v@[::1]';", 'leak-private-address');
     passes('a.js', 'fetch("https://a,b@example.com/x"); fetch("//cdn.example.com/y")');
   });
 
@@ -595,7 +641,7 @@ describe('the publisher builds the public site itself from the approved, pushed 
       const second = await p.repo.commit({ 'pub/Page.md': '# Page\n\nSecond approval.\n' }, 'second');
       await completedJob(root, p.config, p.keys, second, { jobId: 'OA-b', service: p.service });
       const queued = deployRequest({ socketPath: p.config.publisher.socketPath, op: 'deploy', jobId: 'OA-b' });
-      for (let i = 0; i < 100 && await readFile(path.join(root, 'deploy', 'queue.json'), 'utf8').catch(() => null) === null; i += 1) await Bun.sleep(10);
+      for (let i = 0; i < 1000 && await readFile(path.join(root, 'deploy', 'queue.json'), 'utf8').catch(() => null) === null; i += 1) await Bun.sleep(10);
       expect(JSON.parse(await readFile(path.join(root, 'deploy', 'queue.json'), 'utf8')).jobId).toBe('OA-b');
       pause.release();
       await expect(first).rejects.toMatchObject({ code: 'public-deploy-superseded' });
@@ -718,7 +764,7 @@ describe('the publisher builds the public site itself from the approved, pushed 
       const second = await p.repo.commit({ 'pub/Page.md': '# Page\n\nSecond.\n' }, 'second');
       await completedJob(root, p.config, p.keys, second, { jobId: 'OA-b', service: p.service });
       const waiting = ask('OA-b');
-      for (let i = 0; i < 100 && await readFile(queueFile, 'utf8').catch(() => null) === null; i += 1) await Bun.sleep(10);
+      for (let i = 0; i < 1000 && await readFile(queueFile, 'utf8').catch(() => null) === null; i += 1) await Bun.sleep(10);
       // A later request for a job that is not eligible is refused and leaves the queue alone.
       await completedJob(root, p.config, p.keys, second, { jobId: 'OA-forged' });
       await expect(ask('OA-forged')).rejects.toMatchObject({ code: 'public-deploy-not-authorized' });
@@ -836,7 +882,7 @@ describe('the publisher builds the public site itself from the approved, pushed 
       void b;
       const d = await nextCommit('OA-d', 'D');
       const fourth = ask('OA-d');
-      for (let i = 0; i < 100 && JSON.parse(await readFile(queueFile, 'utf8').catch(() => '{}')).jobId !== 'OA-d'; i += 1) await Bun.sleep(10);
+      for (let i = 0; i < 1000 && JSON.parse(await readFile(queueFile, 'utf8').catch(() => '{}')).jobId !== 'OA-d'; i += 1) await Bun.sleep(10);
       aboutToIdle.open();
       expect((await fourth).commit).toBe(d);
       expect((await third).code).toBe('public-deploy-superseded');
@@ -974,7 +1020,7 @@ describe('the publisher builds the public site itself from the approved, pushed 
       // The drainer started at startup is held before it claims; OA-a is admitted meanwhile.
       await arrived;
       const answer = deployRequest({ socketPath: p.config.publisher.socketPath, op: 'deploy', jobId: 'OA-a' }).catch((error) => error);
-      for (let i = 0; i < 100 && await readFile(queueFile, 'utf8').catch(() => null) === null; i += 1) await Bun.sleep(10);
+      for (let i = 0; i < 1000 && await readFile(queueFile, 'utf8').catch(() => null) === null; i += 1) await Bun.sleep(10);
       await writeFile(queueFile, '{damaged', { mode: 0o600 });
       release();
       expect((await answer).code).toBe('deploy-queue-corrupt');
@@ -983,7 +1029,7 @@ describe('the publisher builds the public site itself from the approved, pushed 
       expect(status.queueFaults).toHaveLength(1);
       expect(status.queueFaults[0]).toMatch(/^queue\.claim\.json\.unreadable-|^queue\.json\.unreadable-/u);
       // Reconciled from the node's records: OA-a is admitted again and goes live.
-      for (let i = 0; i < 300 && (await p.service.status()).live === null; i += 1) await Bun.sleep(10);
+      for (let i = 0; i < 1500 && (await p.service.status()).live === null; i += 1) await Bun.sleep(10);
       expect((await p.service.status()).live?.commit).toBe(p.repo.first);
     } finally { await control.close(); }
   }, 60_000);
@@ -1007,11 +1053,15 @@ describe('the publisher builds the public site itself from the approved, pushed 
     await writeFile(path.join(folder, 'index.html'), '<!doctype html><html><body><a href="/pub/Page">Page</a></body></html>');
     await writeFile(path.join(folder, 'pub', 'Page.html'), '<!doctype html><html><body># Page\n\nApproved words.\n</body></html>');
     expect((await digestPublicDirectory(folder)).artifactDigest).toBe(checked.artifactDigest);
-    // A different expected digest: uploaded as a version, never activated; the staged digest is reported.
+    // A different expected digest: refused before any request to the host (no upload session, no
+    // version that could be reachable on a preview address); the digest and files are reported.
+    const before = p.fake.calls.length;
     const mismatch = await deployJob.redeploy(p.repo.first, target, 0, { expectArtifactDigest: `sha256:${'0'.repeat(64)}` });
     expect(mismatch).toMatchObject({ state: 'artifact-mismatch', expected: `sha256:${'0'.repeat(64)}`, artifactDigest: checked.artifactDigest,
       fileCount: 2, liveVersionId: null });
-    expect(mismatch.stagedVersionId).toMatch(/^[0-9a-f]{32}$/u);
+    expect(mismatch.files.map((file) => file.path)).toEqual(['index.html', 'pub/Page.html']);
+    expect(p.fake.calls.length).toBe(before);
+    expect(p.fake.versionCount()).toBe(0);
     expect(p.fake.activeVersion()).toBeNull();
     expect((await p.service.status()).live).toBeNull();
     // The matching digest goes live.

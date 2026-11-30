@@ -57,6 +57,7 @@ function publicWebsite(value) {
     withdrawnCommit: typeof value.withdrawnCommit === 'string' ? value.withdrawnCommit : null,
     generation: Number.isSafeInteger(value.generation) && value.generation >= 0 ? value.generation : null,
     queueFault: Array.isArray(value.queueFaults) && value.queueFaults.length > 0,
+    warnings: Array.isArray(value.warnings) ? value.warnings.filter((item) => typeof item === 'string' && /^[a-z-]{1,40}$/u.test(item)) : [],
     hasPrevious: version(value.previous?.versionId) !== null, lastProblem: value.lastAttempt?.state === 'public-deploy-failed'
       ? text(value.lastAttempt.code) : null });
 }
