@@ -17,6 +17,7 @@ import { readHashPayload } from '../../obsidian-cyberbaser/src/core/browser-runt
 import { createServerAdmin, memoryPins, shortFingerprint } from '../../obsidian-cyberbaser/src/core/server-admin.js';
 import { setupFromLink } from '../../obsidian-cyberbaser/src/core/setup-link.js';
 import { validateOwnerAlphaConfig } from '../src/config.js';
+import { OwnerAlphaError } from '../src/errors.js';
 import { publisherSigningFromSocket } from '../src/core/approvals.js';
 import { createOwnerCommands } from '../src/core/commands.js';
 import { createPairingManager, OWNER_INVITATION_TTL_MS } from '../src/core/pairing.js';
@@ -333,14 +334,20 @@ async function publicWebsiteFixture() {
   // A deployer stand-in: the head commit, and redeploys recorded as asked.
   const head = 'c'.repeat(40);
   const redeploys = [];
+  const branch = { head, subject: 'Add the spring newsletter' };
   const deployJob = Object.assign(async () => { throw new Error('not in this test'); }, {
-    head: async () => head,
-    redeploy: async (commit, target, generation) => { redeploys.push({ commit, target, generation }); return { state: 'public-live', commit }; },
+    head: async () => branch.head,
+    headSubject: async () => branch.subject,
+    redeploy: async (commit, target, generation, options) => {
+      if (commit !== branch.head) throw new OwnerAlphaError('public-deploy-superseded', 'newer');
+      redeploys.push({ commit, target, generation, ...(options?.dryRun || options?.expectArtifactDigest ? { options } : {}) });
+      return options?.dryRun ? { state: 'checked', commit, artifactDigest: `sha256:${'d'.repeat(64)}`, fileCount: 3, files: [] } : { state: 'public-live', commit };
+    },
   });
   const control = await startDeployControl({ socketPath: s.siteBSocket, service, ownerKeys: s.siteB.ownerKeys, site: 'cyberchief', deployJob });
   clean.push(() => control.close());
   const choice = { provider: 'cloudflare-workers-assets', target: fake.target, publicBaseUrl: 'https://cyberchief.example/', token: fake.token };
-  return { s, fake, service, control, choice, head, redeploys };
+  return { s, fake, service, control, choice, head, redeploys, branch };
 }
 
 // A node that answers readPublicSealKey with its own key: the request goes
@@ -461,3 +468,36 @@ function substitutingChallenge(s, replace) {
     return name === 'readPublicRedeployChallenge' ? replace(reply) : reply;
   };
 }
+
+test('Publish current version: the certified version is fetched and shown before the tap, and the tap signs exactly that', async () => {
+  const { s, choice, head, redeploys, branch } = await publicWebsiteFixture();
+  const pins = memoryPins();
+  let signs = 0;
+  const ring = { identity: async () => s.adminIdentity, signAdmin: (intent) => { signs += 1; return signAdminIntent(s.adminRing.device.privateKey, intent); } };
+  const admin = s.client({ ring, pins });
+  await admin.connectPublicWebsite('cyberchief', choice, 'tap');
+  const before = signs;
+  // Prepare: verified and shown, nothing signed.
+  const prepared = await admin.prepareRedeploy('cyberchief');
+  expect(prepared.display).toMatchObject({ site: 'cyberchief', worker: 'cyberchief', address: 'https://cyberchief.example/',
+    commit: head.slice(0, 12), subject: 'Add the spring newsletter' });
+  expect(signs).toBe(before);
+  // Check only, then an expected digest: both signed into exactly the prepared challenge (one use each).
+  expect(await admin.confirmRedeploy(prepared, { dryRun: true }, 'tap')).toMatchObject({ state: 'checked', fileCount: 3 });
+  expect(redeploys.at(-1).options).toEqual({ expectArtifactDigest: null, dryRun: true });
+  await expect(admin.confirmRedeploy(prepared, {}, 'tap')).rejects.toMatchObject({ code: 'deploy-refused' });
+  const again = await admin.prepareRedeploy('cyberchief');
+  await admin.confirmRedeploy(again, { expectArtifactDigest: `sha256:${'e'.repeat(64)}` }, 'tap');
+  expect(redeploys.at(-1).options).toEqual({ expectArtifactDigest: `sha256:${'e'.repeat(64)}`, dryRun: false });
+  // The head moves after the version was shown: the tap signs the shown commit, which is refused; prepare again.
+  const shown = await admin.prepareRedeploy('cyberchief');
+  branch.head = 'f'.repeat(40);
+  await expect(admin.confirmRedeploy(shown, {}, 'tap')).rejects.toMatchObject({ code: 'public-deploy-superseded' });
+  expect((await admin.prepareRedeploy('cyberchief')).display.commit).toBe('f'.repeat(12));
+  // An expired confirmation is refused before anything is signed.
+  const old = await admin.prepareRedeploy('cyberchief');
+  const signed = signs;
+  await expect(admin.confirmRedeploy(old, {}, 'tap', old.challenge.expiresAt + 1)).rejects.toMatchObject({ reason: 'public-redeploy-expired' });
+  await expect(admin.confirmRedeploy(old, { expectArtifactDigest: 'sha256:nope' }, 'tap')).rejects.toMatchObject({ reason: 'public-deploy-digest-invalid' });
+  expect(signs).toBe(signed);
+});

@@ -195,7 +195,7 @@ export function createPublicJobDeployer({ config, context, service, mirror, owne
    * requires the signed generation to still be the current one, so a
    * restore that lands during the build aborts it.
    */
-  deployJob.redeploy = async (commit, target, signedGeneration) => {
+  deployJob.redeploy = async (commit, target, signedGeneration, { expectArtifactDigest = null, dryRun = false } = {}) => {
     if (typeof commit !== 'string' || !COMMIT.test(commit) || await head() !== commit) {
       fail('public-deploy-superseded', 'only the current head can be redeployed');
     }
@@ -206,8 +206,19 @@ export function createPublicJobDeployer({ config, context, service, mirror, owne
     };
     await sameGeneration();
     const built = await build(commit);
+    // Check only: the digest and file list of exactly what would be uploaded.
+    if (dryRun === true) return { ...await service.inspect({ snapshot: built.files }), commit };
     return service.deploy({ snapshot: built.files, commit, expectedBaseUrl: config.live.baseUrl, expectedTarget: target,
-      revalidate: async () => { await newest(commit)(); await sameGeneration(); }, redeploy: true });
+      revalidate: async () => { await newest(commit)(); await sameGeneration(); }, redeploy: true, expectArtifactDigest });
+  };
+  /** The head commit's subject line from this publisher's mirror (for the confirmation), or null. */
+  deployJob.headSubject = async () => {
+    try {
+      const commit = await head();
+      const subject = (await run()(['log', '-1', '--format=%s', commit])).stdout?.toString?.() ?? '';
+      const clean = subject.replace(/[\u0000-\u001f\u007f]/gu, ' ').trim();
+      return clean.length > 0 ? clean.slice(0, 200) : null;
+    } catch { return null; }
   };
   return deployJob;
 }

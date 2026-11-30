@@ -27,7 +27,7 @@ export const ADMIN_SITE_CODES = Object.freeze(['site-exists', 'repository-in-use
   // Public website (design/public-deployment.mdx): the few reasons worth naming.
   'public-website-unavailable', 'public-deploy-unauthorized', 'public-deploy-target-missing', 'public-deploy-token-invalid',
   'public-deploy-target-invalid', 'public-deploy-address-mismatch', 'public-deploy-no-previous', 'public-deploy-version-mismatch',
-  'public-deploy-withdrawn', 'public-deploy-state-ambiguous', 'public-deploy-superseded']);
+  'public-deploy-withdrawn', 'public-deploy-state-ambiguous', 'public-deploy-superseded', 'deploy-refused']);
 const PUBLIC_STATUS_KEYS = ['provider', 'label', 'connection', 'target', 'publicBaseUrl', 'live', 'previous', 'activationUnconfirmed', 'withdrawnCommit', 'generation', 'queueFaults',
   'head', 'lastAttempt'];
 
@@ -132,7 +132,10 @@ export function createAdminConsole({ siteAdmin, readRing, now = Date.now, random
     },
     async 'public-deploy-redeploy'({ site: slug }, admitted) {
       const deployed = await publicWebsite(slug, 'redeploy', admitted.record);
-      return { site: slug, state: deployed?.state ?? null, commit: deployed?.commit ?? null };
+      // The staged digest and file list come back for a check, or when the
+      // built site was not the expected one (the live version is untouched).
+      const keep = ['state', 'commit', 'versionId', 'artifactDigest', 'expected', 'fileCount', 'files', 'filesTruncated', 'stagedVersionId', 'liveVersionId'];
+      return { site: slug, ...Object.fromEntries(keep.filter((key) => deployed && Object.hasOwn(deployed, key)).map((key) => [key, deployed[key]])) };
     },
     async 'site-add'({ label, repository, owner }) {
       const added = await host().addSite({ label, repository, owner }).catch(rethrow);

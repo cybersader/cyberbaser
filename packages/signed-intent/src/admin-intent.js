@@ -93,7 +93,15 @@ function validSubject(kind, subject) {
     // restore since then makes the request stale.
     // challenge: the gatekeeper's one-use nonce from its signed redeploy
     // challenge, which the device checked against its pinned gatekeeper key.
-    case 'public-deploy-redeploy': return exactKeys(subject, ['site', 'target', 'commit', 'generation', 'challenge']) && typeof subject.site === 'string'
+    // expectArtifactDigest (optional): activate only if the built site has
+    // exactly this digest. dryRun (optional, true only): build and report,
+    // upload nothing.
+    case 'public-deploy-redeploy': return plain(subject)
+      && Object.keys(subject).every((key) => ['site', 'target', 'commit', 'generation', 'challenge', 'expectArtifactDigest', 'dryRun'].includes(key))
+      && ['site', 'target', 'commit', 'generation', 'challenge'].every((key) => Object.hasOwn(subject, key))
+      && (!Object.hasOwn(subject, 'expectArtifactDigest') || (typeof subject.expectArtifactDigest === 'string' && /^sha256:[0-9a-f]{64}$/u.test(subject.expectArtifactDigest)))
+      && (!Object.hasOwn(subject, 'dryRun') || subject.dryRun === true)
+      && !(subject.dryRun === true && Object.hasOwn(subject, 'expectArtifactDigest')) && typeof subject.site === 'string'
       && SLUG.test(subject.site) && validTarget(subject.target) && typeof subject.commit === 'string' && /^[0-9a-f]{40}$/u.test(subject.commit)
       && Number.isSafeInteger(subject.generation) && subject.generation >= 0 && typeof subject.challenge === 'string' && B64URL32.test(subject.challenge);
     case 'public-deploy-rollback': return exactKeys(subject, ['site', 'target', 'expectedActive', 'restore'])

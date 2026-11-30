@@ -142,13 +142,12 @@ export function createServerAdmin({ request, ring, pins = memoryPins() }) {
     disconnectPublicWebsite: async (slug, tap) => (await signed('public-deploy-disconnect', { site: slug }, tap)).reply,
     /** Publish the current version now (first upload, or after a restore): signed over the target and commit. */
     /**
-     * Publish the current version now (first upload, or after a restore).
-     * The site's gatekeeper issues a one-use challenge naming the target,
-     * head commit and restore generation, signed with its key. That key must
-     * be certified by site 1's gatekeeper and match this device's pin; only
-     * then is the challenge signed. Nothing here comes from unsigned node status.
+     * Step 1 of Publish current version, before any tap: fetch the site
+     * gatekeeper's one-use challenge (site, target, head commit and subject,
+     * restore generation), and verify it against site 1's certificate and this
+     * device's pin. Returns what the confirmation shows; nothing is signed.
      */
-    async publishCurrentVersion(slug, tap) {
+    async prepareRedeploy(slug) {
       const identity = await ring.identity();
       if (!identity?.joined || identity.pendingClaim || !HASH.test(identity.publisher ?? '')) refuse('admin-not-ring');
       const reply = await request('readPublicRedeployChallenge', { site: slug });
@@ -163,12 +162,36 @@ export function createServerAdmin({ request, ring, pins = memoryPins() }) {
       if (body?.v !== 1 || body.kind !== 'public-redeploy-challenge' || body.site !== slug || body.publisher !== certificate.publisher
         || typeof body.nonce !== 'string' || !/^[0-9a-f]{40}$/u.test(body.commit ?? '') || !Number.isSafeInteger(body.generation)
         || body.target === null || typeof body.target !== 'object' || !Number.isSafeInteger(body.expiresAt)
+        || !(body.subject === null || body.subject === undefined || typeof body.subject === 'string')
         || !await verifyPublisherStatement(body, reply.challenge.signature, certificate.publisher)) {
         refuse('public-website-unverified');
       }
       if (pinned === null) await pins.set(slug, certificate.publisher);
-      return (await signed('public-deploy-redeploy', { site: slug, target: body.target, commit: body.commit, generation: body.generation,
-        challenge: body.nonce }, tap)).reply;
+      return Object.freeze({
+        challenge: Object.freeze({ ...body }),
+        display: Object.freeze({ site: slug, worker: typeof body.target.script === 'string' ? body.target.script : null,
+          address: typeof body.publicBaseUrl === 'string' ? body.publicBaseUrl : null, commit: body.commit.slice(0, 12),
+          subject: typeof body.subject === 'string' ? body.subject.slice(0, 200) : null, expiresAt: body.expiresAt }),
+      });
+    },
+    /**
+     * Step 2, on the administrator's tap: sign exactly the prepared challenge.
+     * options: { expectArtifactDigest } to activate only that exact site, or
+     * { dryRun: true } to build and report without uploading. An expired
+     * challenge is refused here; prepare again.
+     */
+    async confirmRedeploy(prepared, { expectArtifactDigest = null, dryRun = false } = {}, tap, now = Date.now()) {
+      const body = prepared?.challenge;
+      if (!body || typeof body.nonce !== 'string') refuse('public-website-unverified');
+      if (now >= body.expiresAt) refuse('public-redeploy-expired');
+      if (expectArtifactDigest !== null && !/^sha256:[0-9a-f]{64}$/u.test(expectArtifactDigest)) refuse('public-deploy-digest-invalid');
+      const subject = { site: body.site, target: body.target, commit: body.commit, generation: body.generation, challenge: body.nonce,
+        ...(expectArtifactDigest !== null ? { expectArtifactDigest } : {}), ...(dryRun === true ? { dryRun: true } : {}) };
+      return (await signed('public-deploy-redeploy', subject, tap)).reply;
+    },
+    /** Both steps at once (no confirmation in between); for callers that show none. */
+    async publishCurrentVersion(slug, tap, options = {}) {
+      return this.confirmRedeploy(await this.prepareRedeploy(slug), options, tap);
     },
     /** Restore exactly the version shown: the request names the target, the live version and the one to restore. */
     async restorePublicWebsite(slug, { target, liveVersionId, previousVersionId }, tap) {

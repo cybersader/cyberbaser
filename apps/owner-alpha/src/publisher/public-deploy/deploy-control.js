@@ -108,7 +108,8 @@ export async function startDeployControl({ socketPath, service, ownerKeys, deplo
     const head = typeof deployJob?.head === 'function' ? await deployJob.head() : null;
     if (typeof head !== 'string') throw new OwnerAlphaError('publication-evidence-missing', 'this publisher holds no branch head');
     const body = { v: 1, kind: 'public-redeploy-challenge', publisher: ownerKeys.publisher, site, provider: service.provider,
-      target: status.target, publicBaseUrl: status.publicBaseUrl, commit: head, generation: await service.generation(),
+      target: status.target, publicBaseUrl: status.publicBaseUrl, commit: head,
+      subject: typeof deployJob?.headSubject === 'function' ? await deployJob.headSubject() : null, generation: await service.generation(),
       nonce: randomBytes(32).toString('base64url'), expiresAt: at + SEAL_TTL_MS };
     challenges.set(body.nonce, body);
     return { body, signature: ownerKeys.signStatement(body) };
@@ -176,6 +177,7 @@ export async function startDeployControl({ socketPath, service, ownerKeys, deplo
   // valid waiting or claimed one are answered with it, it shows in status,
   // and waiting work is reconciled against the node's durable job records.
   let quarantinedNow = false;
+  let activeJobId = null;
   async function quarantinedFiles() {
     if (queueFile === null) return [];
     const base = path.basename(queueFile).replace(/\.json$/u, '');
@@ -185,6 +187,8 @@ export async function startDeployControl({ socketPath, service, ownerKeys, deplo
     if (!quarantinedNow) return;
     quarantinedNow = false;
     const fault = new OwnerAlphaError('deploy-queue-corrupt', 'a waiting public deployment was unreadable and set aside');
+    // The job running now keeps its own answer, whatever was set aside.
+    if (activeJobId !== null) keep.add(activeJobId);
     for (const jobId of [...waiters.keys()]) if (!keep.has(jobId)) settle(jobId, { ok: false, error: fault });
     onFault(fault);
     if (typeof listPendingJobs === 'function') {
@@ -260,12 +264,16 @@ export async function startDeployControl({ socketPath, service, ownerKeys, deplo
         return claimed;
       });
       if (entry === null) { onDrained(); return; }
+      activeJobId = entry.jobId;
       await pause('afterClaim', entry);
       let outcome;
       try { outcome = { ok: true, value: await deployJob(entry.jobId) }; } catch (error) { outcome = { ok: false, error }; }
       await pause('beforeAcknowledge', entry);
-      await locked(acknowledge);
-      settle(entry.jobId, outcome);
+      try { await locked(acknowledge); } finally {
+        // Its own answer first; only then may a fault notice reach other waiters.
+        settle(entry.jobId, outcome);
+        activeJobId = null;
+      }
     }
   }
   function startDrainer() {
@@ -373,7 +381,8 @@ export async function startDeployControl({ socketPath, service, ownerKeys, deplo
             });
             try {
               result = await deployJob.redeploy(subject.commit, { provider: service.provider, target: subject.target,
-                publicBaseUrl: status.publicBaseUrl }, subject.generation);
+                publicBaseUrl: status.publicBaseUrl }, subject.generation,
+                { expectArtifactDigest: subject.expectArtifactDigest ?? null, dryRun: subject.dryRun === true });
             } finally {
               await locked(async () => {
                 draining = false;

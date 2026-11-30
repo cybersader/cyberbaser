@@ -4,8 +4,14 @@
 // hashes, uploads and live-checks exactly these bytes. Nothing is reopened
 // from disk after the snapshot is taken.
 //
-// artifactDigest = sha256 over, for every file in byte order of its path,
-// `<path>\0<size>\0<sha256 hex>\n`. Paths are relative, '/'-separated.
+// The public artifact digest, one canonical form used everywhere (the deploy,
+// the signed expectArtifactDigest of a redeploy, and digestPublicDirectory
+// for comparing a folder on disk):
+//
+//   "sha256:" + hex(SHA-256( for each file, sorted by the UTF-8 bytes of its
+//                            path: path + "\0" + hex(SHA-256(file bytes)) + "\n" ))
+//
+// Paths are relative to the site root, '/'-separated, without a leading '/'.
 import { createHash } from 'node:crypto';
 import { fail } from './errors.js';
 
@@ -15,9 +21,41 @@ export const PUBLIC_ARTIFACT_LIMITS = Object.freeze({ maxFiles: 20_000, maxFileB
   maxPathBytes: 512 });
 
 export function artifactDigestOf(files) {
+  const ordered = [...files].sort((a, b) => Buffer.compare(Buffer.from(a.path, 'utf8'), Buffer.from(b.path, 'utf8')));
   const hash = createHash('sha256');
-  for (const file of files) hash.update(`${file.path}\0${file.size}\0${file.sha256}\n`, 'utf8');
+  for (const file of ordered) hash.update(`${file.path}\0${file.sha256}\n`, 'utf8');
   return `sha256:${hash.digest('hex')}`;
+}
+
+/**
+ * The public artifact digest of a folder on disk, in the same canonical form
+ * as a deploy: every regular file under `directory` (dotfiles included),
+ * links and special files refused. Returns { artifactDigest, files:
+ * [{ path, size, sha256 }] }.
+ *
+ *   bun apps/owner-alpha/bin/public-artifact-digest.js <directory>
+ */
+export async function digestPublicDirectory(directory) {
+  const { lstat, readdir, readFile } = await import('node:fs/promises');
+  const path = await import('node:path');
+  const root = await lstat(directory);
+  if (!root.isDirectory()) fail('public-artifact-missing', 'not a directory');
+  const files = [];
+  async function walk(relative) {
+    const absolute = relative === '' ? directory : path.join(directory, ...relative.split('/'));
+    for (const name of await readdir(absolute)) {
+      const child = relative === '' ? name : `${relative}/${name}`;
+      const metadata = await lstat(path.join(absolute, name));
+      if (metadata.isDirectory()) await walk(child);
+      else if (metadata.isFile()) {
+        const bytes = await readFile(path.join(absolute, name));
+        files.push({ path: child, size: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex') });
+      } else fail('public-artifact-not-regular', 'the folder contains a link or special file', { path: child });
+    }
+  }
+  await walk('');
+  files.sort((a, b) => Buffer.compare(Buffer.from(a.path, 'utf8'), Buffer.from(b.path, 'utf8')));
+  return { artifactDigest: artifactDigestOf(files), files };
 }
 
 /**

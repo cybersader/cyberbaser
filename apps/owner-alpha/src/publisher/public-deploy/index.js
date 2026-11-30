@@ -67,6 +67,11 @@ export const RETRY_DELAYS_MS = Object.freeze([30_000, 120_000]);
 const MAX_RETRY_AFTER_MS = 5 * 60_000;
 const MAX_STATE_BYTES = 8 * 1024 * 1024;
 const MAX_LIVE_PAGES = 8;
+// How many files a report lists (the digest always covers all of them).
+export const MAX_REPORTED_FILES = 200;
+const report = (frozen) => ({ artifactDigest: frozen.artifactDigest, fileCount: frozen.files.length,
+  files: frozen.files.slice(0, MAX_REPORTED_FILES).map(({ path: name, size, sha256 }) => ({ path: name, size, sha256 })),
+  filesTruncated: frozen.files.length > MAX_REPORTED_FILES });
 const MAX_LIVE_BYTES = 8 * 1024 * 1024;
 const HTTPS_BASE = /^https:\/\/[a-z0-9.-]+(?::\d+)?\/(?:[^\s?#]*\/)?$/u;
 
@@ -399,7 +404,15 @@ export async function createPublicDeploy({ directory, providerName, providers = 
      * before upload, before activation and before every retry; a failure
      * stops the deploy and nothing (more) is activated.
      */
-    async deploy({ snapshot, commit, expectedBaseUrl, expectedTarget = null, revalidate = async () => {}, redeploy = false }) {
+    /** Check only: leak-check and digest the snapshot; nothing is uploaded or changed. */
+    async inspect({ snapshot }) {
+      const saved = await required();
+      const frozen = checkPublicSnapshot(snapshot, { publicBaseUrl: saved.publicBaseUrl, ownerOrigins: policy.ownerOrigins ?? [],
+        tailnetSuffixes: policy.tailnetSuffixes ?? [] });
+      return Object.freeze({ state: 'checked', ...report(frozen) });
+    },
+    async deploy({ snapshot, commit, expectedBaseUrl, expectedTarget = null, revalidate = async () => {}, redeploy = false,
+      expectArtifactDigest = null }) {
       return exclusive(async () => {
         const saved = await required();
         if (expectedBaseUrl !== saved.publicBaseUrl) fail('public-deploy-address-mismatch', 'the connected public address is not this site\'s address');
@@ -436,7 +449,15 @@ export async function createPublicDeploy({ directory, providerName, providers = 
           let versionId;
           let uploaded = 0;
           let reused = false;
+          // expectArtifactDigest (a signed redeploy): activate only exactly that site.
+          const mismatch = async (versionId) => {
+            state.lastAttempt = { commit, artifactDigest, state: 'artifact-mismatch', at: attemptAt, attempts, code: null };
+            await save(state);
+            return Object.freeze({ state: 'artifact-mismatch', commit, expected: expectArtifactDigest, stagedVersionId: versionId,
+              liveVersionId: active?.versionId ?? null, ...report(frozen) });
+          };
           if (provided.matches(active, commit, artifactDigest)) {
+            if (expectArtifactDigest !== null && expectArtifactDigest !== artifactDigest) return await mismatch(null);
             // Already live (a retry after a lost answer): keep the history as it is.
             versionId = active.versionId;
             reused = true;
@@ -453,6 +474,8 @@ export async function createPublicDeploy({ directory, providerName, providers = 
             attempts = result.attempts;
             versionId = result.value.versionId;
             uploaded = result.value.uploaded;
+            // Uploaded as a version, never activated unless it is the expected artifact.
+            if (expectArtifactDigest !== null && expectArtifactDigest !== artifactDigest) return await mismatch(versionId);
             // Journal first: what was live and what is about to be, before activating.
             state.pending = { kind: 'deploy', at: now(), before: recorded(active),
               intended: { commit, versionId, artifactDigest, files } };

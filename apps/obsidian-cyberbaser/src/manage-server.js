@@ -150,11 +150,9 @@ export class ManageServerModal extends Modal {
       await this.showSites('Public website connected.');
     }, true);
     const more = contentEl.createDiv({ cls: 'cyberbaser-actions' });
-    if (pub.connection === 'connected' && pub.head && pub.head !== pub.liveCommit) {
-      this.button(more, 'Publish current version', async (tap) => {
-        await this.server.publishCurrentVersion(site.slug, tap);
-        await this.showSites('The current version is live on the public website.');
-      }, true);
+    if (pub.connection === 'connected') {
+      // Not a signing tap: this only fetches and verifies what would be published.
+      this.button(more, 'Publish current version…', () => this.showRedeploy(site), true);
     }
     if (pub.hasPrevious) {
       this.button(more, 'Restore previous version', async (tap) => {
@@ -169,6 +167,51 @@ export class ManageServerModal extends Modal {
       });
     }
     this.button(more, 'Back', () => this.showSites());
+  }
+
+  // Publish current version: the certified challenge is fetched and verified
+  // first, shown, and only the tap on Publish (or Check only) signs exactly it.
+  // If it expired or the version moved on, it is fetched again.
+  async showRedeploy(site, notice = null) {
+    const { contentEl } = this;
+    contentEl.empty();
+    this.setTitle?.(`Publish ${site.label}`);
+    const line = this.status(notice ?? 'Asking the site for its current version…');
+    let prepared;
+    try { prepared = await this.server.prepareRedeploy(site.slug); } catch (error) { line.setText(messageFor(error)); return; }
+    if (!notice) line.remove();
+    const shown = prepared.display;
+    const facts = contentEl.createEl('dl', { cls: 'cyberbaser-facts' });
+    const fact = (label, value) => { facts.createEl('dt', { text: label }); facts.createEl('dd', { text: value }); };
+    fact('Site', site.label);
+    fact('Worker', shown.worker ?? 'unknown');
+    fact('Address', shown.address ?? 'unknown');
+    fact('Version', shown.subject ? `${shown.commit} ${shown.subject}` : shown.commit);
+    const form = contentEl.createEl('form');
+    form.addEventListener('submit', (event) => event.preventDefault());
+    const wrapper = form.createEl('label', { cls: 'cyberbaser-field' });
+    wrapper.createSpan({ text: 'Expected digest (optional)' });
+    const expected = wrapper.createEl('input', { attr: { autocomplete: 'off', spellcheck: 'false', placeholder: 'sha256:…', maxlength: '71' } });
+    const outcome = (reply) => {
+      if (reply?.state === 'checked') return `Checked: ${reply.fileCount} files, digest ${reply.artifactDigest}. Nothing was uploaded.`;
+      if (reply?.state === 'artifact-mismatch') return `Not published: the built site is ${reply.artifactDigest} (${reply.fileCount} files), not the expected digest. The public website is unchanged.`;
+      return 'This version is live on the public website.';
+    };
+    const run = (options) => async (tap) => {
+      try {
+        const reply = await this.server.confirmRedeploy(prepared, options, tap);
+        if (reply?.state === 'checked' || reply?.state === 'artifact-mismatch') this.status(outcome(reply));
+        else await this.showSites(outcome(reply));
+      } catch (error) {
+        if (['public-redeploy-expired', 'public-deploy-superseded', 'deploy-refused'].includes(error?.reason ?? error?.code)) {
+          await this.showRedeploy(site, 'The version changed or the confirmation expired. Here is the current one.');
+        } else this.status(messageFor(error));
+      }
+    };
+    const actions = contentEl.createDiv({ cls: 'cyberbaser-actions' });
+    this.button(actions, 'Publish', (tap) => run({ expectArtifactDigest: expected.value.trim() || null })(tap), true);
+    this.button(actions, 'Check only', run({ dryRun: true }));
+    this.button(actions, 'Back', () => this.showSites());
   }
 
   // The link lives only in this view. Closing it discards it; the

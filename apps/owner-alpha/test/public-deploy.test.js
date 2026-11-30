@@ -15,6 +15,7 @@ import { OwnerAlphaError } from '../src/errors.js';
 import { initializeDurableJob, loadDurableJob, transitionDurableJob } from '../src/job-state.js';
 import { pipelineArtifactPaths } from '../src/pipeline.js';
 import { readPublicRecord, resumePublicPhase, runPublicPhase } from '../src/public-phase.js';
+import { artifactDigestOf, digestPublicDirectory } from '../src/public-artifact.js';
 import { createPublicDeploy } from '../src/publisher/public-deploy/index.js';
 import { deployRequest, startDeployControl } from '../src/publisher/public-deploy/deploy-control.js';
 import { createPublicJobDeployer, loadRendererPin } from '../src/publisher/public-deploy/job.js';
@@ -234,6 +235,39 @@ describe('leak check', () => {
     passes('a.js', 'fetch("https://user@[2606:4700::1]/x")');
   });
 
+  test('one PDF reader: nested dictionaries, object streams, and anything unresolved is refused', async () => {
+    const { deflateSync } = await import('node:zlib');
+    const doc = (objects) => Buffer.concat([Buffer.from('%PDF-1.7\n', 'latin1'), ...objects, Buffer.from('\ntrailer << /Root 1 0 R >>\n%%EOF', 'latin1')]);
+    const object = (n, dict, body = null) => (body === null ? Buffer.from(`${n} 0 obj ${dict} endobj\n`, 'latin1')
+      : Buffer.concat([Buffer.from(`${n} 0 obj ${dict}\nstream\n`, 'latin1'), body, Buffer.from('\nendstream\nendobj\n', 'latin1')]));
+    const meta = (bytes) => { try { checkPublicFile('d/x.pdf', bytes, policy); return null; } catch (error) { return error.code; } };
+    const hidden = deflateSync(Buffer.from('BT (x) Tj ET << /Author (Dad) >>', 'latin1'));
+    // The filter after a nested dictionary is still this stream's filter.
+    expect(meta(doc([object(1, '<< /DecodeParms << /Predictor 12 /Columns 4 >> /Length 9 /Filter /FlateDecode >>', hidden)]))).toBe('leak-file-metadata');
+    // An Author inside an object stream (decoded, then read as objects).
+    const objstm = deflateSync(Buffer.from('3 0 << /Auth#6Fr <4461> >>', 'latin1'));
+    expect(meta(doc([object(2, '<< /Type /ObjStm /N 1 /First 4 /Filter /FlateDecode >>', objstm)]))).toBe('leak-file-metadata');
+    // An Author nested deep in a dictionary.
+    expect(meta(doc([object(1, '<< /Info << /Meta << /Author (Dad) >> >> >>')]))).toBe('leak-file-metadata');
+    // Unresolved: a filter given as a dictionary or reference, unbalanced structure, a stream with no dictionary.
+    expect(meta(doc([object(1, '<< /Filter << /Name /FlateDecode >> >>', Buffer.from('x'))]))).toBe('leak-file-metadata');
+    expect(meta(doc([object(1, '<< /Filter [7 0 R] >>', Buffer.from('x'))]))).toBe('leak-file-metadata');
+    expect(meta(doc([object(1, '<< /A [1 2 >>')]))).toBe('leak-file-metadata');
+    expect(meta(doc([object(1, '<< /A 1 >> >>')]))).toBe('leak-file-metadata');
+    expect(meta(doc([object(1, '5', Buffer.from('x'))]))).toBe('leak-file-metadata');
+    // Clean: plain and Flate streams with no metadata.
+    expect(meta(doc([object(1, '<< /Type /Catalog >>'), object(2, '<< /Length 12 >>', Buffer.from('BT (x) Tj ET')),
+      object(3, '<< /Filter [/FlateDecode] >>', deflateSync(Buffer.from('BT (y) Tj ET')))]))).toBeNull();
+  });
+
+  test('URL authorities are read by RFC 3986 and as code delimits them', () => {
+    refused('a.js', 'fetch("http://a,b@10.0.0.2/x")', 'leak-private-address');
+    refused('a.js', "fetch('http://us;er:p!@[::1]:4317/x')", 'leak-private-address');
+    refused('a.css', '.x{background:url(http://10.0.0.1)}', 'leak-private-address');
+    refused('a.css', ".x{background:url('//x=y@[fd00::2]/a.png')}", 'leak-private-address');
+    passes('a.js', 'fetch("https://a,b@example.com/x"); fetch("//cdn.example.com/y")');
+  });
+
   test('PDF metadata is found in any form, also compressed', async () => {
     const { deflateSync } = await import('node:zlib');
     const pdf = (body) => Buffer.from(`%PDF-1.7\n${body}\n%%EOF`, 'latin1');
@@ -315,6 +349,26 @@ describe('leak check', () => {
       .toThrow(expect.objectContaining({ code: 'public-artifact-file-too-large' }));
     expect(() => checkPublicSnapshot(snapshot, policy, { limits: { maxFiles: 10, maxFileBytes: 1e6, maxTotalBytes: 50, maxPathBytes: 512 } }))
       .toThrow(expect.objectContaining({ code: 'public-artifact-too-large' }));
+  });
+});
+
+describe('the public artifact digest', () => {
+  test('is SHA-256 over sorted "path NUL sha256 LF" lines, the same from a folder, links refused', async () => {
+    const root = await temporary('digest');
+    const files = { 'b.html': 'B', 'a/z.css': 'Z', '.well-known/security.txt': 'S', 'a/ä.html': 'U' };
+    for (const [name, text] of Object.entries(files)) {
+      await mkdir(path.dirname(path.join(root, 'site', name)), { recursive: true });
+      await writeFile(path.join(root, 'site', name), text);
+    }
+    const sha = (text) => createHash('sha256').update(text).digest('hex');
+    const ordered = Object.keys(files).sort((x, y) => Buffer.compare(Buffer.from(x), Buffer.from(y)));
+    const expected = `sha256:${createHash('sha256').update(ordered.map((name) => `${name}\0${sha(files[name])}\n`).join('')).digest('hex')}`;
+    const fromFolder = await digestPublicDirectory(path.join(root, 'site'));
+    expect(fromFolder.artifactDigest).toBe(expected);
+    expect(fromFolder.files.map((file) => file.path)).toEqual(ordered);
+    expect(artifactDigestOf(fromFolder.files.slice().reverse())).toBe(expected);
+    await symlink('/etc/hostname', path.join(root, 'site', 'link.txt'));
+    await expectCode(() => digestPublicDirectory(path.join(root, 'site')), 'public-artifact-not-regular');
   });
 });
 
@@ -933,6 +987,66 @@ describe('the publisher builds the public site itself from the approved, pushed 
       expect((await p.service.status()).live?.commit).toBe(p.repo.first);
     } finally { await control.close(); }
   }, 60_000);
+
+  test('Publish current version with an expected digest activates only that exact site; check only uploads nothing', async () => {
+    const root = await temporary('pub-expect');
+    const p = await publisher(root);
+    const target = { provider: 'cloudflare-workers-assets', target: p.fake.target, publicBaseUrl: p.config.live.baseUrl };
+    const deployJob = createPublicJobDeployer({ config: p.config, context: null, service: p.service, mirror: p.repo.mirror,
+      ownerKeys: p.keys, workDirectory: path.join(root, 'public-build'), render: fakeRender });
+    // Check only: the digest and file list of what would be uploaded, and no request to the host's upload API.
+    const calls = p.fake.calls.length;
+    const checked = await deployJob.redeploy(p.repo.first, target, 0, { dryRun: true });
+    expect(checked).toMatchObject({ state: 'checked', commit: p.repo.first, fileCount: 2, filesTruncated: false });
+    expect(checked.files.map((file) => file.path)).toEqual(['index.html', 'pub/Page.html']);
+    expect(p.fake.calls.slice(calls).filter((call) => call.method !== 'GET')).toEqual([]);
+    expect(p.fake.versionCount()).toBe(0);
+    // The same digest from a folder on disk holding the same files.
+    const folder = path.join(root, 'same-site');
+    await mkdir(path.join(folder, 'pub'), { recursive: true });
+    await writeFile(path.join(folder, 'index.html'), '<!doctype html><html><body><a href="/pub/Page">Page</a></body></html>');
+    await writeFile(path.join(folder, 'pub', 'Page.html'), '<!doctype html><html><body># Page\n\nApproved words.\n</body></html>');
+    expect((await digestPublicDirectory(folder)).artifactDigest).toBe(checked.artifactDigest);
+    // A different expected digest: uploaded as a version, never activated; the staged digest is reported.
+    const mismatch = await deployJob.redeploy(p.repo.first, target, 0, { expectArtifactDigest: `sha256:${'0'.repeat(64)}` });
+    expect(mismatch).toMatchObject({ state: 'artifact-mismatch', expected: `sha256:${'0'.repeat(64)}`, artifactDigest: checked.artifactDigest,
+      fileCount: 2, liveVersionId: null });
+    expect(mismatch.stagedVersionId).toMatch(/^[0-9a-f]{32}$/u);
+    expect(p.fake.activeVersion()).toBeNull();
+    expect((await p.service.status()).live).toBeNull();
+    // The matching digest goes live.
+    const live = await deployJob.redeploy(p.repo.first, target, 0, { expectArtifactDigest: checked.artifactDigest });
+    expect(live).toMatchObject({ state: 'public-live', artifactDigest: checked.artifactDigest });
+  }, 60_000);
+
+  test('a quarantine notice never reaches the job that is running', async () => {
+    const root = await temporary('pub-active');
+    const p = await publisher(root);
+    const a = await completedJob(root, p.config, p.keys, p.repo.first, { jobId: 'OA-a', service: p.service });
+    await completedJob(root, p.config, p.keys, p.repo.first, { jobId: 'OA-b', service: p.service });
+    const deployJob = createPublicJobDeployer({ config: p.config, context: a.context, service: p.service, mirror: p.repo.mirror,
+      ownerKeys: p.keys, workDirectory: path.join(root, 'public-build'), render: fakeRender });
+    await mkdir(path.dirname(p.config.publisher.socketPath), { recursive: true, mode: 0o700 });
+    const queueFile = path.join(root, 'deploy', 'queue.json');
+    let release;
+    const held = new Promise((resolve) => { release = resolve; });
+    let reached;
+    const arrived = new Promise((resolve) => { reached = resolve; });
+    const control = await startDeployControl({ socketPath: p.config.publisher.socketPath, service: p.service, ownerKeys: p.keys, deployJob,
+      site: 'cyberchief', queueFile, pauses: { afterClaim: async (entry) => { if (entry.jobId === 'OA-a') { reached(); await held; } } } });
+    try {
+      const first = deployRequest({ socketPath: p.config.publisher.socketPath, op: 'deploy', jobId: 'OA-a' }).catch((error) => error);
+      await arrived;
+      // A damaged waiting entry is found while OA-a runs (when OA-b is admitted).
+      await writeFile(queueFile, '{damaged', { mode: 0o600 });
+      const second = deployRequest({ socketPath: p.config.publisher.socketPath, op: 'deploy', jobId: 'OA-b' }).catch((error) => error);
+      await Bun.sleep(50);
+      release();
+      expect(await first).toMatchObject({ state: 'public-live', commit: p.repo.first });
+      expect((await second).state).toBe('public-live');
+    } finally { await control.close(); }
+  }, 60_000);
+
 });
 
 describe('publisher: sealed credential entry', () => {
