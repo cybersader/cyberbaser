@@ -3199,7 +3199,23 @@ if (import.meta.main) {
     const multiSite = process.env.CYBERBASER_SITES === '1';
     const siteAdmin = multiSite ? { current: null } : null;
     runtime = await runOwnerAlphaServer({ configFile, siteAdmin });
-    if (multiSite) {
+    if (managedSetup) {
+      const port = Number(process.argv[5]);
+      if (runtime.ownerOrigin !== `http://127.0.0.1:${port}` || !path.isAbsolute(process.argv[4] ?? '')) throw new Error('wrong-managed-origin');
+      const { startSetupManagement } = await import('./setup-management.js');
+      setupManagement = await startSetupManagement({ directory: process.argv[4], port, complete: () => true,
+        setupFetch: () => new Response(null, { status: 404 }), links: { revoke: () => false },
+        normalFetch: runtime.managementFetch, issueSignin: runtime.issueManagedSignin, issuePairing: runtime.issuePairing,
+        // Added sites answer on their own addresses through the same private stream.
+        // Added sites start after this channel opens, so these look them up
+        // late; until they are up, other addresses and invitations refuse.
+        ...(multiSite ? { siteFor: (host) => siteHost?.siteForHost(host) ?? null, forward: (site, request) => forwardToSite(site, request),
+          issueInvitation: async (slug) => { if (siteHost === null) throw new Error('sites-starting'); return siteHost.inviteOwner(slug); },
+          revokeInvitation: async (slug) => siteHost?.revokeInvitation(slug) ?? false } : {}) });
+    }
+    // Added sites start in the background: a site that never finishes starting
+    // must not hold site 1's console channel or ready marker.
+    if (multiSite) void (async () => {
       const host = await import('./sites/host.js');
       const { startSiteHost, startProductionSite } = host;
       forwardToSite = host.forwardToSite;
@@ -3215,18 +3231,7 @@ if (import.meta.main) {
         siteHost = null;
         console.error(`Sites: added sites are unavailable${typeof error?.code === 'string' && /^[a-z0-9-]{1,48}$/u.test(error.code) ? `: ${error.code}` : ''}`);
       }
-    }
-    if (managedSetup) {
-      const port = Number(process.argv[5]);
-      if (runtime.ownerOrigin !== `http://127.0.0.1:${port}` || !path.isAbsolute(process.argv[4] ?? '')) throw new Error('wrong-managed-origin');
-      const { startSetupManagement } = await import('./setup-management.js');
-      setupManagement = await startSetupManagement({ directory: process.argv[4], port, complete: () => true,
-        setupFetch: () => new Response(null, { status: 404 }), links: { revoke: () => false },
-        normalFetch: runtime.managementFetch, issueSignin: runtime.issueManagedSignin, issuePairing: runtime.issuePairing,
-        // Added sites answer on their own addresses through the same private stream.
-        ...(siteHost ? { siteFor: (host) => siteHost.siteForHost(host), forward: forwardToSite,
-          issueInvitation: (slug) => siteHost.inviteOwner(slug), revokeInvitation: (slug) => siteHost.revokeInvitation(slug) } : {}) });
-    }
+    })().catch(() => console.error('Sites: added sites are unavailable'));
     if (runtime.upstream?.current().state === 'unreachable') console.log('GitHub: cannot reach it now; serving your notes as last copied.');
     // The sign-in link is printed before job recovery finishes: a job waiting
     // on a deployment check can take 15 minutes offline. Owner acts that would
