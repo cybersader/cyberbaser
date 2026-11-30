@@ -7,7 +7,7 @@ status: proposal
 tags: [design, deployment, renderer, multitenant, cyberchief]
 ---
 
-**Status:** proposal, 2026-11-30. Nothing here is built. First target: cyberchief.me.
+**Status:** minimal slice built on 2026-11-30 (branch `owner-edit-publisher-isolation`), tested against a fake Cloudflare only, not released. First target: cyberchief.me. See [what was built and where it differs](#built-2026-11-30) below.
 
 ## What this decides
 
@@ -140,6 +140,28 @@ Prerequisite owner act (one approved vault change): Cyberchief `publish.yml` get
 | Status and rollback | Sites page and plugin status, `public-state.json` | quiet when current; mark when behind; rollback restores recorded version | ~120 |
 
 Roughly 1,500 lines plus tests, two to three focused sessions. Gate: a hermetic run against a fake Cloudflare and a synthetic vault, then one real deploy of an unchanged Cyberchief build (same pages as today, compared by file hash with `site/public-cyberchief-me`) before the first content change goes out automatically.
+
+## Built 2026-11-30
+
+The minimal slice exists in code, proven with fakes only (no Cloudflare call, no network):
+
+- **Public render mode.** `renderer-slot.js` and the bundled renderer take `mode: 'public'`: provenance disabled, edit links public, no owner origin, no provenance report. `site.js` `buildPublicSite` renders one exact commit from the same verified projection into a public artifact with a manifest (commit, renderer, every file with SHA-256, artifact digest).
+- **Renderer pin.** `renderer.digest` (`sha256:` over the whole installed renderer tree, links by their text, the build cache excluded) is checked before every owner or public build. A changed dependency file is refused.
+- **Interface, conformance, provider.** `publisher/public-deploy/index.js` (status, saveCredential, describeTarget, deploy, current, rollback, disconnect), `test/public-deploy-conformance.js` (any provider plus a fake of its host), and `providers/cloudflare-workers-assets.js` (direct upload, versions, deployments; no wrangler).
+- **Leak check** (`leak-check.js`) on the exact bytes before upload, and `public-state.json` with the live and previous version.
+- **Pipeline.** After a job completes (pushed, private site live), the node renders the public build under the mutation lock and asks the publisher to deploy it by job ID. The publisher checks the job, its push evidence, its mirror head and the artifact digest itself, then deploys and checks the changed pages on the public address. Rate limits and outages retry up to three attempts; a refused token is never retried and marks the connection "needs a new token".
+- **Credential entry.** Manage server in the plugin shows a Public website view per site. The plugin seals the token to a one-use key signed by that site's gatekeeper, inside a ring-signed `public-deploy-connect` admin intent; the gatekeeper re-admits it against site 1's ring and opens it. The node relays sealed bytes only.
+
+Where the code differs from the design above, the safer or smaller option was taken:
+
+- **Public states are a per-job public record, not job states.** `rendering-public` through `public-live`, `public-deploy-failed` and `superseded` live in `jobs/<id>/results/public-deploy.json`. The job itself stays `completed`, so a public failure cannot be mistaken for a failed publish, and the job state machine and its consumers are unchanged.
+- **The switch is config, not a new publication value.** `publicSite: { provider }` beside `workflow.provider: 'private-site'`. It enters the policy revision, so a job approved before the switch never goes public. Both the node's and the publisher's config copies need it.
+- **Handoff through the shared job store** (`public/<jobId>/`), which the publisher already reads, rather than a new private-inode handoff. The publisher never trusts the node's manifest: it re-hashes every file and compares the digest.
+- **Supersede by mirror head.** The publisher deploys only when the job's commit is the head of the branch it holds; the node also refuses to render when the checkout moved on.
+- **Asset hashes** are SHA-256 over the base64 text and extension, truncated to 32 hex, where wrangler uses BLAKE3. Cloudflare stores the hash it is given, so the first automatic deploy re-uploads every file once.
+- **Token verify** uses the account token endpoint, matching an account API token. A user token would need the user endpoint.
+- **The renderer pin covers the whole installed tree**, not only the fingerprint list, because the package's dependencies are what the pin is for.
+- **Not built yet:** "Add renderer" (package install by digest) in the console, a Sites page toggle that writes `publicSite`, the Retry button, and per-install leak policy in the console (built-in defaults only).
 
 ## Open owner decisions
 
