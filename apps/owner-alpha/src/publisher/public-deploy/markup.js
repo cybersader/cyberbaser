@@ -132,36 +132,56 @@ function decodeCssEscapes(value) {
 const URL_STOP = new Set([' ', '\t', '\n', '\r', '\f', '"', "'", '<', '>', '`', ')', ']', ',', ';', '\\', '{', '}', '|']);
 const SCHEME_CHAR = /[A-Za-z0-9+.-]/u;
 
+// RFC 3986 authority characters: unreserved, pct-encoded, sub-delims, ":"
+// and "@", plus an IP-literal in brackets.
+const AUTHORITY_CHAR = /[A-Za-z0-9\-._~!$&'()*+,;=:@%]/u;
+const IP_LITERAL = /^[0-9A-Za-z:.%_~-]+$/u;
+
+// The end of a bracketed IP-literal starting at `at`, or -1.
+function ipLiteralEnd(text, at) {
+  const close = text.indexOf(']', at + 1);
+  return close > 0 && close - at <= 64 && IP_LITERAL.test(text.slice(at + 1, close)) ? close + 1 : -1;
+}
+
 /**
  * Every absolute or scheme-relative URL in code (`scheme://...` or `//...`),
- * found in one linear pass: each "//" is examined once, its scheme is read
- * backwards at most 32 characters, and the scan resumes after the URL.
+ * found in one linear pass. For each "//" two readings are returned:
+ * - the authority as RFC 3986 allows it ([userinfo@]host[:port], host an
+ *   IP-literal, IPv4 or reg-name, sub-delims included), so a valid authority
+ *   such as `a,b@10.0.0.1` is never cut short;
+ * - the URL as code delimits it (quotes, brackets, commas, whitespace end it),
+ *   so `url(http://10.0.0.1)` is not read as host `10.0.0.1)`.
+ * Checking both means neither reading can hide a host.
  */
 export function urlsIn(text) {
   const urls = [];
   let i = text.indexOf('//');
   while (i !== -1) {
-    // The whole authority, [userinfo@]host[:port], where host may be a
-    // bracketed IPv6 literal (its brackets would otherwise end the URL).
-    let end = i + 2;
-    let inAuthority = true;
-    while (end < text.length) {
-      const c = text[end];
-      if (inAuthority && c === '[') {
-        const close = text.indexOf(']', end + 1);
-        if (close > 0 && close - end <= 64 && /^[0-9A-Za-z:.%_-]+$/u.test(text.slice(end + 1, close))) { end = close + 1; continue; }
-      }
-      if (URL_STOP.has(c)) break;
-      if (c === '/' || c === '?' || c === '#') inAuthority = false;
-      end += 1;
-    }
     let start = i;
     if (text[i - 1] === ':') {
       let k = i - 2;
       while (k >= 0 && i - k <= 34 && SCHEME_CHAR.test(text[k])) k -= 1;
       if (/[A-Za-z]/u.test(text[k + 1] ?? '') && k + 1 < i - 1) start = k + 1;
     }
-    if (end > i + 2) urls.push(text.slice(start, end));
+    // Standards reading of the authority.
+    let rfc = i + 2;
+    while (rfc < text.length) {
+      if (text[rfc] === '[') { const end = ipLiteralEnd(text, rfc); if (end < 0) break; rfc = end; continue; }
+      if (!AUTHORITY_CHAR.test(text[rfc])) break;
+      rfc += 1;
+    }
+    // Code reading of the whole URL.
+    let end = i + 2;
+    let inAuthority = true;
+    while (end < text.length) {
+      const c = text[end];
+      if (inAuthority && c === '[') { const close = ipLiteralEnd(text, end); if (close > 0) { end = close; continue; } }
+      if (URL_STOP.has(c)) break;
+      if (c === '/' || c === '?' || c === '#') inAuthority = false;
+      end += 1;
+    }
+    if (rfc > i + 2) urls.push(text.slice(start, rfc));
+    if (end > i + 2 && end !== rfc) urls.push(text.slice(start, end));
     i = text.indexOf('//', Math.max(end, i + 2));
   }
   return urls;

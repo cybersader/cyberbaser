@@ -89,163 +89,180 @@ function pdfText(text) {
   return null;
 }
 
-// One linear pass over the file's PDF tokens, to real object boundaries:
-// strings (with nesting and escapes), hex strings, comments, names,
-// dictionaries and arrays. At each `stream` keyword the dictionary that just
-// closed at the top level of that object is the stream's dictionary; its
-// /Filter value is read as tokens. Anything that cannot be resolved this way
-// (no dictionary before the stream, an unterminated string or dictionary, an
-// indirect or unknown filter) fails the check.
-function pdfStreams(text) {
-  const endOfLine = /[\r\n]/gu;
-  const streams = [];
-  let i = 0;
-  let depth = 0;
-  let dictStart = -1;
-  let lastDict = null;
-  let lastToken = null;
+// PDF: one token-aware reader for everything. readPdf() tokenizes the file
+// (comments, literal strings with nesting and escapes, hex strings, names
+// with # escapes, numbers, keywords, dictionaries, arrays) and builds every
+// object as values: dictionaries become Maps, `N G R` becomes a reference,
+// and each `stream` is attached to the dictionary that precedes it in the
+// same object. Every dictionary anywhere (nested ones included) is checked
+// for /Author; every stream's /Filter is read from its own dictionary value.
+// Anything the reader cannot resolve (unbalanced or unterminated structure,
+// a stream without a dictionary, an indirect, unknown or malformed filter,
+// a stream that cannot be decoded) fails the check. Decoded object streams
+// (/Type /ObjStm) are read the same way.
+const PDF_DELIMITER = /[\s()<>[\]{}/%]/u;
+const MAX_PDF_TOKENS = 2_000_000;
+const MAX_PDF_DEPTH = 64;
+class PdfUnresolved extends Error {}
+const unresolved = () => { throw new PdfUnresolved('unresolved'); };
+
+function readPdf(text, { allowStreams = true } = {}) {
   const n = text.length;
+  const endOfLine = /[\r\n]/gu;
+  const stack = [{ kind: 'top', items: [] }];
+  const dictionaries = [];
+  const streams = [];
+  let tokens = 0;
+  let i = 0;
+  const push = (value) => {
+    const frame = stack.at(-1);
+    // `N G R` folds into one reference value.
+    if (value?.keyword === 'R') {
+      const items = frame.items;
+      const generation = items.at(-1);
+      const number = items.at(-2);
+      if (typeof number !== 'number' || typeof generation !== 'number') unresolved();
+      items.splice(-2, 2, { ref: [number, generation] });
+      return;
+    }
+    frame.items.push(value);
+  };
   while (i < n) {
+    if (++tokens > MAX_PDF_TOKENS) unresolved();
     const c = text[i];
+    if (/\s/u.test(c)) { i += 1; continue; }
     if (c === '%') { endOfLine.lastIndex = i; const eol = endOfLine.exec(text); i = eol === null ? n : eol.index; continue; }
     if (c === '(') {
       let level = 1;
+      const start = i;
       i += 1;
       while (i < n && level > 0) {
-        if (text[i] === '\\') i += 2;
-        else { if (text[i] === '(') level += 1; else if (text[i] === ')') level -= 1; i += 1; }
+        if (text[i] === '\\') { i += 2; continue; }
+        if (text[i] === '(') level += 1;
+        else if (text[i] === ')') level -= 1;
+        i += 1;
       }
-      if (level > 0) return null;
-      lastToken = 'string';
+      if (level > 0) unresolved();
+      push({ string: text.slice(start + 1, i - 1) });
       continue;
     }
     if (c === '<' && text[i + 1] === '<') {
-      if (depth === 0) dictStart = i;
-      depth += 1;
+      if (stack.length > MAX_PDF_DEPTH) unresolved();
+      stack.push({ kind: 'dict', items: [] });
       i += 2;
-      lastToken = '<<';
       continue;
     }
     if (c === '>' && text[i + 1] === '>') {
-      depth -= 1;
-      if (depth < 0) return null;
+      const frame = stack.pop();
+      if (frame?.kind !== 'dict' || frame.items.length % 2 !== 0) unresolved();
+      const map = new Map();
+      for (let k = 0; k < frame.items.length; k += 2) {
+        const key = frame.items[k];
+        if (typeof key?.name !== 'string') unresolved();
+        map.set(key.name, frame.items[k + 1]);
+      }
+      dictionaries.push(map);
+      push({ dict: map });
       i += 2;
-      if (depth === 0) { lastDict = text.slice(dictStart, i); lastToken = '>>'; } else lastToken = 'inner>>';
       continue;
     }
     if (c === '<') {
       const end = text.indexOf('>', i + 1);
-      if (end < 0) return null;
+      if (end < 0 || !/^[0-9A-Fa-f\s]*$/u.test(text.slice(i + 1, end))) unresolved();
+      push({ hex: text.slice(i + 1, end) });
       i = end + 1;
-      lastToken = 'hex';
       continue;
     }
-    if (/\s/u.test(c)) { i += 1; continue; }
-    // A regular token: a name, number or keyword.
+    if (c === '[') { if (stack.length > MAX_PDF_DEPTH) unresolved(); stack.push({ kind: 'array', items: [] }); i += 1; continue; }
+    if (c === ']') {
+      const frame = stack.pop();
+      if (frame?.kind !== 'array') unresolved();
+      push({ array: frame.items });
+      i += 1;
+      continue;
+    }
+    if (c === '{' || c === '}' || c === ')' || c === '>') unresolved();
     let j = i + 1;
-    while (j < n && !/[\s()<>[\]{}/%]/u.test(text[j])) j += 1;
-    const token = text.slice(i, j);
+    while (j < n && !PDF_DELIMITER.test(text[j])) j += 1;
+    const raw = text.slice(i, j);
     i = j;
-    if (token === 'stream' && depth === 0) {
-      if (lastToken !== '>>' || lastDict === null) return null;
+    if (raw.startsWith('/')) {
+      push({ name: raw.slice(1).replace(/#([0-9a-fA-F]{2})/gu, (m, hex) => String.fromCharCode(parseInt(hex, 16))) });
+      continue;
+    }
+    if (/^[+-]?(?:\d+\.?\d*|\.\d+)$/u.test(raw)) { push(Number(raw)); continue; }
+    if (raw === 'stream') {
+      if (!allowStreams || stack.length !== 1) unresolved();
+      const dictionary = stack[0].items.at(-1)?.dict;
+      if (!(dictionary instanceof Map)) unresolved();
       const start = i + (text[i] === '\r' && text[i + 1] === '\n' ? 2 : text[i] === '\n' || text[i] === '\r' ? 1 : 0);
       const end = text.indexOf('endstream', start);
-      if (end < 0) return null;
-      streams.push({ dictionary: lastDict, start, end });
+      if (end < 0) unresolved();
+      streams.push({ dictionary, start, end });
       i = end + 'endstream'.length;
-      lastDict = null;
-      lastToken = 'endstream';
       continue;
     }
-    if (token === 'endobj' || token === 'obj') lastDict = null;
-    lastToken = token;
+    if (raw === 'obj' || raw === 'endobj') {
+      if (stack.length !== 1) unresolved();
+      stack[0].items.length = 0;
+      continue;
+    }
+    push({ keyword: raw });
   }
-  return depth === 0 ? streams : null;
+  if (stack.length !== 1) unresolved();
+  return { dictionaries, streams };
 }
 
-// The filters of one stream dictionary from its top-level tokens, or null.
-function dictionaryFilters(dictionary) {
-  const body = decodeNames(dictionary.slice(2, -2));
-  // Walk top-level key/value pairs; nested dictionaries and arrays are skipped as values.
-  let i = 0;
-  const n = body.length;
-  const skipSpace = () => { while (i < n && /\s/u.test(body[i])) i += 1; };
-  const readValue = () => {
-    skipSpace();
-    const start = i;
-    if (body.startsWith('<<', i)) {
-      let level = 0;
-      while (i < n) {
-        if (body.startsWith('<<', i)) { level += 1; i += 2; } else if (body.startsWith('>>', i)) { level -= 1; i += 2; if (level === 0) break; } else i += 1;
-      }
-    } else if (body[i] === '[') {
-      const end = body.indexOf(']', i);
-      i = end < 0 ? n : end + 1;
-    } else if (body[i] === '(') {
-      let level = 0;
-      while (i < n) { if (body[i] === '\\') { i += 2; continue; } if (body[i] === '(') level += 1; if (body[i] === ')') { level -= 1; if (level === 0) { i += 1; break; } } i += 1; }
-    } else {
-      i += 1;
-      while (i < n && !/[\s/<>[\]()]/u.test(body[i])) i += 1;
-      // An indirect reference: "N G R".
-      const rest = /^\s+\d+\s+R(?![A-Za-z0-9])/u.exec(body.slice(i));
-      if (/^\d+$/u.test(body.slice(start, i)) && rest) i += rest[0].length;
-    }
-    return body.slice(start, i).trim();
-  };
-  let filter = [];
-  while (i < n) {
-    skipSpace();
-    if (i >= n) break;
-    if (body[i] !== '/') return null;
-    let j = i + 1;
-    while (j < n && !/[\s/<>[\]()]/u.test(body[j])) j += 1;
-    const key = body.slice(i + 1, j);
-    i = j;
-    const value = readValue();
-    if (key === 'Filter') {
-      if (/^\/[^\s/<>[\]()]+$/u.test(value)) filter = [value.slice(1)];
-      else if (/^\[(?:\s*\/[^\s/<>[\]()]+)*\s*\]$/u.test(value)) filter = [...value.matchAll(/\/([^\s/<>[\]()]+)/gu)].map((m) => m[1]);
-      else return null;
-    }
-  }
-  return filter.every((name) => KNOWN_FILTERS.has(name)) ? filter : null;
+// The filters a stream dictionary names, or unresolved.
+function filtersOf(dictionary) {
+  const value = dictionary.get('Filter');
+  if (value === undefined) return [];
+  const names = typeof value?.name === 'string' ? [value.name]
+    : Array.isArray(value?.array) && value.array.every((item) => typeof item?.name === 'string') ? value.array.map((item) => item.name)
+      : unresolved();
+  if (!names.every((name) => KNOWN_FILTERS.has(name))) unresolved();
+  return names;
+}
+
+function pdfAuthor(dictionaries) {
+  return dictionaries.some((map) => map.has('Author'));
 }
 
 function pdf(bytes) {
   const text = LATIN1.decode(bytes);
   if (!text.startsWith('%PDF-')) return 'not-a-pdf';
+  // A conservative text check as well: any XMP packet, or an /Author name anywhere.
   const plain = pdfText(text);
   if (plain) return plain;
-  if (/\/Encrypt(?![A-Za-z0-9])/u.test(decodeNames(text))) return 'encrypted';
-  const streams = pdfStreams(text);
-  if (streams === null) return 'structure-unresolved';
-  if (streams.length > MAX_STREAMS) return 'too-many-streams';
-  for (const stream of streams) {
-    const filters = dictionaryFilters(stream.dictionary);
-    if (filters === null) return 'filter-unresolved';
-    const body = bytes.subarray(stream.start, stream.end);
-    if (filters.length === 0) {
-      const found = pdfText(LATIN1.decode(body));
+  try {
+    const { dictionaries, streams } = readPdf(text);
+    if (pdfAuthor(dictionaries)) return 'pdf-author';
+    if (dictionaries.some((map) => map.has('Encrypt'))) return 'encrypted';
+    if (streams.length > MAX_STREAMS) return 'too-many-streams';
+    for (const stream of streams) {
+      const filters = filtersOf(stream.dictionary);
+      const body = bytes.subarray(stream.start, stream.end);
+      let decoded;
+      if (filters.length === 0) decoded = body;
+      else if (filters.length > 1) return 'filter-chain';
+      else if (filters[0] === 'FlateDecode' || filters[0] === 'Fl') {
+        try { decoded = inflateSync(body, { maxOutputLength: MAX_INFLATE }); } catch { return 'stream-not-inspectable'; }
+      } else if (filters[0] === 'DCTDecode' || filters[0] === 'DCT') {
+        const embedded = jpeg(body);
+        if (embedded !== null) return embedded;
+        continue;
+      } else return 'stream-not-inspectable';
+      const content = LATIN1.decode(decoded);
+      const found = pdfText(content);
       if (found) return found;
-      continue;
+      // Objects packed into an object stream are read as objects too.
+      if (stream.dictionary.get('Type')?.name === 'ObjStm' && pdfAuthor(readPdf(content, { allowStreams: false }).dictionaries)) return 'pdf-author';
     }
-    if (filters.length > 1) return 'filter-chain';
-    if (filters[0] === 'FlateDecode' || filters[0] === 'Fl') {
-      let inflated;
-      try { inflated = inflateSync(body, { maxOutputLength: MAX_INFLATE }); } catch { return 'stream-not-inspectable'; }
-      const found = pdfText(LATIN1.decode(inflated));
-      if (found) return found;
-      continue;
-    }
-    if (filters[0] === 'DCTDecode' || filters[0] === 'DCT') {
-      const embedded = jpeg(body);
-      if (embedded !== null) return embedded;
-      continue;
-    }
-    return 'stream-not-inspectable';
+    return null;
+  } catch (error) {
+    if (error instanceof PdfUnresolved) return 'structure-unresolved';
+    throw error;
   }
-  return null;
 }
 
 function generic(bytes) {
