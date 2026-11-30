@@ -19,17 +19,23 @@
 //   status()                               -> plain status, never a credential
 //   saveCredential({ token, target, publicBaseUrl }) -> status (after one read-only check)
 //   describeTarget()                       -> { provider, target, publicBaseUrl } | null
-//   deploy({ siteDir, commit })            -> what went live
+//   deploy({ snapshot, commit, expectedBaseUrl, beforeActivate }) -> what went live
 //   current()                              -> the provider's live version
-//   rollback()                             -> re-activate the recorded previous version
+//   rollback({ target, expectedActive, restore }) -> re-activate exactly that recorded version
+//   reconcile()                            -> settle an activation whose answer was lost
 //   disconnect()
+//
+// Rollback history is journaled before every activation: public-state.json
+// gets `pending` (the version live before, the version about to go live)
+// first, then the activation runs, then `live` and `previous` are written.
+// A lost answer or a crash in between is settled by reconcile(), which asks
+// the provider which version is actually live.
 import { constants } from 'node:fs';
 import { lstat, mkdir, open, rename, unlink } from 'node:fs/promises';
 import { randomBytes } from 'node:crypto';
 import path from 'node:path';
 import { OwnerAlphaError, fail } from '../../errors.js';
-import { readArtifactFile } from '../../public-artifact.js';
-import { checkPublicArtifact } from './leak-check.js';
+import { checkPublicSnapshot } from './leak-check.js';
 import cloudflareWorkersAssets from './providers/cloudflare-workers-assets.js';
 
 export const PUBLIC_DEPLOY_PROVIDERS = new Map([[cloudflareWorkersAssets.name, cloudflareWorkersAssets]]);
@@ -43,7 +49,8 @@ export const PUBLIC_DEPLOY_CODES = Object.freeze(['public-deploy-not-connected',
   'leak-private-address', 'leak-localhost', 'leak-tailnet-name', 'leak-owner-origin', 'leak-owner-marker', 'leak-provenance-file',
   'leak-markdown-source', 'leak-dotfile', 'leak-file-type', 'leak-canonical-address', 'public-artifact-too-many-files',
   'public-artifact-too-large', 'public-artifact-file-too-large', 'public-artifact-not-regular', 'public-artifact-path-refused',
-  'public-artifact-missing', 'public-artifact-changed']);
+  'public-artifact-missing', 'public-artifact-changed', 'public-deploy-superseded', 'public-deploy-version-mismatch',
+  'leak-private-name', 'leak-unsafe-path', 'leak-file-metadata']);
 const RETRYABLE = new Set(['public-deploy-rate-limited', 'public-deploy-unavailable']);
 const RECONNECT = new Set(['public-deploy-unauthorized']);
 // At most three attempts within ten minutes: waits of 30 s and 2 min.
@@ -155,8 +162,15 @@ export async function createPublicDeploy({ directory, providerName, providers = 
     }
     return { token: provider.validateToken(stored.token), target: provider.validateTarget(stored.target), publicBaseUrl: stored.publicBaseUrl };
   }
-  const readState = async () => (await readPrivate(stateFile, uid)) ?? { v: 1, connection: 'not-connected', live: null, previous: null, lastAttempt: null };
+  const blank = () => ({ v: 2, connection: 'not-connected', live: null, previous: null, pending: null, lastAttempt: null });
+  const readState = async () => ({ ...blank(), ...((await readPrivate(stateFile, uid)) ?? {}) });
+  const save = (state) => writePrivate(stateFile, state);
   const client = (saved) => provider.create({ ...saved, http });
+  const required = async () => {
+    const saved = await credential();
+    if (saved === null) fail('public-deploy-not-connected', 'no public website is connected');
+    return saved;
+  };
 
   async function exclusive(task) {
     if (busy) fail('public-deploy-busy', 'a public deployment is already running for this site');
@@ -169,7 +183,7 @@ export async function createPublicDeploy({ directory, providerName, providers = 
       try { return { value: await task(), attempts: attempt }; }
       catch (error) {
         const code = publicDeployCode(error);
-        if (RECONNECT.has(code)) { state.connection = 'needs-new-token'; await writePrivate(stateFile, state); }
+        if (RECONNECT.has(code)) { state.connection = 'needs-new-token'; await save(state); }
         if (!RETRYABLE.has(code) || attempt > RETRY_DELAYS_MS.length) { error.attempts = attempt; throw error; }
         const hinted = Number(error?.details?.retryAfterSeconds) * 1000;
         await sleep(Number.isFinite(hinted) && hinted > 0 ? Math.min(hinted, MAX_RETRY_AFTER_MS) : RETRY_DELAYS_MS[attempt - 1]);
@@ -177,8 +191,28 @@ export async function createPublicDeploy({ directory, providerName, providers = 
     }
   }
 
-  async function confirmLive(publicBaseUrl, siteDir, files, previousFiles) {
-    const html = files.filter((file) => /\.html?$/u.test(file.path));
+  // A pending activation whose answer never came: the provider says which
+  // version is live, and the journal says what that means for history.
+  async function settle(state, provided) {
+    if (state.pending === null) return state;
+    const { value: active } = await withRetries(() => provided.current(), state);
+    const pending = state.pending;
+    if (active?.versionId === pending.intended.versionId) {
+      if (pending.kind === 'rollback') {
+        state.previous = pending.before;
+        state.live = { ...pending.intended, deployedAt: pending.at, confirmedAt: null, restored: true };
+      } else {
+        state.previous = pending.before ?? state.previous;
+        state.live = { ...pending.intended, deployedAt: pending.at, confirmedAt: null };
+      }
+    }
+    state.pending = null;
+    await save(state);
+    return state;
+  }
+
+  async function confirmLive(publicBaseUrl, frozen, previousFiles) {
+    const html = frozen.files.filter((file) => /\.html?$/u.test(file.path));
     const changed = html.filter((file) => previousFiles?.[file.path] !== file.sha256);
     const pages = (changed.length > 0 ? changed : html.filter((file) => /(^|\/)index\.html?$/u.test(file.path)).slice(0, 1).concat(html.slice(0, 1)))
       .slice(0, MAX_LIVE_PAGES);
@@ -193,8 +227,7 @@ export async function createPublicDeploy({ directory, providerName, providers = 
         let response;
         try { response = await http({ method: 'GET', url, headers: { 'cache-control': 'no-cache' } }); }
         catch (error) { last = publicDeployCode(error); ok = false; break; }
-        const expected = await readArtifactFile(siteDir, page.path);
-        if (response?.status !== 200 || !(response.body instanceof Uint8Array) || Buffer.compare(Buffer.from(response.body), expected) !== 0) {
+        if (response?.status !== 200 || !(response.body instanceof Uint8Array) || Buffer.compare(Buffer.from(response.body), frozen.read(page.path)) !== 0) {
           last = 'public-deploy-live-mismatch';
           ok = false;
           break;
@@ -204,6 +237,9 @@ export async function createPublicDeploy({ directory, providerName, providers = 
     }
     fail(last, 'the public website does not show the new pages yet');
   }
+
+  const describeVersion = (version) => (version === null ? null : { commit: version.commit ?? null, versionId: version.versionId,
+    artifactDigest: version.artifactDigest ?? null });
 
   const api = Object.freeze({
     provider: provider.name,
@@ -218,7 +254,8 @@ export async function createPublicDeploy({ directory, providerName, providers = 
         publicBaseUrl: saved?.publicBaseUrl ?? null,
         live: state.live === null ? null : { commit: state.live.commit, versionId: state.live.versionId, artifactDigest: state.live.artifactDigest,
           deployedAt: state.live.deployedAt, confirmedAt: state.live.confirmedAt ?? null, restored: state.live.restored === true },
-        previous: state.previous === null ? null : { commit: state.previous.commit, versionId: state.previous.versionId },
+        previous: describeVersion(state.previous),
+        activationUnconfirmed: state.pending !== null,
         lastAttempt: state.lastAttempt,
       });
     },
@@ -235,11 +272,9 @@ export async function createPublicDeploy({ directory, providerName, providers = 
         const previous = await credential().catch(() => null);
         await writePrivate(credentialFile, { v: 1, provider: provider.name, ...saved, savedAt: now() });
         const state = await readState();
-        // A different target starts a new history; the same target keeps it.
         const sameTarget = previous !== null && JSON.stringify(previous.target) === JSON.stringify(saved.target)
           && previous.publicBaseUrl === saved.publicBaseUrl;
-        await writePrivate(stateFile, sameTarget ? { ...state, connection: 'connected' }
-          : { v: 1, connection: 'connected', live: null, previous: null, lastAttempt: null });
+        await save(sameTarget ? { ...state, connection: 'connected' } : { ...blank(), connection: 'connected' });
         return api.status();
       });
     },
@@ -247,78 +282,123 @@ export async function createPublicDeploy({ directory, providerName, providers = 
       return exclusive(async () => {
         await unlink(credentialFile).catch((error) => { if (error?.code !== 'ENOENT') throw error; });
         const state = await readState();
-        await writePrivate(stateFile, { ...state, connection: 'not-connected' });
+        await save({ ...state, connection: 'not-connected' });
         return {};
       });
     },
     async current() {
-      const saved = await credential();
-      if (saved === null) fail('public-deploy-not-connected', 'no public website is connected');
-      return client(saved).current();
+      return client(await required()).current();
     },
-    /**
-     * Leak-check the exact bytes, deploy, then check the changed pages are
-     * live. siteDir: the public build; commit: the approved, pushed commit;
-     * expectedBaseUrl: the site's public address from its own config.
-     */
-    async deploy({ siteDir, commit, expectedBaseUrl, expectedArtifactDigest = null }) {
+    /** Settle a journaled activation (on start, and before every deploy or rollback). */
+    async reconcile() {
       return exclusive(async () => {
         const saved = await credential();
-        if (saved === null) fail('public-deploy-not-connected', 'no public website is connected');
+        if (saved === null) return api.status();
+        await settle(await readState(), client(saved));
+        return api.status();
+      });
+    },
+    /**
+     * snapshot: [{ path, bytes }] the publisher rendered itself. It is frozen,
+     * leak-checked, uploaded and live-checked as one set of bytes.
+     * beforeActivate(): rechecked just before the version goes live (a newer
+     * commit, for example, throws and nothing is activated).
+     */
+    async deploy({ snapshot, commit, expectedBaseUrl, beforeActivate = async () => {} }) {
+      return exclusive(async () => {
+        const saved = await required();
         if (expectedBaseUrl !== saved.publicBaseUrl) fail('public-deploy-address-mismatch', 'the connected public address is not this site\'s address');
-        const state = await readState();
+        let state = await readState();
         const attemptAt = now();
-        const record = async (lastAttempt) => { state.lastAttempt = lastAttempt; await writePrivate(stateFile, state); };
+        let attempts = 1;
+        let artifactDigest = null;
         try {
-          const { files, artifactDigest } = await checkPublicArtifact(siteDir, { publicBaseUrl: saved.publicBaseUrl,
-            ownerOrigins: policy.ownerOrigins ?? [], tailnetSuffixes: policy.tailnetSuffixes ?? [] });
-          // The bytes read now must be the bytes the node described.
-          if (expectedArtifactDigest !== null && expectedArtifactDigest !== artifactDigest) {
-            fail('public-artifact-changed', 'the public build changed after it was described');
-          }
+          const frozen = checkPublicSnapshot(snapshot, { publicBaseUrl: saved.publicBaseUrl, ownerOrigins: policy.ownerOrigins ?? [],
+            tailnetSuffixes: policy.tailnetSuffixes ?? [] });
+          artifactDigest = frozen.artifactDigest;
+          const files = Object.fromEntries(frozen.files.map((file) => [file.path, file.sha256]));
           const provided = client(saved);
-          const { value: deployed, attempts } = await withRetries(() => provided.deploy({ files, commit, artifactDigest,
-            readFile: (relativePath) => readArtifactFile(siteDir, relativePath) }), state);
-          const deployedAt = now();
-          const previousFiles = state.live?.files ?? null;
-          const confirmed = await confirmLive(saved.publicBaseUrl, siteDir, files, previousFiles);
-          const live = { commit, versionId: deployed.versionId, deploymentId: deployed.deploymentId, artifactDigest, deployedAt,
-            confirmedAt: now(), files: Object.fromEntries(files.map((file) => [file.path, file.sha256])) };
-          const previousVersionId = deployed.previousVersionId ?? state.live?.versionId ?? null;
-          if (!deployed.reused && previousVersionId !== null && previousVersionId !== deployed.versionId) {
-            state.previous = { commit: state.live?.versionId === previousVersionId ? state.live.commit : null, versionId: previousVersionId,
-              artifactDigest: state.live?.versionId === previousVersionId ? state.live.artifactDigest : null,
-              files: state.live?.versionId === previousVersionId ? state.live.files : null };
+          state = await settle(state, provided);
+          const { value: active } = await withRetries(() => provided.current(), state);
+          const recorded = (version) => (version === null ? null
+            : state.live?.versionId === version.versionId ? state.live
+              : state.previous?.versionId === version.versionId ? state.previous : { versionId: version.versionId, commit: version.commit ?? null });
+          let versionId;
+          let uploaded = 0;
+          let reused = false;
+          if (provided.matches(active, commit, artifactDigest)) {
+            // Already live (a retry after a lost answer): keep the history as it is.
+            versionId = active.versionId;
+            reused = true;
+            await beforeActivate();
+            if (state.live?.versionId !== versionId) {
+              if (state.live !== null) state.previous = state.live;
+              state.live = { commit, versionId, artifactDigest, files, deployedAt: now(), confirmedAt: null };
+              await save(state);
+            }
+          } else {
+            const result = await withRetries(() => provided.upload({ files: frozen.files, readFile: (relativePath) => frozen.read(relativePath),
+              commit, artifactDigest }), state);
+            attempts = result.attempts;
+            versionId = result.value.versionId;
+            uploaded = result.value.uploaded;
+            // Journal first: what was live and what is about to be, before activating.
+            state.pending = { kind: 'deploy', at: now(), before: recorded(active),
+              intended: { commit, versionId, artifactDigest, files } };
+            await save(state);
+            await beforeActivate();
+            await withRetries(() => provided.activate(versionId, result.value.message), state);
+            state.previous = state.pending.before ?? state.previous;
+            state.live = { ...state.pending.intended, deployedAt: now(), confirmedAt: null };
+            state.pending = null;
+            state.connection = 'connected';
+            await save(state);
           }
-          state.live = live;
-          state.connection = 'connected';
-          await record({ commit, artifactDigest, state: 'public-live', at: attemptAt, attempts, code: null });
-          return Object.freeze({ state: 'public-live', commit, versionId: live.versionId, deploymentId: live.deploymentId,
-            previousVersionId: state.previous?.versionId ?? null, artifactDigest, reused: deployed.reused === true,
-            uploaded: deployed.uploaded ?? null, confirmedPages: confirmed, attempts });
+          const previousFiles = state.previous?.files ?? null;
+          const confirmed = await confirmLive(saved.publicBaseUrl, frozen, previousFiles);
+          state.live.confirmedAt = now();
+          state.lastAttempt = { commit, artifactDigest, state: 'public-live', at: attemptAt, attempts, code: null };
+          await save(state);
+          return Object.freeze({ state: 'public-live', commit, versionId, previousVersionId: state.previous?.versionId ?? null, artifactDigest,
+            reused, uploaded, confirmedPages: confirmed, attempts });
         } catch (error) {
           const code = publicDeployCode(error);
-          await record({ commit, artifactDigest: null, state: 'public-deploy-failed', at: attemptAt, attempts: error?.attempts ?? 1, code })
-            .catch(() => {});
+          // A pending journal entry stays: reconcile() settles it against the provider.
+          state.lastAttempt = { commit, artifactDigest, state: 'public-deploy-failed', at: attemptAt, attempts: error?.attempts ?? attempts, code };
+          await save(state).catch(() => {});
           throw error instanceof OwnerAlphaError && PUBLIC_DEPLOY_CODES.includes(error.code) ? error
             : new OwnerAlphaError('public-deploy-failed', 'the public website was not updated');
         }
       });
     },
-    /** Re-activate the recorded previous version without re-uploading anything. */
-    async rollback() {
+    /**
+     * Re-activate exactly one recorded version. The request names the target,
+     * the version expected to be live now and the version to restore; any
+     * difference (a deploy happened since it was signed) refuses it.
+     */
+    async rollback({ target, expectedActive, restore }) {
       return exclusive(async () => {
-        const saved = await credential();
-        if (saved === null) fail('public-deploy-not-connected', 'no public website is connected');
-        const state = await readState();
+        const saved = await required();
+        if (JSON.stringify(provider.validateTarget(target)) !== JSON.stringify(saved.target)) {
+          fail('public-deploy-version-mismatch', 'that restore was for another public website');
+        }
+        let state = await readState();
+        const provided = client(saved);
+        state = await settle(state, provided);
         if (state.previous === null) fail('public-deploy-no-previous', 'there is no earlier public version to restore');
-        const { value: restored } = await withRetries(() => client(saved).rollback(state.previous.versionId), state);
-        const live = state.live;
-        state.live = { ...state.previous, deploymentId: restored.deploymentId, deployedAt: now(), confirmedAt: null, restored: true };
-        state.previous = live;
+        const { value: active } = await withRetries(() => provided.current(), state);
+        if (active?.versionId !== expectedActive || state.live?.versionId !== expectedActive || state.previous.versionId !== restore) {
+          fail('public-deploy-version-mismatch', 'the public website changed since this restore was asked for');
+        }
+        state.pending = { kind: 'rollback', at: now(), before: state.live, intended: state.previous };
+        await save(state);
+        await withRetries(() => provided.activate(restore, 'cyberbaser rollback'), state);
+        state.live = { ...state.pending.intended, deployedAt: now(), confirmedAt: null, restored: true };
+        state.previous = state.pending.before;
+        state.pending = null;
         state.lastAttempt = { commit: state.live.commit, artifactDigest: state.live.artifactDigest, state: 'public-restored', at: now(),
           attempts: 1, code: null };
-        await writePrivate(stateFile, state);
+        await save(state);
         return api.status();
       });
     },

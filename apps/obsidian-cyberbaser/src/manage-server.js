@@ -137,8 +137,9 @@ export class ManageServerModal extends Modal {
     const address = field('Public address', { maxlength: '200', placeholder: 'https://example.com/', value: pub.publicBaseUrl ?? '', required: '' });
     const token = field('API token', { type: 'password', maxlength: '200', required: '' });
     const help = form.createEl('p', { cls: 'cyberbaser-muted' });
-    help.appendText('Create an account API token with one permission, Workers Scripts: Edit, on ');
-    help.createEl('a', { text: "Cloudflare's API tokens page", href: 'https://dash.cloudflare.com/profile/api-tokens' });
+    help.appendText('Create an account-owned API token (Manage Account, then Account API Tokens) with one permission, Workers Scripts: Edit. ');
+    help.createEl('a', { text: 'How to create an account-owned token',
+      href: 'https://developers.cloudflare.com/fundamentals/api/get-started/account-owned-tokens/' });
     help.appendText('. Cloudflare cannot limit a token to one Worker, so it can change other Workers in that account.');
     this.button(form, pub.connection === 'connected' ? 'Replace token' : 'Connect', async (tap) => {
       const value = token.value;
@@ -150,7 +151,7 @@ export class ManageServerModal extends Modal {
     const more = contentEl.createDiv({ cls: 'cyberbaser-actions' });
     if (pub.hasPrevious) {
       this.button(more, 'Restore previous version', async (tap) => {
-        await this.server.restorePublicWebsite(site.slug, tap);
+        await this.server.restorePublicWebsite(site.slug, pub, tap);
         await this.showSites('The previous public version is live again.');
       });
     }

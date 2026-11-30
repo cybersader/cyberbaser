@@ -20,6 +20,7 @@ export function createFakeCloudflare({ accountId = 'a'.repeat(32), scripts = ['c
   const deployments = new Map(scripts.map((name) => [name, []]));
   const faults = [];
   const calls = [];
+  const hooks = { dropAfter: null, omitCompletion: false, pauseUpload: null };
   let serial = 0;
   const id = (prefix) => `${prefix}${String(++serial).padStart(8, '0')}`;
   const versionId = () => createHash('sha256').update(`version-${++serial}`).digest('hex').slice(0, 32);
@@ -42,6 +43,7 @@ export function createFakeCloudflare({ accountId = 'a'.repeat(32), scripts = ['c
       if (session.pending.size > 0) return json(202, { success: true, errors: [], result: {} });
       const completion = id('completion-');
       completions.set(completion, session.manifest);
+      if (hooks.omitCompletion) { hooks.omitCompletion = false; return json(201, { success: true, errors: [], result: {} }); }
       return json(201, { success: true, errors: [], result: { jwt: completion } });
     }
     if (auth !== `Bearer ${token}`) return problem(401, 10000);
@@ -112,7 +114,21 @@ export function createFakeCloudflare({ accountId = 'a'.repeat(32), scripts = ['c
     if (fault?.oversize) return { status: 200, headers: {}, body: new Uint8Array(2 * 1024 * 1024) };
     if (fault?.network) throw Object.assign(new Error('network'), { code: 'ECONNRESET' });
     const url = new URL(request.url);
-    if (request.url.startsWith(API)) return api(request, url);
+    if (hooks.pauseUpload && request.method === 'POST' && url.pathname.endsWith('/workers/assets/upload')) {
+      const pause = hooks.pauseUpload;
+      hooks.pauseUpload = null;
+      pause.arrived();
+      await pause.released;
+    }
+    if (request.url.startsWith(API)) {
+      const drop = hooks.dropAfter;
+      if (drop && request.method === drop.method && drop.pattern.test(url.pathname)) {
+        hooks.dropAfter = drop.count > 1 ? { ...drop, count: drop.count - 1 } : null;
+        await api(request, url);
+        throw new Error('connection reset after the change was applied');
+      }
+      return api(request, url);
+    }
     if (request.url.startsWith(publicBaseUrl)) return site(url);
     throw new Error(`unexpected request ${request.url}`);
   }
@@ -127,6 +143,19 @@ export function createFakeCloudflare({ accountId = 'a'.repeat(32), scripts = ['c
     fail(status, count = 1, headers = {}) { for (let i = 0; i < count; i += 1) faults.push({ status, headers }); },
     oversize() { faults.push({ oversize: true }); },
     networkDown(count = 1) { for (let i = 0; i < count; i += 1) faults.push({ network: true }); },
+    /** The next `count` matching requests take effect, but the answer is lost. */
+    dropAnswer(method, pattern, count = 1) { hooks.dropAfter = { method, pattern, count }; },
+    /** The upload completes with status 201 but no completion token. */
+    omitCompletion() { hooks.omitCompletion = true; },
+    /** Hold the next bucket upload until released. */
+    pauseUpload() {
+      let arrived;
+      let release;
+      const reached = new Promise((resolve) => { arrived = resolve; });
+      const released = new Promise((resolve) => { release = resolve; });
+      hooks.pauseUpload = { arrived, released };
+      return { reached, release };
+    },
     // Counts the conformance suite reads.
     versionCount: () => versions.size,
     uploadedCount: () => assets.size,

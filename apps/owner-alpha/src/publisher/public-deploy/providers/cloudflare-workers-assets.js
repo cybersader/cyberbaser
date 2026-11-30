@@ -2,15 +2,17 @@
 // (design/public-deployment.mdx). Plain REST calls through an injected HTTP
 // client; no wrangler, no CLI configuration read from any directory.
 //
-// Deploy, for one already-existing assets-only Worker:
-//   1. POST .../workers/scripts/:script/assets-upload-session with the full
-//      manifest (path, 32-hex hash, size);
-//   2. upload only the buckets Cloudflare asks for, with the session token;
-//   3. POST .../workers/scripts/:script/versions with the completion token and
-//      the assets config, annotated with the commit and artifact digest;
-//   4. POST .../workers/scripts/:script/deployments: that version at 100%.
-// Rollback re-deploys a kept version; nothing is uploaded again.
-//
+// Deploy, for one already-existing assets-only Worker
+// (https://developers.cloudflare.com/workers/static-assets/direct-upload/):
+//   1. upload(): POST .../workers/scripts/:script/assets-upload-session with
+//      the full manifest (path, 32-hex hash, size); upload only the buckets
+//      Cloudflare asks for, with the session token; require the completion
+//      token (status 201 with a jwt; with no buckets the session token is the
+//      completion token); POST .../workers/scripts/:script/versions with it
+//      and the assets config, annotated with the commit and artifact digest.
+//   2. activate(): POST .../workers/scripts/:script/deployments, that version
+//      at 100%. The service journals history before calling it.
+// Restoring a kept version is activate() again; nothing is uploaded.
 // The token needs exactly Workers Scripts: Edit on the one account. It is
 // never created, listed or returned here, and the provider never creates a
 // Worker or a route: a missing script is a refusal.
@@ -148,22 +150,24 @@ export function create({ token, target, publicBaseUrl, http }) {
       return { ok: true };
     },
     current,
+    /** True when a version's note names exactly this commit and artifact. */
+    matches(version, commit, artifactDigest) {
+      return version !== null && version !== undefined && version.commit === commit
+        && `${MESSAGE_PREFIX}${version.commit} ${version.artifactDigestPrefix}` === versionMessage(commit, artifactDigest);
+    },
     /**
-     * files: [{ path, size, sha256 }] in the artifact; readFile(path) -> bytes.
-     * Idempotent: when the live version already carries this commit and
-     * artifact, nothing is uploaded and no version is made.
+     * Upload the artifact and make a version, without activating it.
+     * files: [{ path, size, sha256 }]; readFile(path) -> the snapshot's bytes.
+     * Unchanged files are not uploaded again (Cloudflare leaves them out of
+     * the buckets). After any upload Cloudflare must return the completion
+     * token (status 201 with a jwt); without it nothing is made.
      */
-    async deploy({ files, readFile, commit, artifactDigest }) {
-      // Null: the Worker exists (verify checked) but has never been deployed.
-      const before = await current();
+    async upload({ files, readFile, commit, artifactDigest }) {
       const message = versionMessage(commit, artifactDigest);
-      if (before !== null && before.commit === commit && `${MESSAGE_PREFIX}${before.commit} ${before.artifactDigestPrefix}` === message) {
-        return Object.freeze({ versionId: before.versionId, deploymentId: before.deploymentId, previousVersionId: null, reused: true, uploaded: 0 });
-      }
       const manifest = {};
       const byHash = new Map();
       for (const file of files) {
-        const bytes = await readFile(file.path);
+        const bytes = readFile(file.path);
         const hash = assetHash(bytes, file.path);
         manifest[`/${file.path}`] = { hash, size: bytes.length };
         if (!byHash.has(hash)) byHash.set(hash, file.path);
@@ -171,20 +175,29 @@ export function create({ token, target, publicBaseUrl, http }) {
       const session = await call('POST', `${script}/assets-upload-session`, json({ manifest }));
       if (typeof session?.jwt !== 'string' || session.jwt.length === 0) fail('public-deploy-response-invalid', 'Cloudflare gave no upload session');
       const buckets = Array.isArray(session.buckets) ? session.buckets : [];
-      let completion = session.jwt;
+      // No buckets: everything is already uploaded and the session token is the completion token.
+      let completion = buckets.length === 0 ? session.jwt : null;
       let uploaded = 0;
       for (const bucket of buckets) {
         if (!Array.isArray(bucket) || bucket.some((hash) => !byHash.has(hash))) fail('public-deploy-response-invalid', 'Cloudflare asked for a file it was not offered');
         const form = new FormData();
         for (const hash of bucket) {
           const relativePath = byHash.get(hash);
-          const bytes = await readFile(relativePath);
-          form.append(hash, new Blob([Buffer.from(bytes).toString('base64')], { type: TYPES[extensionOf(relativePath)] ?? 'application/octet-stream' }), hash);
+          form.append(hash, new Blob([readFile(relativePath).toString('base64')], { type: TYPES[extensionOf(relativePath)] ?? 'application/octet-stream' }), hash);
           uploaded += 1;
         }
-        const result = await call('POST', `${account}/workers/assets/upload?base64=true`, { body: form, bearer: session.jwt });
-        if (typeof result?.jwt === 'string' && result.jwt.length > 0) completion = result.jwt;
+        const response = await http({ method: 'POST', url: `${account}/workers/assets/upload?base64=true`,
+          headers: { authorization: `Bearer ${session.jwt}` }, body: form }).catch((error) => {
+          if (error instanceof OwnerAlphaError) throw error;
+          fail('public-deploy-unavailable', 'Cloudflare could not be reached');
+        });
+        const result = envelope(response);
+        if (response.status === 201) {
+          if (typeof result?.jwt !== 'string' || result.jwt.length === 0) fail('public-deploy-response-invalid', 'Cloudflare finished the upload without a completion token');
+          completion = result.jwt;
+        }
       }
+      if (completion === null) fail('public-deploy-response-invalid', 'Cloudflare did not confirm the upload was complete');
       const metadata = { compatibility_date: COMPATIBILITY_DATE, assets: { jwt: completion, config: ASSETS_CONFIG },
         annotations: { 'workers/message': message } };
       const form = new FormData();
@@ -192,13 +205,11 @@ export function create({ token, target, publicBaseUrl, http }) {
       const version = await call('POST', `${script}/versions`, { body: form });
       const versionId = version?.id;
       if (typeof versionId !== 'string' || !VERSION.test(versionId)) fail('public-deploy-response-invalid', 'Cloudflare made no version');
-      const deploymentId = await activate(versionId, message);
-      return Object.freeze({ versionId, deploymentId, previousVersionId: before?.versionId ?? null, reused: false, uploaded });
+      return Object.freeze({ versionId, uploaded, message });
     },
-    /** Re-activate a kept version. Nothing is uploaded. */
-    async rollback(versionId) {
-      const deploymentId = await activate(versionId, `${MESSAGE_PREFIX}rollback`);
-      return Object.freeze({ versionId, deploymentId });
+    /** Make one existing version live at 100%. Idempotent. */
+    async activate(versionId, message = `${MESSAGE_PREFIX}activate`) {
+      return Object.freeze({ versionId, deploymentId: await activate(versionId, message) });
     },
   });
 }

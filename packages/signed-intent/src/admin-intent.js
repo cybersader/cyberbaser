@@ -24,6 +24,9 @@ export const PUBLIC_DEPLOY_SEAL_DOMAIN = 'cyberbaser.public-deploy-credential.v1
 const PROVIDER = /^[a-z][a-z0-9-]{0,63}$/u;
 const TARGET_KEY = /^[A-Za-z][A-Za-z0-9]{0,31}$/u;
 const TARGET_VALUE = /^[A-Za-z0-9._-]{1,128}$/u;
+const VERSION = /^[0-9a-f-]{8,64}$/u;
+const validTarget = (target) => plain(target) && Object.keys(target).length >= 1 && Object.keys(target).length <= 4
+  && Object.entries(target).every(([key, value]) => TARGET_KEY.test(key) && typeof value === 'string' && TARGET_VALUE.test(value));
 const PUBLIC_BASE = /^https:\/\/[a-z0-9.-]+(?::\d+)?\/(?:[^\s?#<>"]*\/)?$/u;
 
 const HEX32 = /^[0-9a-f]{64}$/u;
@@ -72,8 +75,7 @@ function validSubject(kind, subject) {
       if (!exactKeys(subject, ['site', 'provider', 'target', 'publicBaseUrl', 'sealTo', 'sealed'])
         || typeof subject.site !== 'string' || !SLUG.test(subject.site)
         || typeof subject.provider !== 'string' || !PROVIDER.test(subject.provider)
-        || !plain(subject.target) || Object.keys(subject.target).length < 1 || Object.keys(subject.target).length > 4
-        || Object.entries(subject.target).some(([key, value]) => !TARGET_KEY.test(key) || typeof value !== 'string' || !TARGET_VALUE.test(value))
+        || !validTarget(subject.target)
         || typeof subject.publicBaseUrl !== 'string' || subject.publicBaseUrl.length > 200 || !PUBLIC_BASE.test(subject.publicBaseUrl)) return false;
       const point = fromB64url(subject.sealTo, 65);
       if (point === null || point[0] !== 4 || !exactKeys(subject.sealed, ['epk', 'iv', 'data'])) return false;
@@ -81,8 +83,14 @@ function validSubject(kind, subject) {
       const data = fromB64url(subject.sealed.data);
       return epk !== null && fromB64url(subject.sealed.iv, 12) !== null && data !== null && data.length >= 17 && data.length <= 1024;
     }
-    case 'public-deploy-disconnect':
-    case 'public-deploy-rollback': return exactKeys(subject, ['site']) && typeof subject.site === 'string' && SLUG.test(subject.site);
+    case 'public-deploy-disconnect': return exactKeys(subject, ['site']) && typeof subject.site === 'string' && SLUG.test(subject.site);
+    // A restore names exactly what it changes: the target, the version that
+    // must be live now, and the version to make live. If a deploy happened
+    // since it was signed, the gatekeeper refuses it.
+    case 'public-deploy-rollback': return exactKeys(subject, ['site', 'target', 'expectedActive', 'restore'])
+      && typeof subject.site === 'string' && SLUG.test(subject.site) && validTarget(subject.target)
+      && typeof subject.expectedActive === 'string' && VERSION.test(subject.expectedActive)
+      && typeof subject.restore === 'string' && VERSION.test(subject.restore) && subject.restore !== subject.expectedActive;
     default: return false;
   }
 }
