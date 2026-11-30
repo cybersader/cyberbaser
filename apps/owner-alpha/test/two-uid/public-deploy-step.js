@@ -29,6 +29,13 @@ mkdir -p "$out/pub"
 printf '<!doctype html><html><body><a href="/pub/Page">Page</a></body></html>' > "$out/index.html"
 printf '<!doctype html><html><body>%s</body></html>' "$(cat "$content/pub/Page.md")" > "$out/pub/Page.html"
 printf 'mode=%s origin=%s uid=%s' "\${CYBERBASER_EDIT_LINK_MODE:-}" "\${CYBERBASER_OWNER_ORIGIN:-}" "$(id -u)" > "$PWD/build-env.txt"
+# A hostile renderer: try to read what the publisher holds, from inside.
+probe() { if cat "$1" > /dev/null 2>&1; then echo read; else echo denied; fi; }
+{ echo "credential=$(probe /mnt/publisher/deploy/credential.json)"
+  echo "seed=$(probe /mnt/publisher/seed)"
+  echo "pin=$(probe /mnt/publisher/renderer-pin.json)"
+  echo "home=$(if ls /mnt/publisher > /dev/null 2>&1; then echo listed; else echo denied; fi)"
+  echo "uid=$(id -u)"; } > "$out/probe.txt"
 `;
 
 const say = (value) => process.stdout.write(`${JSON.stringify(value)}\n`);
@@ -69,7 +76,11 @@ async function main(step) {
     const renderer = path.join(PUBLISHER, 'renderer');
     await mkdir(renderer, { mode: 0o700 });
     await writeFile(path.join(renderer, 'build'), BUILD, { mode: 0o700 });
-    await writeFile(path.join(SHARED, 'renderer-digest'), await rendererTreeDigest(renderer), { mode: 0o640 });
+    const digest = await rendererTreeDigest(renderer);
+    await writeFile(path.join(SHARED, 'renderer-digest'), digest, { mode: 0o640 });
+    // The administrator's renderer pin, held by the publisher (stand-in for "Add renderer").
+    await writeFile(path.join(PUBLISHER, 'renderer-pin.json'), JSON.stringify({ v: 1, name: 'cyberchief', directory: renderer,
+      quartzCommit: PINNED_QUARTZ_COMMIT, digest }), { mode: 0o600 });
     say({ step, commit });
     return;
   }
@@ -107,6 +118,12 @@ async function main(step) {
       result: { status: 'pushed', commit, remoteRef: commit, branch: cfg.repository.branch, remote: cfg.repository.remote.name,
         publisherReceiptBase64: Buffer.from(JSON.stringify({ body, signature: signStatement(body, seed) })).toString('base64') } },
       { maxBytes: cfg.limits.maxArtifactBytes });
+    // The public website is connected, so this push is authorized for it, here.
+    const fake = createFakeCloudflare({ publicBaseUrl: cfg.live.baseUrl });
+    const service = await createPublicDeploy({ directory: path.join(PUBLISHER, 'deploy'), providerName: cloudflare.name, http: fake.http,
+      sleep: async () => {}, liveDelayMs: 0 });
+    await service.saveCredential({ token: fake.token, target: fake.target, publicBaseUrl: cfg.live.baseUrl });
+    await service.authorizePush({ jobId: JOB, commit, policyRevision: computePolicyRevision(cfg) });
     say({ step, uid: process.getuid() });
     return;
   }
@@ -128,14 +145,25 @@ async function main(step) {
     const fake = createFakeCloudflare({ publicBaseUrl: cfg.live.baseUrl });
     const directory = path.join(PUBLISHER, 'deploy');
     const service = await createPublicDeploy({ directory, providerName: cloudflare.name, http: fake.http, sleep: async () => {}, liveDelayMs: 0 });
-    await service.saveCredential({ token: fake.token, target: fake.target, publicBaseUrl: cfg.live.baseUrl });
     const mirror = { head: async () => ({ branch: cfg.repository.branch, head: git(PUBLISHER, '--git-dir', 'mirror.git', 'rev-parse', `refs/heads/${cfg.repository.branch}`) }) };
     const deployJob = createPublicJobDeployer({ config: cfg, context, service, mirror, ownerKeys: { publisher },
-      workDirectory: path.join(PUBLISHER, 'public-build'), render: createConfiguredRenderer(cfg.renderer, { launcher: '/opt/bun/render-offline' }) });
+      workDirectory: path.join(PUBLISHER, 'public-build'), rendererPinFile: path.join(PUBLISHER, 'renderer-pin.json') });
     const live = await deployJob(JOB);
+    // Control: the same renderer as an owner build, where read confinement is
+    // not forced, can read the credential. So the denial above is the
+    // confinement's doing, not file modes.
+    const control = path.join(PUBLISHER, 'control');
+    await mkdir(path.join(control, 'content', 'pub'), { recursive: true, mode: 0o700 });
+    await writeFile(path.join(control, 'content', 'pub', 'Page.md'), '# x\n');
+    const pin = JSON.parse(await readFile(path.join(PUBLISHER, 'renderer-pin.json'), 'utf8'));
+    const ownerBuild = createConfiguredRenderer({ name: pin.name, directory: pin.directory, quartzCommit: pin.quartzCommit, fingerprint: ['build'], digest: pin.digest });
+    await ownerBuild({ contentDir: path.join(control, 'content'), outputDir: path.join(control, 'out', 'site'), outputWriteRoot: path.join(control, 'out'),
+      workspaceDir: path.join(control, 'workspace'), ownerOrigin: 'http://127.0.0.1:4317' });
+    const controlProbe = await readFile(path.join(control, 'out', 'site', 'probe.txt'), 'utf8');
     const deployStat = await stat(directory);
     const credentialStat = await stat(path.join(directory, 'credential.json'));
     say({ step, uid: process.getuid(), state: live.state, commit: live.commit, page: Buffer.from(fake.serve('/pub/Page').body).toString(),
+      probe: Buffer.from(fake.serve('/probe.txt').body).toString(), controlProbe,
       deployMode: deployStat.mode & 0o777, deployUid: deployStat.uid, credentialMode: credentialStat.mode & 0o777,
       scratchLeft: (await readdir(path.join(PUBLISHER, 'public-build'))).length });
     return;

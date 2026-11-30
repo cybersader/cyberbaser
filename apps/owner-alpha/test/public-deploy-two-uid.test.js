@@ -1,7 +1,8 @@
 // The public deploy with the real two-account layout (test/two-uid/): the
 // node writes the job records, the publisher (another uid, sharing only the
 // job store's group) renders the approved commit from its own mirror with the
-// pinned renderer under render isolation, and deploys it to a fake Cloudflare.
+// renderer named in its own pin file under mandatory read confinement, and
+// deploys it to a fake Cloudflare. A hostile build script probes what it can read.
 // The node cannot read the publisher's credential or home. Runs in a private
 // user namespace with several mapped uids; skipped where the host cannot.
 import { expect, test } from 'bun:test';
@@ -24,6 +25,11 @@ test.skipIf(!capable)('node and publisher as two accounts: the publisher builds 
   const deployed = step('publisher-deploy');
   expect(deployed).toMatchObject({ uid: 1002, state: 'public-live', commit: step('mirror').commit, deployUid: 1002, scratchLeft: 0 });
   expect(deployed.page).toContain('Approved words.');
+  // From inside the public renderer (same uid as the publisher): nothing the
+  // publisher holds is readable. The control build without forced confinement
+  // can read it, so the denial is the confinement's doing.
+  expect(deployed.probe).toBe('credential=denied\nseed=denied\npin=denied\nhome=denied\nuid=0\n');
+  expect(deployed.controlProbe).toContain('credential=read');
   // The credential directory and file stay private to the publisher.
   expect(deployed.deployMode).toBe(0o700);
   expect(deployed.credentialMode).toBe(0o600);

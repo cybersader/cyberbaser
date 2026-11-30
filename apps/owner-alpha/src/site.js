@@ -19,7 +19,7 @@ import { computePolicyRevision, validateOwnerAlphaConfig } from './config.js';
 import { fail, OwnerAlphaError } from './errors.js';
 import { canonicalJson, deepFreeze, isPlainObject } from './json.js';
 import { renderPinnedQuartz } from './quartz-renderer.js';
-import { copySiteOutput, snapshotSiteOutput } from './site-files.js';
+import { PUBLIC_CAPTURE_LIMITS, copySiteOutput, snapshotSiteOutput } from './site-files.js';
 import { assertRendererDirectory, createConfiguredRenderer, rendererIdentity } from './renderer-slot.js';
 import { assertCheckoutReady } from './source.js';
 import {
@@ -1109,7 +1109,7 @@ export const PUBLIC_SITE_ARTIFACT_TYPE = 'cyberbaser-public-site';
  * isolation, then read once, descriptor-relative and without following links,
  * into an in-memory snapshot. Returns { renderer, files: [{ path, bytes }] }.
  */
-export async function renderPublicSnapshot({ config: configInput, sourceRoot, workRoot, render = null } = {}, dependencyOverrides = {}) {
+export async function renderPublicSnapshot({ config: configInput, sourceRoot, workRoot, render = null, byteBudget = null } = {}, dependencyOverrides = {}) {
   const config = validateOwnerAlphaConfig(configInput);
   const expectedRenderer = rendererIdentity(config);
   const source = await exactExistingDirectory(sourceRoot, 'public sourceRoot');
@@ -1122,11 +1122,17 @@ export async function renderPublicSnapshot({ config: configInput, sourceRoot, wo
     if (error instanceof OwnerAlphaError) throw error;
     if (error?.code !== 'ENOENT') throw error;
   }
-  const renderer = render ?? dependencyOverrides.renderPinnedQuartz
-    ?? (config.renderer ? createConfiguredRenderer(config.renderer) : renderPinnedQuartz);
+  // Only a renderer pinned by digest renders a public build (renderer-slot.js
+  // also refuses one without a pin and confines its reads).
+  if (render === null && dependencyOverrides.renderPinnedQuartz === undefined && !config.renderer?.digest) {
+    fail('renderer-pin-missing', 'a public build needs a renderer pinned by digest');
+  }
+  const renderer = render ?? dependencyOverrides.renderPinnedQuartz ?? createConfiguredRenderer(config.renderer);
   await mkdir(work, { mode: 0o700 });
-  const projectionRoot = path.join(work, 'projection');
   const rendererWorkspace = path.join(work, 'renderer-workspace');
+  // Inside the renderer's workspace: under read confinement that is the only
+  // place (besides the system and the code) it may read.
+  const projectionRoot = path.join(rendererWorkspace, 'projection');
   const stagingRoot = path.join(work, 'renderer-handoff');
   const stagingSite = path.join(stagingRoot, 'site');
   await mkdir(rendererWorkspace, { mode: 0o700 });
@@ -1158,7 +1164,7 @@ export async function renderPublicSnapshot({ config: configInput, sourceRoot, wo
     || (rendered.outputDir !== undefined && path.resolve(rendered.outputDir) !== stagingSite)) {
     fail('site-renderer-identity-mismatch', 'renderer result did not prove a public build by the configured renderer');
   }
-  const files = await snapshotSiteOutput(stagingSite);
+  const files = await snapshotSiteOutput(stagingSite, { ...PUBLIC_CAPTURE_LIMITS, ...(byteBudget === null ? {} : { bytes: byteBudget }) });
   if (!files.some((file) => /\.html?$/iu.test(file.path))) fail('site-html-baseline-missing', 'the public build has no page');
   // Not deep-frozen: Buffers cannot be. The deploy service copies the bytes.
   return Object.freeze({

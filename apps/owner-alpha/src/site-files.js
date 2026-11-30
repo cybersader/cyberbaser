@@ -10,6 +10,12 @@ const O_PATH = 0o10000000; // Linux UAPI, not exposed in node:fs.constants.
 const DIRECTORY_HANDLE = O_PATH | constants.O_DIRECTORY | constants.O_NOFOLLOW;
 export const MAX_SITE_FILE_BYTES = 64 * 1024 * 1024;
 const SITE_LIMITS = Object.freeze({ fileBytes: MAX_SITE_FILE_BYTES, bytes: 1024 ** 3, entries: 50_000, depth: 64 });
+// The public build is held whole in the publisher's memory (its container
+// has 256 MiB). The budget is enforced while reading, with a plain refusal:
+// the snapshot plus its frozen copy stay near 100 MiB.
+export const PUBLIC_BYTE_BUDGET = 48 * 1024 * 1024;
+export const PUBLIC_CAPTURE_LIMITS = Object.freeze({ fileBytes: 25 * 1024 * 1024, bytes: PUBLIC_BYTE_BUDGET, entries: 20_000, depth: 64,
+  overCode: 'public-artifact-too-large' });
 
 function invalidEntry() {
   return Object.assign(new Error('not a regular, singly linked site file'), { code: 'EINVAL' });
@@ -161,7 +167,7 @@ export async function snapshotSiteOutput(staging, limits = SITE_LIMITS) {
     if (depth > limits.depth) fail('site-output-limit', 'renderer output exceeds the directory depth limit');
     const reader = await opendir(fdPath(source));
     for await (const entry of reader) {
-      if (++entries > limits.entries) fail('site-output-limit', 'renderer output exceeds the entry limit');
+      if (++entries > limits.entries) fail(limits.overCode ?? 'site-output-limit', 'renderer output exceeds the entry limit');
       const relative = prefix === '' ? entry.name : `${prefix}/${entry.name}`;
       if (entry.isDirectory()) {
         const directory = await open(fdPath(source, entry.name), DIRECTORY_HANDLE);
@@ -171,7 +177,9 @@ export async function snapshotSiteOutput(staging, limits = SITE_LIMITS) {
       if (!entry.isFile()) throw invalidEntry();
       const { file, stat } = await openRegular(source, entry.name);
       try {
-        if (stat.size > limits.fileBytes || stat.size > limits.bytes - bytes) fail('site-output-limit', 'renderer output exceeds the byte limit');
+        if (stat.size > limits.fileBytes || stat.size > limits.bytes - bytes) {
+          fail(limits.overCode ?? 'site-output-limit', `the public site is larger than this server's publishing budget of ${Math.floor(limits.bytes / 1048576)} MiB`);
+        }
         bytes += stat.size;
         const contents = Buffer.alloc(stat.size);
         await exactBytes(file, async (chunk, length, position) => { chunk.copy(contents, position, 0, length); }, Buffer.allocUnsafe(128 * 1024), stat.size);

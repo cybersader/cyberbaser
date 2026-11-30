@@ -24,7 +24,9 @@ cp -r "$repo/packages" /opt/cyberbaser/
 chmod -R a+rX /opt/cyberbaser
 cp "$bun" /opt/bun/bun && chmod 0755 /opt/bun/bun
 ip link set lo up 2>/dev/null || true
-cc -std=c11 -O2 -Wall -Wextra -Werror "$launcher_source" -o /opt/bun/render-offline && chmod 0755 /opt/bun/render-offline
+# The installed launcher location the publisher uses (mandatory read confinement for public builds).
+mkdir -p /opt/cyberbaser/libexec
+cc -std=c11 -O2 -Wall -Wextra -Werror "$launcher_source" -o /opt/cyberbaser/libexec/render-offline && chmod 0755 /opt/cyberbaser/libexec/render-offline
 
 # Installed packages link to the checkout by absolute path: show the copy there.
 mount -t tmpfs -o mode=0755 tmpfs /home

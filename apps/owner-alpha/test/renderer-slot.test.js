@@ -344,8 +344,14 @@ describe('public render mode and the renderer pin (design/public-deployment.mdx)
   test('a public build gets no provenance, public edit links and no owner origin, and is read into one snapshot', async () => {
     const setup = await fixture('public');
     const workRoot = path.join(setup.root, 'public-work');
-    const built = await renderPublicSnapshot({ config: setup.config, sourceRoot: setup.checkout, workRoot, render: configured(setup) });
-    expect(built.renderer).toEqual({ name: 'cyberchief', revision: PINNED_QUARTZ_COMMIT, mode: 'public' });
+    const pinned = { ...setup.config, renderer: { ...setup.renderer, digest: await rendererTreeDigest(setup.rendererRoot) } };
+    // Without a pin the public build is refused.
+    await expectCode(() => renderPublicSnapshot({ config: setup.config, sourceRoot: setup.checkout, workRoot: path.join(setup.root, 'w0') }),
+      'renderer-pin-missing');
+    await expectCode(() => renderPublicSnapshot({ config: setup.config, sourceRoot: setup.checkout, workRoot: path.join(setup.root, 'w1'),
+      render: configured(setup) }), 'renderer-pin-missing');
+    const built = await renderPublicSnapshot({ config: pinned, sourceRoot: setup.checkout, workRoot, render: configured({ config: pinned }) });
+    expect(built.renderer).toMatchObject({ name: 'cyberchief', revision: PINNED_QUARTZ_COMMIT, mode: 'public' });
     expect(built.files.map((file) => file.path)).toEqual(['index.html', 'pub/Page.html', 'site.css']);
     // Same projection as the owner site: the public page carries the owner's bytes.
     expect(built.files[1].bytes.toString()).toContain('Canonical owner bytes.');
@@ -366,11 +372,26 @@ describe('public render mode and the renderer pin (design/public-deployment.mdx)
     await mkdir(workRoot);
     await expectCode(() => renderPublicSnapshot({ config: setup.config, sourceRoot: setup.checkout, workRoot, render: configured(setup) }),
       'site-build-path-exists');
+    // A pinned renderer whose files no longer match is refused before it runs.
+    const pinned = { ...setup.config, renderer: { ...setup.renderer, digest: await rendererTreeDigest(setup.rendererRoot) } };
+    await write(setup.rendererRoot, 'components/Extra.tsx', 'export const x = 1\n');
+    await expectCode(() => renderPublicSnapshot({ config: pinned, sourceRoot: setup.checkout, workRoot: path.join(setup.root, 'w2'),
+      render: configured({ config: pinned }) }), 'renderer-digest-mismatch');
     const render = configured(setup);
     await expectCode(() => render({ contentDir: setup.checkout, outputDir: path.join(setup.root, 'o'), workspaceDir: path.join(setup.root, 'w'),
       ownerOrigin: 'http://127.0.0.1:4317', mode: 'public' }), 'invalid-render-input');
     await expectCode(() => render({ contentDir: setup.checkout, outputDir: path.join(setup.root, 'o'), workspaceDir: path.join(setup.root, 'w'),
       ownerOrigin: null, mode: 'preview' }), 'invalid-render-mode');
+  });
+
+  test('the disposable copy that runs is checked against the pin, not only the installed tree', async () => {
+    const setup = await fixture('copy-pin');
+    // A link outside the package: the installed tree (and so its pin) has it,
+    // but the build copy drops unsafe links, so the copy that would run differs.
+    await symlink('/etc/hostname', path.join(setup.rendererRoot, 'outside'));
+    const pinned = { ...setup.config, renderer: { ...setup.renderer, digest: await rendererTreeDigest(setup.rendererRoot) } };
+    await expectCode(() => renderPublicSnapshot({ config: pinned, sourceRoot: setup.checkout, workRoot: path.join(setup.root, 'w'),
+      render: configured({ config: pinned }) }), 'renderer-digest-mismatch');
   });
 
   test('a renderer pinned by digest builds while it matches and is refused once any installed file changes', async () => {

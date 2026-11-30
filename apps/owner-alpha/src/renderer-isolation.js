@@ -35,19 +35,25 @@ export function containerRendererIsolation() {
 
 // A private scratch directory per invocation. Programs that ignore TMPDIR can
 // still read /tmp, but the kernel will not let them write to the node's exec tmpfs.
-export async function withIsolatedRenderer({ workspace, output, outputWriteRoot = output, env }, run) {
+// privateReads: true makes Landlock read confinement mandatory for this build
+// (the public build in the publisher, which holds credentials under the same
+// uid): the renderer may read only its workspace, its output, the system and
+// the application code. The launcher fails closed when it cannot enforce it.
+export async function withIsolatedRenderer({ workspace, output, outputWriteRoot = output, env, privateReads = false }, run) {
   if (outputWriteRoot !== output && outputWriteRoot !== path.dirname(output)) {
     throw new Error('renderer output write root must be the output or its dedicated staging parent');
   }
   // A multi-site server renders one site at a time (render-lease.js).
-  return withRenderLease(() => isolatedRender({ workspace, output, outputWriteRoot, env }, run));
+  return withRenderLease(() => isolatedRender({ workspace, output, outputWriteRoot, env, requirePrivateReads: privateReads === true }, run));
 }
 
-async function isolatedRender({ workspace, output, outputWriteRoot, env }, run) {
+export const RENDER_APPLICATION_ROOT = application;
+
+async function isolatedRender({ workspace, output, outputWriteRoot, env, requirePrivateReads }, run) {
   await mkdir(output, { recursive: true, mode: 0o700 });
   const scratch = await mkdtemp(path.join(workspace, '.render-tmp-'));
   try {
-    const privateReads = process.env.CYBERBASER_SETUP_PRIVATE_READS === '1';
+    const privateReads = requirePrivateReads || process.env.CYBERBASER_SETUP_PRIVATE_READS === '1';
     return await run([workspace, outputWriteRoot, ...(privateReads ? ['--private-reads', application] : []), '--'], {
       ...env, PATH: `${restrictedBin}:${env.PATH ?? '/usr/bin:/bin'}`,
       ...(containerRendererIsolation() || privateReads ? { HOME: scratch } : {}),

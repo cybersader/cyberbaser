@@ -10,8 +10,8 @@ import { createHash } from 'node:crypto';
 import { fail } from './errors.js';
 
 // Cloudflare's own limits for Workers static assets (free plan) as the file
-// limits; the total is bounded by memory, since the snapshot is held whole.
-export const PUBLIC_ARTIFACT_LIMITS = Object.freeze({ maxFiles: 20_000, maxFileBytes: 25 * 1024 * 1024, maxTotalBytes: 512 * 1024 * 1024,
+// limits; the total matches the capture budget (site-files.js PUBLIC_BYTE_BUDGET).
+export const PUBLIC_ARTIFACT_LIMITS = Object.freeze({ maxFiles: 20_000, maxFileBytes: 25 * 1024 * 1024, maxTotalBytes: 48 * 1024 * 1024,
   maxPathBytes: 512 });
 
 export function artifactDigestOf(files) {

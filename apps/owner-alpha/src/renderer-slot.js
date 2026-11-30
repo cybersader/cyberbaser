@@ -11,7 +11,7 @@ import { createHash } from 'node:crypto';
 import { lstat, mkdir, mkdtemp, open, readdir, readlink, realpath, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
-import { fail } from './errors.js';
+import { OwnerAlphaError, fail } from './errors.js';
 import { containerRendererIsolation, rendererLauncher, withIsolatedRenderer } from './renderer-isolation.js';
 import { validatePrivateNetworkHttpOrigin } from './network.js';
 import {
@@ -232,6 +232,11 @@ export function createConfiguredRenderer(renderer, { launcher } = {}) {
     const writeRoot = outputWriteRoot === null ? output : absolute(outputWriteRoot, 'outputWriteRoot');
     const modeEnvironment = renderModeEnvironment(mode, ownerOrigin);
     const publicMode = renderMode(mode) === 'public';
+    // A public build runs where deploy credentials live: it needs a pinned
+    // package and mandatory read confinement.
+    if (publicMode && (typeof renderer.digest !== 'string' || !RENDERER_DIGEST_RE.test(renderer.digest))) {
+      fail('renderer-pin-missing', 'a public build needs a renderer pinned by digest');
+    }
     if (suggestions !== null) {
       fail('renderer-form-unsupported', 'the suggestion form needs the bundled renderer');
     }
@@ -263,17 +268,22 @@ export function createConfiguredRenderer(renderer, { launcher } = {}) {
         // dependency links and executable bits, and never reuse a built copy.
         await execFileAsync('/usr/bin/rsync', ['-rlp', '--safe-links', '--chmod=u+rwX', '--exclude=/.quartz-cache',
           '--exclude=/quartz/.quartz-cache', '--', `${directory}/`, `${copy}/`]);
+        // The disposable copy that will run must be exactly the pinned package.
+        if (renderer.digest !== undefined && await rendererTreeDigest(copy) !== renderer.digest) {
+          fail('renderer-digest-mismatch', 'the renderer copy prepared for this build does not match its pin');
+        }
         const args = [path.join(copy, RENDERER_BUILD_FILE), content, output];
         const env = buildEnvironment({ ...modeEnvironment, ...reportEnvironment });
         const options = { cwd: workspace, encoding: 'utf8', maxBuffer: MAX_COMMAND_OUTPUT_BYTES, env };
         const executable = launcher ?? await rendererLauncher();
         const native = !containerRendererIsolation();
-        result = await withIsolatedRenderer({ workspace, output, outputWriteRoot: writeRoot, env }, (policy, isolatedEnv) => {
+        result = await withIsolatedRenderer({ workspace, output, outputWriteRoot: writeRoot, env, privateReads: publicMode }, (policy, isolatedEnv) => {
           const isolated = [executable, ...policy, ...args];
           command = native ? [OFFLINE_NAMESPACE, '--user', '--map-root-user', '--net', '--', ...isolated] : isolated;
           return execFileAsync(command[0], command.slice(1), { ...options, env: isolatedEnv });
         });
       } catch (error) {
+        if (error instanceof OwnerAlphaError) throw error;
         fail('renderer-build-failed', `${identity.name} build failed`, {
           exitCode: Number.isSafeInteger(error?.code) ? error.code : null,
           stdout: String(error?.stdout ?? '').slice(-4_000),
