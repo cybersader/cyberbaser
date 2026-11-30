@@ -81,6 +81,7 @@ export class ManageServerModal extends Modal {
       // Quiet: nothing shows while the public website is current; one mark when it needs something.
       const pub = site.publicWebsite;
       if (pub?.connection === 'needs-new-token') name.createSpan({ cls: 'cyberbaser-site-status', text: 'Public website needs a new token' });
+      else if (pub?.queueFault) name.createSpan({ cls: 'cyberbaser-site-status', text: 'Public website queue needs attention' });
       else if (pub?.lastProblem) name.createSpan({ cls: 'cyberbaser-site-status', text: 'Public website not updated' });
       if (pub) this.button(actions, 'Public website', () => this.showPublicWebsite(site));
       if (site.state === 'paused') this.button(actions, 'Resume', async (tap) => { await this.server.resume(site.slug, tap); await this.showSites('Site resumed.'); });
@@ -151,7 +152,7 @@ export class ManageServerModal extends Modal {
     const more = contentEl.createDiv({ cls: 'cyberbaser-actions' });
     if (pub.connection === 'connected' && pub.head && pub.head !== pub.liveCommit) {
       this.button(more, 'Publish current version', async (tap) => {
-        await this.server.publishCurrentVersion(site.slug, pub, tap);
+        await this.server.publishCurrentVersion(site.slug, tap);
         await this.showSites('The current version is live on the public website.');
       }, true);
     }

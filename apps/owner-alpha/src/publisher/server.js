@@ -241,7 +241,22 @@ export async function startPublisher({ config, context, socketPath, repository, 
         // The administrator-installed renderer pin, held by this publisher (never node config).
         rendererPinFile: publicDeploy.rendererPinFile ?? path.join(path.dirname(publicDeploy.directory), 'renderer-pin.json'),
         ...(publicDeploy.render ? { render: publicDeploy.render } : {}) });
-      deployControl = await startDeployControl({ socketPath, service, ownerKeys: ownerServices?.ownerKeys ?? null, deployJob,
+      // The node's durable records of completed jobs whose public website is
+      // not final yet, oldest first: what a damaged queue is rebuilt from.
+      const listPendingJobs = async () => {
+        const { listDurableJobs } = await import('../job-state.js');
+        const { readPublicRecord } = await import('../public-phase.js');
+        const options = { maxBytes: config.limits.maxArtifactBytes };
+        const jobs = (await listDurableJobs(publisherContext, options)).filter((job) => job.state === 'completed')
+          .sort((a, b) => String(a.updatedAt).localeCompare(String(b.updatedAt)));
+        const pending = [];
+        for (const job of jobs) {
+          const record = await readPublicRecord(publisherContext, job.jobId, options).catch(() => null);
+          if (record !== null && !['public-live', 'superseded'].includes(record.state)) pending.push(job.jobId);
+        }
+        return pending;
+      };
+      deployControl = await startDeployControl({ socketPath, service, ownerKeys: ownerServices?.ownerKeys ?? null, deployJob, listPendingJobs,
         site: publicDeploy.site ?? 'site-1', queueFile: path.join(publicDeploy.directory, 'queue.json'), uid: Number(uid), socketGroup });
     }
     ready = true;

@@ -210,6 +210,30 @@ describe('leak check', () => {
     passes('a.js', 'fetch("https://[2606:4700::1]/x")');
   });
 
+  test('PDF stream dictionaries are read to the real object boundary; URL authorities are parsed whole', async () => {
+    const { deflateSync } = await import('node:zlib');
+    const author = deflateSync(Buffer.from('<< /Author (Dad) >>', 'latin1'));
+    const pdf = (head, body = author) => Buffer.concat([Buffer.from(`%PDF-1.7\n${head}\nstream\n`, 'latin1'), body,
+      Buffer.from('\nendstream\nendobj\n%%EOF', 'latin1')]);
+    const meta = (bytes) => { try { checkPublicFile('d/x.pdf', bytes, policy); return null; } catch (error) { return error.code; } };
+    // "obj" inside a string, and the Filter after it: the real dictionary is found and decompressed.
+    expect(meta(pdf('1 0 obj << /Note (an obj here) /Filter /FlateDecode >>'))).toBe('leak-file-metadata');
+    expect(meta(pdf('1 0 obj << /Note <6f626a> /Length 9 /Filter /FlateDecode >>'))).toBe('leak-file-metadata');
+    // A Filter only inside a nested dictionary does not count; the stream is plain text and clean.
+    expect(meta(pdf('1 0 obj << /DecodeParms << /Filter /Nope >> >>', Buffer.from('BT (x) Tj ET')))).toBeNull();
+    // Nothing that cannot be resolved passes.
+    expect(meta(pdf('1 0 obj 5', Buffer.from('x')))).toBe('leak-file-metadata');
+    expect(meta(pdf('1 0 obj << /Note (unterminated >>', Buffer.from('x')))).toBe('leak-file-metadata');
+    expect(meta(pdf('1 0 obj << /Filter 9 0 R >>', Buffer.from('x')))).toBe('leak-file-metadata');
+    expect(meta(pdf('1 0 obj << /Filter << /Bad 1 >> >>', Buffer.from('x')))).toBe('leak-file-metadata');
+    // Userinfo before a bracketed IPv6 host, in CSS and JS.
+    refused('a.css', '.x{background:url(http://user:pass@[fd00::1]/a.png)}', 'leak-private-address');
+    refused('a.css', '.x{background:url("//x@[::1]:4317/a.png")}', 'leak-private-address');
+    refused('a.js', 'fetch("https://a:b@[fe80::1%25eth0]:8443/x")', 'leak-private-address');
+    refused('a.js', 'fetch("http://user@10.0.0.1/x")', 'leak-private-address');
+    passes('a.js', 'fetch("https://user@[2606:4700::1]/x")');
+  });
+
   test('PDF metadata is found in any form, also compressed', async () => {
     const { deflateSync } = await import('node:zlib');
     const pdf = (body) => Buffer.from(`%PDF-1.7\n${body}\n%%EOF`, 'latin1');
@@ -855,6 +879,58 @@ describe('the publisher builds the public site itself from the approved, pushed 
       expect((await deployRequest({ socketPath: p.config.publisher.socketPath, op: 'deploy', jobId: 'OA-b' })).commit).toBe(secondCommit);
       const kept = (await readdir(path.join(root, 'deploy'))).filter((name) => name.startsWith('queue.claim.json.unreadable-'));
       expect(kept.length).toBe(1);
+    } finally { await control.close(); }
+  }, 60_000);
+
+  test('the restore generation starts at 0 when the site is first set up, and its loss later fails closed', async () => {
+    const root = await temporary('pub-gen-file');
+    const fake = createFakeCloudflare();
+    const directory = path.join(root, 'deploy');
+    const service = await createPublicDeploy({ directory, providerName: cloudflare.name, http: fake.http, sleep: async () => {}, liveDelayMs: 0 });
+    expect(JSON.parse(await readFile(path.join(directory, 'generation.json'), 'utf8'))).toMatchObject({ v: 1, generation: 0 });
+    await service.saveCredential({ token: fake.token, target: fake.target, publicBaseUrl: fake.publicBaseUrl });
+    await rm(path.join(directory, 'generation.json'));
+    await expectCode(() => service.generation(), 'publisher-unsafe-deploy-state');
+    await expectCode(() => service.status(), 'publisher-unsafe-deploy-state');
+    await expectCode(() => service.authorizePush({ jobId: 'OA-x', commit: 'a'.repeat(40), policyRevision: 'p' }), 'publisher-unsafe-deploy-state');
+    // Restarting does not quietly start over at 0 either.
+    await expectCode(() => createPublicDeploy({ directory, providerName: cloudflare.name, http: fake.http }), 'publisher-unsafe-deploy-state');
+  });
+
+  test('a corrupt waiting entry is a fault for its waiter and in status, and the job is recovered from the node\'s records', async () => {
+    const root = await temporary('pub-quarantine');
+    const p = await publisher(root);
+    const a = await completedJob(root, p.config, p.keys, p.repo.first, { jobId: 'OA-a', service: p.service });
+    const deployJob = createPublicJobDeployer({ config: p.config, context: a.context, service: p.service, mirror: p.repo.mirror,
+      ownerKeys: p.keys, workDirectory: path.join(root, 'public-build'), render: fakeRender });
+    await mkdir(path.dirname(p.config.publisher.socketPath), { recursive: true, mode: 0o700 });
+    const queueFile = path.join(root, 'deploy', 'queue.json');
+    let release;
+    const held = new Promise((resolve) => { release = resolve; });
+    let reached;
+    const arrived = new Promise((resolve) => { reached = resolve; });
+    let firstClaim = true;
+    const faults = [];
+    const control = await startDeployControl({ socketPath: p.config.publisher.socketPath, service: p.service, ownerKeys: p.keys, deployJob,
+      site: 'cyberchief', queueFile, onFault: (fault) => faults.push(fault?.code ?? 'fault'),
+      // The node's durable records say OA-a still waits for its public website.
+      listPendingJobs: async () => ['OA-a'],
+      pauses: { beforeClaim: async () => { if (firstClaim) { firstClaim = false; reached(); await held; } } } });
+    try {
+      // The drainer started at startup is held before it claims; OA-a is admitted meanwhile.
+      await arrived;
+      const answer = deployRequest({ socketPath: p.config.publisher.socketPath, op: 'deploy', jobId: 'OA-a' }).catch((error) => error);
+      for (let i = 0; i < 100 && await readFile(queueFile, 'utf8').catch(() => null) === null; i += 1) await Bun.sleep(10);
+      await writeFile(queueFile, '{damaged', { mode: 0o600 });
+      release();
+      expect((await answer).code).toBe('deploy-queue-corrupt');
+      expect(faults).toContain('deploy-queue-corrupt');
+      const status = await deployRequest({ socketPath: p.config.publisher.socketPath, op: 'status' });
+      expect(status.queueFaults).toHaveLength(1);
+      expect(status.queueFaults[0]).toMatch(/^queue\.claim\.json\.unreadable-|^queue\.json\.unreadable-/u);
+      // Reconciled from the node's records: OA-a is admitted again and goes live.
+      for (let i = 0; i < 300 && (await p.service.status()).live === null; i += 1) await Bun.sleep(10);
+      expect((await p.service.status()).live?.commit).toBe(p.repo.first);
     } finally { await control.close(); }
   }, 60_000);
 });

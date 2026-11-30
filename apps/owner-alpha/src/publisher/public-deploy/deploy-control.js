@@ -9,8 +9,12 @@
 //   connect     {record}         ring-signed public-deploy-connect (site 1's ring)
 //   disconnect  {record}         ring-signed public-deploy-disconnect
 //   rollback    {record}         ring-signed public-deploy-rollback (target and both versions)
-//   redeploy    {record}         ring-signed public-deploy-redeploy: build and deploy the
-//                                current head, also after a restore
+//   redeploy-challenge           a one-use, short-lived challenge signed by this gatekeeper,
+//                                naming the site, target, head commit and restore
+//                                generation; the administrator's device checks the
+//                                signature against its pinned key before signing
+//   redeploy    {record}         ring-signed public-deploy-redeploy naming that challenge:
+//                                build and deploy the current head, also after a restore
 //   deploy      {jobId}          build and deploy the public site of one completed job.
 //                                Under one lock, admission checks the job (evidence,
 //                                authorization, mirror head), writes it durably to
@@ -24,7 +28,7 @@
 // The node relays sealed bytes it cannot open; only this process opens them.
 import { constants } from 'node:fs';
 import { randomBytes } from 'node:crypto';
-import { lstat, open, readFile, rename, unlink } from 'node:fs/promises';
+import { lstat, open, readdir, readFile, rename, unlink } from 'node:fs/promises';
 import path from 'node:path';
 import net from 'node:net';
 import { openSealed, publicDeploySealContext } from '../../../../../packages/signed-intent/src/admin-intent.js';
@@ -33,14 +37,14 @@ import { validateJobId } from '../../job-state.js';
 import { READ_TIMEOUT_MS, readFrame, restrictSocket, validSocketPath } from '../protocol.js';
 import { PUBLIC_DEPLOY_CODES, publicDeployCode } from './index.js';
 
-export const DEPLOY_OPERATIONS = Object.freeze(['status', 'seal-key', 'connect', 'disconnect', 'rollback', 'redeploy', 'deploy']);
+export const DEPLOY_OPERATIONS = Object.freeze(['status', 'seal-key', 'redeploy-challenge', 'connect', 'disconnect', 'rollback', 'redeploy', 'deploy']);
 export const MAX_DEPLOY_REQUEST_BYTES = 16 * 1024;
 export const MAX_DEPLOY_RESPONSE_BYTES = 64 * 1024;
 const RECORD_OPS = Object.freeze({ connect: 'public-deploy-connect', disconnect: 'public-deploy-disconnect', rollback: 'public-deploy-rollback',
   redeploy: 'public-deploy-redeploy' });
 export const DEPLOY_CODES = Object.freeze([...PUBLIC_DEPLOY_CODES, 'deploy-invalid-request', 'deploy-unsupported', 'deploy-refused',
   'deploy-busy', 'publisher-job-not-admitted', 'public-deploy-superseded', 'publication-evidence-missing', 'public-deploy-not-authorized',
-  'public-deploy-withdrawn', 'deploy-queue-unreadable']);
+  'public-deploy-withdrawn', 'deploy-queue-unreadable', 'deploy-queue-corrupt']);
 const SEAL_TTL_MS = 5 * 60_000;
 const MAX_SEAL_KEYS = 4;
 const subtle = () => globalThis.crypto.subtle;
@@ -83,7 +87,7 @@ function parseRequest(text) {
 // pauses (tests only): async hooks at beforeClaim, afterClaim, beforeAcknowledge and afterQueueWrite.
 // retryMs: how long after a queue fault a new drainer starts.
 export async function startDeployControl({ socketPath, service, ownerKeys, deployJob, site, queueFile = null, uid = process.getuid(), socketGroup = null,
-  now = Date.now, onDrained = () => {}, onFault = () => {}, pauses = null, retryMs = 30_000 }) {
+  now = Date.now, onDrained = () => {}, onFault = () => {}, pauses = null, retryMs = 30_000, listPendingJobs = null }) {
   let closed = false;
   const address = deploySocketPath(socketPath);
   try {
@@ -92,6 +96,38 @@ export async function startDeployControl({ socketPath, service, ownerKeys, deplo
     await unlink(address);
   } catch (error) { if (error?.code !== 'ENOENT') throw error; }
   const sealKeys = new Map();
+  // Redeploy challenges: nonce -> the exact body issued. One use, short-lived.
+  const challenges = new Map();
+  async function issueRedeployChallenge() {
+    if (typeof ownerKeys?.signStatement !== 'function') throw new OwnerAlphaError('deploy-unsupported', 'this gatekeeper takes no administrator requests');
+    const at = now();
+    for (const [nonce, entry] of challenges) if (entry.expiresAt <= at) challenges.delete(nonce);
+    if (challenges.size >= MAX_SEAL_KEYS) throw new OwnerAlphaError('deploy-busy', 'too many requests are waiting');
+    const status = await service.status();
+    if (status.connection !== 'connected' || status.target === null) throw new OwnerAlphaError('public-deploy-not-connected', 'no public website is connected');
+    const head = typeof deployJob?.head === 'function' ? await deployJob.head() : null;
+    if (typeof head !== 'string') throw new OwnerAlphaError('publication-evidence-missing', 'this publisher holds no branch head');
+    const body = { v: 1, kind: 'public-redeploy-challenge', publisher: ownerKeys.publisher, site, provider: service.provider,
+      target: status.target, publicBaseUrl: status.publicBaseUrl, commit: head, generation: await service.generation(),
+      nonce: randomBytes(32).toString('base64url'), expiresAt: at + SEAL_TTL_MS };
+    challenges.set(body.nonce, body);
+    return { body, signature: ownerKeys.signStatement(body) };
+  }
+  // The challenge a signed redeploy names: issued here, unexpired, never used,
+  // and naming exactly what the administrator signed.
+  async function consumeChallenge(subject) {
+    const body = challenges.get(subject.challenge);
+    challenges.delete(subject.challenge);
+    if (body === undefined || body.expiresAt <= now() || body.site !== subject.site || body.commit !== subject.commit
+      || body.generation !== subject.generation || JSON.stringify(body.target) !== JSON.stringify(subject.target)) {
+      throw new OwnerAlphaError('deploy-refused', 'that redeploy was not asked for here, or it expired');
+    }
+    // Issued before a restore: stale, whatever it was signed for.
+    if (await service.generation() !== body.generation) {
+      throw new OwnerAlphaError('public-deploy-withdrawn', 'a restore happened since this redeploy was asked for');
+    }
+    return body;
+  }
   // One lock covers admission, claiming and the drainer's idle transition,
   // so an acknowledged job always has a drainer: the drainer can only go idle
   // after seeing no waiting job under the lock, and admission can only skip
@@ -132,7 +168,29 @@ export async function startDeployControl({ socketPath, service, ownerKeys, deplo
     } catch {
       await rename(file, `${file}.unreadable-${randomBytes(6).toString('hex')}`);
       await syncDirectory(file);
+      quarantinedNow = true;
       return null;
+    }
+  }
+  // A quarantined entry is a fault, not silence: waiters whose job is not the
+  // valid waiting or claimed one are answered with it, it shows in status,
+  // and waiting work is reconciled against the node's durable job records.
+  let quarantinedNow = false;
+  async function quarantinedFiles() {
+    if (queueFile === null) return [];
+    const base = path.basename(queueFile).replace(/\.json$/u, '');
+    return (await readdir(path.dirname(queueFile))).filter((name) => name.startsWith(base) && name.includes('.unreadable-')).sort();
+  }
+  async function afterQuarantine(keep) {
+    if (!quarantinedNow) return;
+    quarantinedNow = false;
+    const fault = new OwnerAlphaError('deploy-queue-corrupt', 'a waiting public deployment was unreadable and set aside');
+    for (const jobId of [...waiters.keys()]) if (!keep.has(jobId)) settle(jobId, { ok: false, error: fault });
+    onFault(fault);
+    if (typeof listPendingJobs === 'function') {
+      Promise.resolve().then(async () => {
+        for (const jobId of await listPendingJobs().catch(() => [])) await deploy(jobId).catch(() => {});
+      }).catch(() => {});
     }
   }
   // The newest admitted job, durable before admission answers.
@@ -197,6 +255,8 @@ export async function startDeployControl({ socketPath, service, ownerKeys, deplo
       const entry = await locked(async () => {
         const claimed = await claimNext();
         if (claimed === null) draining = false;
+        const queued = await waitingEntry();
+        await afterQuarantine(new Set([claimed?.jobId, queued?.jobId].filter(Boolean)));
         return claimed;
       });
       if (entry === null) { onDrained(); return; }
@@ -223,6 +283,7 @@ export async function startDeployControl({ socketPath, service, ownerKeys, deplo
     return locked(async () => {
       const checked = typeof deployJob.check === 'function' ? await deployJob.check(jobId) : { jobId, commit: '' };
       const replaced = await waitingEntry();
+      await afterQuarantine(new Set([checked.jobId]));
       const done = waitFor(checked.jobId);
       await writeQueue({ jobId: checked.jobId, commit: checked.commit });
       await pause('afterQueueWrite', checked);
@@ -284,10 +345,11 @@ export async function startDeployControl({ socketPath, service, ownerKeys, deplo
           case 'status': {
             // The branch head this publisher holds, so a redeploy can name it.
             const held = typeof deployJob?.head === 'function' ? await deployJob.head().catch(() => null) : null;
-            result = { ...await service.status(), head: held };
+            result = { ...await service.status(), head: held, queueFaults: await quarantinedFiles() };
             break;
           }
           case 'seal-key': result = await issueSealKey(); break;
+          case 'redeploy-challenge': result = await issueRedeployChallenge(); break;
           case 'connect': result = await connect(request.record); break;
           case 'disconnect': await admitted(request.record, RECORD_OPS.disconnect); result = await service.disconnect(); break;
           case 'rollback': {
@@ -298,6 +360,7 @@ export async function startDeployControl({ socketPath, service, ownerKeys, deplo
           }
           case 'redeploy': {
             const subject = (await admitted(request.record, RECORD_OPS.redeploy)).intent.subject;
+            await consumeChallenge(subject);
             const status = await service.status();
             if (subject.site !== site || JSON.stringify(subject.target) !== JSON.stringify(status.target)) {
               throw new OwnerAlphaError('deploy-refused', 'that request is for another public website');

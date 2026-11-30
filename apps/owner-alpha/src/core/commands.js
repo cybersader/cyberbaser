@@ -560,6 +560,12 @@ export function createOwnerCommands({
       if (typeof site !== 'string' || !/^[a-z][a-z0-9-]{0,31}$/u.test(site)) fail('invalid-command-input', 'site must be a site name');
       return adminConsole.publicSealKey(site);
     }),
+    // A site gatekeeper's signed one-use challenge for "Publish current version".
+    readPublicRedeployChallenge: command(adminGrant, 'admin-unavailable', async (input) => {
+      const { site } = closedInput(input, 'site');
+      if (typeof site !== 'string' || !/^[a-z][a-z0-9-]{0,31}$/u.test(site)) fail('invalid-command-input', 'site must be a site name');
+      return adminConsole.publicRedeployChallenge(site);
+    }),
     submitAdminRequest: command(adminGrant, 'admin-refused', async (input) => {
       const { intent, signature } = closedInput(input, 'intent', ['signature']);
       return adminConsole.act({ intent, signature });

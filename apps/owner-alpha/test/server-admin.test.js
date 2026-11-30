@@ -330,11 +330,17 @@ async function publicWebsiteFixture() {
   const fake = createFakeCloudflare({ publicBaseUrl: 'https://cyberchief.example/' });
   const service = await createPublicDeploy({ directory: path.join(s.root, 'b-deploy'), providerName: 'cloudflare-workers-assets',
     http: fake.http, sleep: async () => {}, liveDelayMs: 0 });
-  const control = await startDeployControl({ socketPath: s.siteBSocket, service, ownerKeys: s.siteB.ownerKeys, site: 'cyberchief',
-    deployJob: async () => { throw new Error('not in this test'); } });
+  // A deployer stand-in: the head commit, and redeploys recorded as asked.
+  const head = 'c'.repeat(40);
+  const redeploys = [];
+  const deployJob = Object.assign(async () => { throw new Error('not in this test'); }, {
+    head: async () => head,
+    redeploy: async (commit, target, generation) => { redeploys.push({ commit, target, generation }); return { state: 'public-live', commit }; },
+  });
+  const control = await startDeployControl({ socketPath: s.siteBSocket, service, ownerKeys: s.siteB.ownerKeys, site: 'cyberchief', deployJob });
   clean.push(() => control.close());
   const choice = { provider: 'cloudflare-workers-assets', target: fake.target, publicBaseUrl: 'https://cyberchief.example/', token: fake.token };
-  return { s, fake, service, control, choice };
+  return { s, fake, service, control, choice, head, redeploys };
 }
 
 // A node that answers readPublicSealKey with its own key: the request goes
@@ -411,3 +417,47 @@ test('reconnect: a changed gatekeeper key is refused even when site 1 certifies 
   await expect(changed.connectPublicWebsite('cyberchief', choice, 'tap')).rejects.toMatchObject({ reason: 'public-website-key-changed' });
   expect(signs).toBe(connected);
 });
+
+test('Publish current version signs only a challenge from the certified, pinned gatekeeper, used once and only at its generation', async () => {
+  const { s, fake, service, choice, head, redeploys } = await publicWebsiteFixture();
+  const pins = memoryPins();
+  let signs = 0;
+  const ring = { identity: async () => s.adminIdentity, signAdmin: (intent) => { signs += 1; return signAdminIntent(s.adminRing.device.privateKey, intent); } };
+  await s.client({ ring, pins }).connectPublicWebsite('cyberchief', choice, 'tap');
+  const connected = signs;
+  // A node that raises the generation in the challenge, keeping the real signature: refused before signing.
+  const raised = s.client({ ring, pins, request: substitutingChallenge(s, (reply) => ({ ...reply,
+    challenge: { ...reply.challenge, body: { ...reply.challenge.body, generation: reply.challenge.body.generation + 1 } } })) });
+  await expect(raised.publishCurrentVersion('cyberchief', 'tap')).rejects.toMatchObject({ reason: 'public-website-unverified' });
+  // A node that forges the whole challenge with its own key: refused before signing.
+  const forged = s.client({ ring, pins, request: substitutingChallenge(s, (reply) => {
+    const seed = randomBytes(32);
+    const body = { ...reply.challenge.body, publisher: Buffer.from(ed25519FromSeed(seed).publicKey).toString('hex'), generation: 7 };
+    return { ...reply, challenge: { body, signature: signStatement(body, seed) } };
+  }) });
+  await expect(forged.publishCurrentVersion('cyberchief', 'tap')).rejects.toMatchObject({ reason: 'public-website-unverified' });
+  expect(signs).toBe(connected);
+  // The genuine challenge: signed, used once.
+  const reply = await s.client({ ring, pins }).publishCurrentVersion('cyberchief', 'tap');
+  expect(reply).toMatchObject({ site: 'cyberchief', state: 'public-live', commit: head });
+  expect(redeploys).toEqual([{ commit: head, target: { provider: 'cloudflare-workers-assets', target: fake.target,
+    publicBaseUrl: 'https://cyberchief.example/' }, generation: 0 }]);
+  const record = s.sent.filter((entry) => entry.name === 'submitAdminRequest' && entry.input).at(-1).input;
+  await expect(deployRequest({ socketPath: s.siteBSocket, op: 'redeploy', record })).rejects.toMatchObject({ code: 'deploy-refused' });
+  // A challenge issued before a restore is refused when it arrives after it.
+  const stale = await deployRequest({ socketPath: s.siteBSocket, op: 'redeploy-challenge' });
+  await service.deploy({ snapshot: [{ path: 'index.html', bytes: Buffer.from('<html>1</html>') }], commit: 'a'.repeat(40), expectedBaseUrl: choice.publicBaseUrl });
+  const second = await service.deploy({ snapshot: [{ path: 'index.html', bytes: Buffer.from('<html>2</html>') }], commit: 'b'.repeat(40), expectedBaseUrl: choice.publicBaseUrl });
+  await service.rollback({ target: fake.target, expectedActive: second.versionId, restore: (await service.status()).previous.versionId });
+  const late = s.client({ ring, pins, request: substitutingChallenge(s, (current) => ({ ...current, challenge: stale })) });
+  await expect(late.publishCurrentVersion('cyberchief', 'tap')).rejects.toMatchObject({ code: 'public-deploy-withdrawn' });
+  expect(redeploys).toHaveLength(1);
+});
+
+function substitutingChallenge(s, replace) {
+  const real = s.request();
+  return async (name, input) => {
+    const reply = await real(name, input);
+    return name === 'readPublicRedeployChallenge' ? replace(reply) : reply;
+  };
+}

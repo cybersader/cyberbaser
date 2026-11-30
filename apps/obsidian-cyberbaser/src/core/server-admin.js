@@ -56,6 +56,7 @@ function publicWebsite(value) {
     head: typeof value.head === 'string' && /^[0-9a-f]{40}$/u.test(value.head) ? value.head : null,
     withdrawnCommit: typeof value.withdrawnCommit === 'string' ? value.withdrawnCommit : null,
     generation: Number.isSafeInteger(value.generation) && value.generation >= 0 ? value.generation : null,
+    queueFault: Array.isArray(value.queueFaults) && value.queueFaults.length > 0,
     hasPrevious: version(value.previous?.versionId) !== null, lastProblem: value.lastAttempt?.state === 'public-deploy-failed'
       ? text(value.lastAttempt.code) : null });
 }
@@ -140,11 +141,34 @@ export function createServerAdmin({ request, ring, pins = memoryPins() }) {
     },
     disconnectPublicWebsite: async (slug, tap) => (await signed('public-deploy-disconnect', { site: slug }, tap)).reply,
     /** Publish the current version now (first upload, or after a restore): signed over the target and commit. */
-    async publishCurrentVersion(slug, { target, head, generation }, tap) {
-      if (target === null || typeof head !== 'string' || !/^[0-9a-f]{40}$/u.test(head) || !Number.isSafeInteger(generation)) {
-        refuse('public-website-unavailable');
+    /**
+     * Publish the current version now (first upload, or after a restore).
+     * The site's gatekeeper issues a one-use challenge naming the target,
+     * head commit and restore generation, signed with its key. That key must
+     * be certified by site 1's gatekeeper and match this device's pin; only
+     * then is the challenge signed. Nothing here comes from unsigned node status.
+     */
+    async publishCurrentVersion(slug, tap) {
+      const identity = await ring.identity();
+      if (!identity?.joined || identity.pendingClaim || !HASH.test(identity.publisher ?? '')) refuse('admin-not-ring');
+      const reply = await request('readPublicRedeployChallenge', { site: slug });
+      const certificate = reply?.certificate?.body;
+      if (certificate?.v !== 1 || certificate.kind !== 'site-gatekeeper' || certificate.admin !== identity.publisher || certificate.site !== slug
+        || !HASH.test(certificate.publisher ?? '') || !await verifyPublisherStatement(certificate, reply.certificate.signature, identity.publisher)) {
+        refuse('public-website-unverified');
       }
-      return (await signed('public-deploy-redeploy', { site: slug, target, commit: head, generation }, tap)).reply;
+      const pinned = await pins.get(slug);
+      if (pinned !== null && pinned !== certificate.publisher) refuse('public-website-key-changed');
+      const body = reply?.challenge?.body;
+      if (body?.v !== 1 || body.kind !== 'public-redeploy-challenge' || body.site !== slug || body.publisher !== certificate.publisher
+        || typeof body.nonce !== 'string' || !/^[0-9a-f]{40}$/u.test(body.commit ?? '') || !Number.isSafeInteger(body.generation)
+        || body.target === null || typeof body.target !== 'object' || !Number.isSafeInteger(body.expiresAt)
+        || !await verifyPublisherStatement(body, reply.challenge.signature, certificate.publisher)) {
+        refuse('public-website-unverified');
+      }
+      if (pinned === null) await pins.set(slug, certificate.publisher);
+      return (await signed('public-deploy-redeploy', { site: slug, target: body.target, commit: body.commit, generation: body.generation,
+        challenge: body.nonce }, tap)).reply;
     },
     /** Restore exactly the version shown: the request names the target, the live version and the one to restore. */
     async restorePublicWebsite(slug, { target, liveVersionId, previousVersionId }, tap) {

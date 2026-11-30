@@ -58,7 +58,7 @@ export const PUBLIC_DEPLOY_CODES = Object.freeze(['public-deploy-not-connected',
   'leak-markdown-source', 'leak-dotfile', 'leak-file-type', 'leak-canonical-address', 'public-artifact-too-many-files',
   'public-artifact-too-large', 'public-artifact-file-too-large', 'public-artifact-not-regular', 'public-artifact-path-refused',
   'public-artifact-missing', 'public-artifact-changed', 'public-deploy-superseded', 'public-deploy-version-mismatch',
-  'leak-private-name', 'leak-unsafe-path', 'leak-file-metadata', 'leak-unsafe-markup', 'public-deploy-state-ambiguous',
+  'leak-private-name', 'leak-unsafe-path', 'leak-file-metadata', 'leak-unsafe-markup', 'public-deploy-state-ambiguous', 'publisher-unsafe-deploy-state',
   'public-deploy-withdrawn', 'public-deploy-not-authorized', 'renderer-pin-missing', 'renderer-digest-mismatch', 'renderer-build-failed']);
 const RETRYABLE = new Set(['public-deploy-rate-limited', 'public-deploy-unavailable']);
 const RECONNECT = new Set(['public-deploy-unauthorized']);
@@ -179,9 +179,11 @@ export async function createPublicDeploy({ directory, providerName, providers = 
   const save = (state) => writePrivate(stateFile, state);
   const client = (saved) => provider.create({ ...saved, http });
   const generationFile = path.join(directory, GENERATION_FILE);
+  // Generation 0 is written when the site's deploy state is first created.
+  // A missing counter in state that already exists is a fault, never first use.
   async function generation() {
     const stored = await readPrivate(generationFile, uid);
-    if (stored === null) return 0;
+    if (stored === null) fail('publisher-unsafe-deploy-state', 'the restore generation is missing; restore it from a backup before publishing');
     if (stored?.v !== 1 || !Number.isSafeInteger(stored.generation) || stored.generation < 0) {
       fail('publisher-unsafe-deploy-state', 'the restore generation is not valid');
     }
@@ -191,6 +193,14 @@ export async function createPublicDeploy({ directory, providerName, providers = 
     const next = (await generation()) + 1;
     await writePrivate(generationFile, { v: 1, generation: next, at: now() });
     return next;
+  }
+  {
+    const present = async (name) => (await readPrivate(path.join(directory, name), uid).catch(() => 'unreadable')) !== null;
+    if (!(await present(GENERATION_FILE))) {
+      const initialized = await present(STATE_FILE) || await present(CREDENTIAL_FILE) || await present(AUTHORIZATIONS_FILE);
+      if (initialized) fail('publisher-unsafe-deploy-state', 'the restore generation is missing from existing public website state');
+      await writePrivate(generationFile, { v: 1, generation: 0, at: now() });
+    }
   }
   const required = async () => {
     const saved = await credential();

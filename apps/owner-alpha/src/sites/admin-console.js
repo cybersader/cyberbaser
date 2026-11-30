@@ -28,7 +28,7 @@ export const ADMIN_SITE_CODES = Object.freeze(['site-exists', 'repository-in-use
   'public-website-unavailable', 'public-deploy-unauthorized', 'public-deploy-target-missing', 'public-deploy-token-invalid',
   'public-deploy-target-invalid', 'public-deploy-address-mismatch', 'public-deploy-no-previous', 'public-deploy-version-mismatch',
   'public-deploy-withdrawn', 'public-deploy-state-ambiguous', 'public-deploy-superseded']);
-const PUBLIC_STATUS_KEYS = ['provider', 'label', 'connection', 'target', 'publicBaseUrl', 'live', 'previous', 'activationUnconfirmed', 'withdrawnCommit', 'generation',
+const PUBLIC_STATUS_KEYS = ['provider', 'label', 'connection', 'target', 'publicBaseUrl', 'live', 'previous', 'activationUnconfirmed', 'withdrawnCommit', 'generation', 'queueFaults',
   'head', 'lastAttempt'];
 
 const exact = (value, keys) => value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -186,6 +186,23 @@ export function createAdminConsole({ siteAdmin, readRing, now = Date.now, random
         const status = await running.publicDeploy(entry.slug, 'status', {}).catch(() => null);
         return status === null ? view : { ...view, publicWebsite: plainStatus(status) };
       })) };
+    },
+    /**
+     * An added site's gatekeeper's signed, one-use redeploy challenge (site,
+     * target, head, restore generation), with site 1's certificate for that
+     * gatekeeper's key. This node only relays both; the device verifies them.
+     */
+    async publicRedeployChallenge(slug) {
+      host();
+      if (typeof certifySite !== 'function') fail('public-website-unavailable', 'site 1 cannot vouch for this site');
+      const challenge = await publicWebsite(slug, 'redeploy-challenge');
+      if (!exact(challenge, ['body', 'signature']) || challenge.body?.kind !== 'public-redeploy-challenge' || challenge.body.site !== slug) {
+        fail('public-website-unavailable', 'no redeploy challenge');
+      }
+      let certificate;
+      try { certificate = await certifySite(slug); } catch { fail('public-website-unavailable', 'site 1 did not vouch for this site'); }
+      if (!exact(certificate, ['body', 'signature'])) fail('public-website-unavailable', 'site 1 did not vouch for this site');
+      return { challenge, certificate };
     },
     /**
      * The one-use key an added site's gatekeeper offers for sealing a deploy
