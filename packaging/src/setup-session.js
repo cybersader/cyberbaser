@@ -145,7 +145,9 @@ export async function startServerSetup(value, { runtime, providers = setupProvid
         socket.destroy();
       });
     }));
-    stopAccepting.push(await socketBridge(directory, 'github.sock', normal ? (socket) => socket.destroy() : github));
+    // The console needs GitHub too: Connect repository for an added site runs
+    // GitHub's own app pages. Same three-host allowlist as first setup.
+    stopAccepting.push(await socketBridge(directory, 'github.sock', github));
     browser = await launchBrowser({ directory, port: record.port, mode, onAction: (payload) => {
       if (!gate) return;
       return onAction(payload);
