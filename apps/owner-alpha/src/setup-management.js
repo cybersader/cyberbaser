@@ -108,7 +108,11 @@ export async function connectManagementSocket(directory, service) {
 
 // Public proof requests are bounded even on the private stream. No secrets are
 // used as URL parameters here, and arbitrary input is never signed.
-export async function startSetupManagement({ directory, port, setupFetch, links, complete, normalFetch = null, issueSignin = null, issuePairing = null }) {
+// `siteFor(host)` and `forward(site, request)`: on a server with several sites,
+// a request for an added site's own address goes to that site unchanged.
+// `issueInvitation(slug)`: that site's single-use owner pairing code.
+export async function startSetupManagement({ directory, port, setupFetch, links, complete, normalFetch = null, issueSignin = null, issuePairing = null,
+  siteFor = null, forward = null, issueInvitation = null }) {
   const { id, key } = await loadIdentity(directory);
   const origin = originFor(port), generation = token();
   let normal = false, window = 0, calls = 0;
@@ -131,6 +135,18 @@ export async function startSetupManagement({ directory, port, setupFetch, links,
       if (split !== data.length - 1) return socket.destroy();
       try {
         const req = JSON.parse(data.subarray(0, split).toString('utf8'));
+        if (req?.action === 'issue-invitation') {
+          // The administrator's owner invitation for one added site.
+          if (!exactKeys(req, 'v,action,id,port,generation,requestId,site') || req.v !== 1 || req.id !== id || req.port !== port
+            || req.generation !== generation || !isToken(req.requestId) || typeof req.site !== 'string' || !/^[a-z][a-z0-9-]{0,31}$/u.test(req.site)
+            || mode() !== 'normal-ready' || typeof issueInvitation !== 'function' || issuedRequests.has(req.requestId) || issuedRequests.size >= 8192) {
+            return socket.end(JSON.stringify({ ok: false }));
+          }
+          issuedRequests.add(req.requestId);
+          return void Promise.resolve(issueInvitation(req.site)).then(({ code, expiresAt, label }) => {
+            socket.end(JSON.stringify({ ok: true, requestId: req.requestId, code, expiresAt, label }));
+          }, () => socket.end(JSON.stringify({ ok: false })));
+        }
         if (!exactKeys(req, 'v,action,id,port,generation,requestId') || req.v !== 1 || req.id !== id || req.port !== port
           || req.generation !== generation || !isToken(req.requestId) || !['issue-setup', 'revoke-setup', 'issue-signin', 'issue-pairing'].includes(req.action)) {
           return socket.end(JSON.stringify({ ok: false }));
@@ -171,6 +187,10 @@ export async function startSetupManagement({ directory, port, setupFetch, links,
     await chmod(adminPath, 0o600);
     http = Bun.serve({ unix: servicePath, idleTimeout: 15, async fetch(request) {
       const url = new URL(request.url);
+      if (normal && siteFor !== null && url.origin !== origin) {
+        const site = request.headers.get('host') === url.host ? siteFor(url.host) : null;
+        if (site !== null && url.pathname !== PROOF_PATH) return forward(site, request);
+      }
       if (url.origin !== origin || request.headers.get('host') !== new URL(origin).host) return new Response(null, { status: 421 });
       if (url.pathname === PROOF_PATH) {
         const nonce = url.search.slice(1);

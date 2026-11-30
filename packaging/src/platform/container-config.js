@@ -1,7 +1,7 @@
 // The container reconciler sees only two dedicated config volume roots. Their
 // ancestors are fixed directories on the immutable image, not node state.
 import { createHash, randomUUID } from 'node:crypto';
-import { constants, lstatSync } from 'node:fs';
+import { constants, lstatSync, readdirSync } from 'node:fs';
 import { open, rename, unlink } from 'node:fs/promises';
 import { MAX_CONFIG_BYTES, validateOwnerAlphaConfig } from '../../../apps/owner-alpha/src/config.js';
 
@@ -26,13 +26,31 @@ export function containerConfigGeneration(file = CONTAINER_CONFIG, uid = PUBLISH
   return `${st.dev}:${st.ino}:${st.ctimeNs}`;
 }
 
-export function watchContainerConfig({ onChange, file = CONTAINER_CONFIG, interval = 1000 }) {
+// The site registry copy and each added site's config copy also restart the
+// publisher when they change, so a new site's gatekeeper starts.
+export function siteConfigFiles(directory = DESTINATION_DIRECTORY) {
+  const files = [`${directory}/sites.json`];
+  try {
+    for (const slug of readdirSync(`${directory}/sites`)) {
+      if (/^[a-z][a-z0-9-]{0,31}$/u.test(slug)) files.push(`${directory}/sites/${slug}/owner-alpha.json`);
+    }
+  } catch { /* single site */ }
+  return files;
+}
+
+export function watchContainerConfig({ onChange, file = CONTAINER_CONFIG, interval = 1000, extraFiles = () => siteConfigFiles() }) {
+  const generations = () => [file, ...extraFiles()].map((entry) => `${entry}=${containerConfigGeneration(entry)}`).join('\n');
   const baseline = containerConfigGeneration(file);
+  let siteBaseline;
+  try { siteBaseline = generations(); } catch { siteBaseline = null; }
   const timer = setInterval(() => {
     let pending;
     try { pending = containerConfigGeneration(file); }
     catch { return; } // No verified new generation. Keep the running one.
-    if (pending !== null && pending !== baseline) { clearInterval(timer); onChange(); }
+    if (pending !== null && pending !== baseline) { clearInterval(timer); onChange(); return; }
+    let sites;
+    try { sites = generations(); } catch { return; }
+    if (siteBaseline !== null && sites !== siteBaseline) { clearInterval(timer); onChange(); }
   }, interval);
   timer.unref?.();
   return () => clearInterval(timer);
@@ -117,7 +135,11 @@ export async function reconcileContainerConfig({ source = SOURCE_DIRECTORY, dest
         await to.sync();
       } finally { await unlink(temp).catch((error) => { if (error.code !== 'ENOENT') throw error; }); }
     }
-    return createHash('sha256').update(bytes).digest('hex');
+    // Added sites: the registry and each added site's own config.
+    const { reconcileSiteConfigs } = await import('./container-sites.js');
+    const sites = source === SOURCE_DIRECTORY ? await reconcileSiteConfigs() : 'single-site';
+    const hash = createHash('sha256').update(bytes);
+    return (sites === 'single-site' ? hash : hash.update(sites)).digest('hex');
   } finally {
     await to?.close();
     await from.close();

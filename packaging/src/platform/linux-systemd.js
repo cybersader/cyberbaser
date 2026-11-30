@@ -685,14 +685,20 @@ export async function runPublisherService({ appRoot, signal = null }) {
   const owners = { directory: plan.owners, ...(plan.checkpointDirectory === undefined
     ? { enrollPort: plan.enrollPort, authorizedUids: enrollUid === null ? [] : [enrollUid] }
     : { checkpointDirectory: plan.checkpointDirectory }) };
+  // Added sites' gatekeepers run beside the first site's, in this process.
+  const added = record?.state === 'container'
+    ? await (await import('./container-sites.js')).startAddedGatekeepers({ appRoot, socketGroup, http, signal,
+      log: (line) => process.stdout.write(`Sites: ${line}\n`) })
+    : [];
   if (plan.mode === 'publisher') {
     await publisherCli.runPublisherCli({ configFile: plan.configFile, socketPath: plan.socketPath, repository: plan.repository,
       projectRoot: appRoot, socketGroup, owners, signal, ...(http ? { forgeOptions: { http } } : {}) });
-    return 0;
+  } else {
+    // No client ID: setup creates the GitHub App from a manifest; the publisher keeps it.
+    await publisherCli.runSetupForgeCli({ socketPath: plan.socketPath, stateDirectory: plan.stateDirectory, clientId: plan.clientId,
+      mirror: plan.mirror, checkout: plan.checkout, socketGroup, http, owners, signal });
   }
-  // No client ID: setup creates the GitHub App from a manifest; the publisher keeps it.
-  await publisherCli.runSetupForgeCli({ socketPath: plan.socketPath, stateDirectory: plan.stateDirectory, clientId: plan.clientId,
-    mirror: plan.mirror, checkout: plan.checkout, socketGroup, http, owners, signal });
+  await Promise.allSettled(added);
   return 0;
 }
 

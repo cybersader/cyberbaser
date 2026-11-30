@@ -48,7 +48,8 @@ reach=$(jq -r '.reach' "$layout")
 "$program" validate-reach "$reach" >/dev/null || fail 'Invalid reach in container install record.'
 
 if [[ $1 == truenas-node ]]; then
-  [[ $(jq -r '.listen.port' "$layout") == 4517 ]] || fail 'Unexpected TrueNAS port.'
+  # Any first-site port from the install record. Added sites take the next
+  # port pairs from the site registry, which the node keeps.
   mv -f -- "$layout" /run/cyberbaser/layout.json
   for child in home cache iroh setup renderers; do
     dir="/var/lib/cyberbaser/$child"
@@ -62,6 +63,8 @@ if [[ $1 == truenas-node ]]; then
     [[ -d "$dir" && ! -L "$dir" && $(stat -c '%u:%g:%a' "$dir") == "65532:65530:$mode" ]] || fail 'Unsafe job-store directory.'
   done
   export CYBERBASER_RENDERER_ISOLATION=socket-filter
+  # This node hosts the first site and every site the administrator adds.
+  export CYBERBASER_SITES=1
   umask 0007
   exec "$program" service-node --truenas
 fi

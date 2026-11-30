@@ -133,13 +133,22 @@ const OWNER_ADMIN = new Set(['enroll-code', 'reset-owners', 'ring-site', 'ring-i
 async function runOwnerAdmin([command, parameter, ...extra]) {
   try {
     const { LAYOUT, ownerRingInstalled, requireContainerRingCheckpoint } = await import('./platform/linux-systemd.js');
-    if (extra.length > 0 || (['ring-site', 'ring-claim-open'].includes(command) && parameter !== undefined)) throw new Error('invalid owner arguments');
+    // An added site's gatekeeper on a server with several sites: `--site <name>`.
+    const site = ['ring-site', 'ring-claim-open'].includes(command) && parameter === '--site' && extra.length === 1 ? extra[0] : null;
+    if ((site === null && extra.length > 0) || (['ring-site', 'ring-claim-open'].includes(command) && parameter !== undefined && site === null)) {
+      throw new Error('invalid owner arguments');
+    }
     const record = readInstallRecord();
     const ring = ownerRingInstalled(record);
     if (ring !== command.startsWith('ring-')) throw new Error('wrong installed owner authority');
     requireContainerRingCheckpoint(record);
     const { enrollCodeCli, importOwnerRingCli } = await import('../../apps/owner-alpha/bin/owner-alpha-publisher.js');
-    const ringOptions = { directory: LAYOUT.publisherOwners, checkpointDirectory: LAYOUT.publisherRingCheckpoint };
+    let ringOptions = { directory: LAYOUT.publisherOwners, checkpointDirectory: LAYOUT.publisherRingCheckpoint };
+    if (site !== null) {
+      const { addedSiteGatekeeper } = await import('./platform/container-sites.js');
+      const layout = await addedSiteGatekeeper(site);
+      ringOptions = { directory: layout.publisherOwners, checkpointDirectory: layout.publisherRingCheckpoint };
+    }
     if (command === 'ring-site' || command === 'ring-claim-open') {
       const { createOwnerRing } = await import('../../apps/owner-alpha/src/publisher/owner-ring.js');
       const gatekeeper = await createOwnerRing(ringOptions);

@@ -1,7 +1,8 @@
 import { mkdtemp } from 'node:fs/promises';
 import path from 'node:path';
 import { exactKeys, isToken, PROOF_PATH, token, verifySetupProof } from '../../apps/owner-alpha/src/setup-management.js';
-import { bridgeStream, githubConnect, socketBridge } from './setup-browser.js';
+import { ADD_COMPUTER, bridgeStream, githubConnect, socketBridge } from './setup-browser.js';
+import { inviteOwnerAction } from './setup-invite.js';
 import { setupProviders, setupRecord } from './setup-transport.js';
 import { addComputerAction, isFresh } from './setup-pair-computer.js';
 import { removeTree } from '../../apps/owner-alpha/src/safe-remove.js';
@@ -113,8 +114,12 @@ export async function startServerSetup(value, { runtime, providers = setupProvid
       if (peer.generation !== setupGeneration || (normal && peer.mode !== 'normal-ready')) throw new Error('wrong-instance');
       return peer;
     };
-    const onAction = normal && desktop ? addComputerAction({ record, session, request, checkCurrent: current,
+    const addComputer = normal && desktop ? addComputerAction({ record, session, request, checkCurrent: current,
       signal: actionScope.signal, clock, desktop }) : () => {};
+    // Sites: the administrator's Invite owner, for an added site on this server.
+    const invite = normal && desktop?.showInvitation ? inviteOwnerAction({ session, request, checkCurrent: current,
+      signal: actionScope.signal, clock, desktop }) : () => {};
+    const onAction = (line) => (line === ADD_COMPUTER ? addComputer(line) : invite(line));
     stopAccepting.push(await socketBridge(directory, 'browser.sock', (socket) => {
       if (!gate) return socket.destroy();
       const stream = session.openService('setup');

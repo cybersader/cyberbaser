@@ -15,6 +15,13 @@ const REMOTE = Object.freeze({ hold: `${installed} server hold`, service: `${ins
   'ring-claim-open': `/usr/bin/sudo -n -- ${installed} publisher ring-claim-open`,
   'ring-site': `/usr/bin/sudo -n -- ${installed} publisher ring-site` });
 export const PLUGIN_OPERATIONS = Object.freeze({ 'manifest.json': 'plugin-manifest', 'main.js': 'plugin-main', 'styles.css': 'plugin-style' });
+const SITE_SLUG = /^[a-z][a-z0-9-]{0,31}$/u;
+// The fixed per-site form of a publisher administration command. The site
+// name is checked against a strict pattern; it is the only added argument.
+function siteCommand(remote, action, site) {
+  if (!SITE_SLUG.test(site) || typeof remote[action] !== 'string') throw new Error('unsupported-publisher-action');
+  return `${remote[action]} --site ${site}`;
+}
 const TAIL_CHECK = /^https:\/\/login\.tailscale\.com\/a\/[a-zA-Z0-9]{6,128}$/;
 
 export function setupRecord(value) {
@@ -188,7 +195,7 @@ async function pinnedSession(route, address, port, directory, onCheck, signal, s
       return { input: run.child.stdin, output: run.child.stdout, closed: run.done, close: () => run.child.kill() };
     },
     async admin(action) {
-      if (!['issue-setup', 'revoke-setup', 'issue-signin', 'issue-pairing'].includes(action?.action)) throw new Error('unsupported-admin-action');
+      if (!['issue-setup', 'revoke-setup', 'issue-signin', 'issue-pairing', 'issue-invitation'].includes(action?.action)) throw new Error('unsupported-admin-action');
       const run = operation('admin');
       const timer = setTimeout(() => run.child.kill(), 5000).unref();
       try {
@@ -198,9 +205,13 @@ async function pinnedSession(route, address, port, directory, onCheck, signal, s
         return JSON.parse(out);
       } finally { clearTimeout(timer); run.child.kill(); }
     },
-    async publisher(action) {
+    // `site`: an added site's own gatekeeper on a server with several sites.
+    async publisher(action, site = null) {
       if (action !== 'ring-claim-open' && action !== 'ring-site') throw new Error('unsupported-publisher-action');
-      const output = (await typedRead(action, 2048, { captureError: true })).toString('utf8');
+      if (site !== null && !SITE_SLUG.test(site)) throw new Error('unsupported-publisher-action');
+      const operation = site === null ? action : `${action} --site ${site}`;
+      if (site !== null && !Object.hasOwn(remote, operation)) remote = { ...remote, [operation]: siteCommand(remote, action, site) };
+      const output = (await typedRead(operation, 2048, { captureError: true })).toString('utf8');
       return action === 'ring-site' ? output.trim() : JSON.parse(output);
     },
     pluginFile(name) {

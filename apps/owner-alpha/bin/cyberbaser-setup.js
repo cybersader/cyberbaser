@@ -75,6 +75,8 @@ if (import.meta.main) {
   const setup = await runFirstRun({ stateDirectory: path.resolve(stateDirectory), port: Number(portText), publisherSocket, reach,
     managementDirectory: layout.managedSetup === true ? path.join(path.resolve(stateDirectory), 'management') : null,
     checkout, mirror: layout.mirror ?? null, enrolPort: layout.enrollPort ?? null, ownerRing: layout.ownerRing === true,
+    // A site on a multi-site server: its own setup cookie name, from the trusted layout.
+    ...(typeof layout.setupCookieName === 'string' ? { cookieName: layout.setupCookieName } : {}),
     // Installer --site private: the website step offers the private site first.
     publication: layout.publication === 'private-site' ? 'private-site' : null,
     readerAddress: `http://${layout.listen?.host ?? '127.0.0.1'}:${(layout.listen?.port ?? Number(portText)) + 1}/` });

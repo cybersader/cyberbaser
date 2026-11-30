@@ -42,7 +42,7 @@ import { PRIVATE_SITE_PROVIDER } from './deployment/private-site.js';
 import { confirmLivePage, confirmNewPagesLive } from './live-confirm.js';
 import { assertOutsideVault, loadDeviceKeyRegistry } from './core/device-key-files.js';
 import { openDeviceStore } from './core/device-store.js';
-import { createPairingManager } from './core/pairing.js';
+import { createPairingManager, OWNER_INVITATION_TTL_MS } from './core/pairing.js';
 import { createRingJoinRelay } from './core/ring-join.js';
 import { bindIrohNode, CMD_ALPN, irohAudience, loadNodeSecret, PAIR_ALPN, startIrohCarrier } from './iroh-carrier.js';
 import { qrMatrix, qrPath } from './qr.js';
@@ -50,6 +50,8 @@ import { createNoteStatus } from './note-status.js';
 import { openNoteLinks } from './note-links.js';
 import { createMemoryEditSessionStore } from './core/edit-sessions.js';
 import { signedSocketAudience, startSignedRequestSocket } from './signed-request-socket.js';
+import { slugFromWorkspaceRoot } from './sites/registry.js';
+import { handleSiteAdminRoutes } from './sites/admin-page.js';
 import { createForgeSetup, handleForgeSetup } from './forge-setup.js';
 
 export { createOwnerProposalReviewService, createMemoryEditSessionStore };
@@ -222,11 +224,19 @@ function recoveryRefusal(state) {
     : json({ error: { code: 'recovery-in-progress', message: RECOVERY_IN_PROGRESS_MESSAGE } }, 409, { 'Retry-After': '30' });
 }
 
-function cookieHeader(processSession) {
-  return `${COOKIE_NAME}=${processSession}; Path=/; HttpOnly; SameSite=Strict`;
+// Cookies ignore ports, so every site on one server needs its own cookie name:
+// signing in to one site must never replace or present another site's session.
+// The original single site keeps its original name.
+export function ownerCookieName(config) {
+  const slug = slugFromWorkspaceRoot(config?.workspace?.root);
+  return slug === null ? COOKIE_NAME : `cb_owner_${slug.replaceAll('-', '_')}`;
 }
 
-function requestCookie(request) {
+function cookieHeader(processSession, name = COOKIE_NAME) {
+  return `${name}=${processSession}; Path=/; HttpOnly; SameSite=Strict`;
+}
+
+function requestCookie(request, name = COOKIE_NAME) {
   const raw = request.headers.get('cookie');
   if (raw === null || raw.length > 4096) return null;
   const matches = [];
@@ -234,7 +244,7 @@ function requestCookie(request) {
     const part = field.trim();
     const separator = part.indexOf('=');
     if (separator < 1) continue;
-    if (part.slice(0, separator) === COOKIE_NAME) matches.push(part.slice(separator + 1));
+    if (part.slice(0, separator) === name) matches.push(part.slice(separator + 1));
   }
   return matches.length === 1 ? matches[0] : null;
 }
@@ -1865,6 +1875,9 @@ export function createOwnerAlphaHandler({
   bundlePreview = undefined,
   // { store, pairing } when Iroh reach is on: the Devices and agents page.
   devices = null,
+  // The server's sites, on the first site's owner pages only: { current } is
+  // filled once the added sites have started. Null on any other site.
+  siteAdmin = null,
   // Publishing to GitHub: relays to the publisher's forge control, never a credential.
   forgeSetup = null,
   // { sessionToken, csrfToken } the first-run setup in this same process
@@ -1880,6 +1893,7 @@ export function createOwnerAlphaHandler({
   recovering = () => false,
 } = {}) {
   const config = validateOwnerAlphaConfig(configInput);
+  const cookieName = ownerCookieName(config);
   if (typeof recovering !== 'function') throw new TypeError('recovering must be a function');
   const appearance = validReviewAppearance(reviewAppearance, config);
   const previewBundle = bundlePreview === undefined ? createBundlePreview({ config, projectRoot }) : bundlePreview;
@@ -2038,7 +2052,7 @@ export function createOwnerAlphaHandler({
       managedSignin = null;
       const sessionToken = establishSession(signin);
       if (sessionToken === null) return errorResponse(403, 'invalid-bootstrap');
-      return response(null, 303, { Location: '/owner/devices', 'Set-Cookie': cookieHeader(sessionToken) });
+      return response(null, 303, { Location: '/owner/devices', 'Set-Cookie': cookieHeader(sessionToken, cookieName) });
     }
     const signInAsset = {
       '/owner/assets/bootstrap.js': 'bootstrap.js',
@@ -2063,7 +2077,7 @@ export function createOwnerAlphaHandler({
         const sessionToken = consumeBootstrap(body.token);
         body.token = null;
         if (sessionToken === null) return errorResponse(403, 'invalid-bootstrap');
-        return json({ ok: true }, 200, { 'Set-Cookie': cookieHeader(sessionToken) });
+        return json({ ok: true }, 200, { 'Set-Cookie': cookieHeader(sessionToken, cookieName) });
       }
       if (request.method !== 'GET') return response(null, 405, { Allow: 'GET, POST' });
       const query = queryObject(url, ['token']);
@@ -2071,7 +2085,7 @@ export function createOwnerAlphaHandler({
       if (sessionToken === null) return errorResponse(403, 'invalid-bootstrap');
       return response(null, 303, {
         Location: config.ownerPublication.enabled ? '/owner/publication' : readerHome,
-        'Set-Cookie': cookieHeader(sessionToken),
+        'Set-Cookie': cookieHeader(sessionToken, cookieName),
       });
     }
 
@@ -2092,7 +2106,7 @@ export function createOwnerAlphaHandler({
       } catch (error) { return errorResponse(error?.status ?? (error?.code === 'owner-handoff-capacity' ? 503 : 400), error?.code ?? 'invalid-owner-handoff'); }
     }
 
-    const deviceSession = resolveSession(requestCookie(request));
+    const deviceSession = resolveSession(requestCookie(request, cookieName));
     if (deviceSession === null && url.pathname === '/owner/in-place' && ['GET', 'HEAD'].includes(request.method)) {
       // The shared Edit control: anyone not signed in as owner returns to the
       // same reader page in visitor mode. Fixed reader origin, so no open redirect.
@@ -2128,6 +2142,7 @@ export function createOwnerAlphaHandler({
       '/owner/assets/apply.js': 'apply.js',
       '/owner/assets/publication.js': 'publication.js',
       '/owner/assets/devices.js': 'devices.js',
+      '/owner/assets/sites.js': 'sites.js',
       '/owner/assets/github.js': 'github.js',
       '/owner/assets/owner.css': 'owner.css',
       '/owner/assets/review.css': 'review.css',
@@ -2144,6 +2159,10 @@ export function createOwnerAlphaHandler({
 
     const devicesResponse = await handleDeviceRoutes({ request, url, csrfToken, devices });
     if (devicesResponse !== null) return devicesResponse;
+
+    const sitesResponse = await handleSiteAdminRoutes({ request, url, csrfToken, siteAdmin: siteAdmin?.current ?? null,
+      tools: { html, errorResponse, response, pageShell, sameSecret, readBoundedJson } });
+    if (sitesResponse !== null) return sitesResponse;
 
     if (url.pathname === '/owner/publication' || url.pathname.startsWith('/owner/publication/')
       || url.pathname.startsWith('/api/publication/')) {
@@ -2649,7 +2668,7 @@ export function createOwnerAlphaHandler({
     issueManagedSignin: { value: issueManagedSignin },
     bootstrapToken: { value: initialBootstrapToken, enumerable: false },
     issueBootstrap: { value: issueBootstrap, enumerable: false },
-    hasOwnerSession: { value: (request) => resolveSession(requestCookie(request)) !== null, enumerable: false },
+    hasOwnerSession: { value: (request) => resolveSession(requestCookie(request, cookieName)) !== null, enumerable: false },
     ownerOrigin: { value: expectedOrigin, enumerable: false },
     readerOrigin: { value: readerOrigin, enumerable: false },
     readerHome: { value: readerHome, enumerable: false },
@@ -2801,6 +2820,7 @@ export async function runOwnerAlphaServer({
   // The starter publish.yml commit first-run setup prepared, handed over in
   // the same process; kept on disk until the owner's device approves it.
   pendingStarter = null,
+  siteAdmin = null,
 } = {}) {
   if (typeof rebuildSite !== 'function'
     || typeof loadPipeline !== 'function'
@@ -2993,6 +3013,7 @@ export async function runOwnerAlphaServer({
     ...(adoptSession === null ? {} : { adoptSession }),
     upstream,
     recovering,
+    siteAdmin,
   });
   const readerFetch = createReader({ config, projectRoot, siteBase, hasOwnerSession: ownerFetch.hasOwnerSession, witnessToken });
   let runtime;
@@ -3048,6 +3069,13 @@ export async function runOwnerAlphaServer({
     issueManagedSignin: ownerFetch.issueManagedSignin,
     issuePairing: () => {
       const { code, expiresAt } = devices?.pairing.start({ kind: 'owner-device', access: 'full', label: 'This computer', confirm: 'in-hand' }) ?? {};
+      if (code === undefined) throw new Error('pairing-unavailable');
+      return { code, expiresAt };
+    },
+    // The administrator's owner invitation for this site: single use, 30 minutes.
+    issueOwnerInvitation: () => {
+      const { code, expiresAt } = devices?.pairing.start({ kind: 'owner-device', access: 'full', label: 'Site owner',
+        confirm: 'in-hand', ttlMs: OWNER_INVITATION_TTL_MS }) ?? {};
       if (code === undefined) throw new Error('pairing-unavailable');
       return { code, expiresAt };
     },
@@ -3128,6 +3156,8 @@ if (import.meta.main) {
   const readyFile = process.env.OWNER_ALPHA_READY_FILE;
   let runtime;
   let setupManagement;
+  let siteHost = null;
+  let forwardToSite = null;
   let disposeConsole;
   let stopping = false;
   const managedSetup = process.argv[3] === '--managed-setup';
@@ -3137,7 +3167,7 @@ if (import.meta.main) {
     if (stopping) return;
     stopping = true;
     disposeConsole?.();
-    await Promise.all([runtime?.stop(true), setupManagement?.close()]);
+    await Promise.all([runtime?.stop(true), setupManagement?.close(), siteHost?.stop()]);
     try {
       await removeOwnerAlphaReadyMarker(readyFile);
     } finally {
@@ -3155,14 +3185,31 @@ if (import.meta.main) {
   try {
     const { rendererLauncher } = await import('./renderer-isolation.js');
     await rendererLauncher();
-    runtime = await runOwnerAlphaServer({ configFile });
+    // A server that hosts several sites (TrueNAS install): this is site 1,
+    // the administrator's site, and the added sites start beside it.
+    const multiSite = process.env.CYBERBASER_SITES === '1';
+    const siteAdmin = multiSite ? { current: null } : null;
+    runtime = await runOwnerAlphaServer({ configFile, siteAdmin });
+    if (multiSite) {
+      const host = await import('./sites/host.js');
+      const { startSiteHost, startProductionSite } = host;
+      forwardToSite = host.forwardToSite;
+      const first = await loadOwnerAlphaConfig(configFile);
+      siteHost = await startSiteHost({ firstPort: first.listen.port, startSite: startProductionSite,
+        network: { relay: first.iroh?.relay ?? 'n0', reach: first.iroh?.reach ?? 'direct' },
+        log: (line) => console.log(`Sites: ${line}`) });
+      siteAdmin.current = siteHost;
+    }
     if (managedSetup) {
       const port = Number(process.argv[5]);
       if (runtime.ownerOrigin !== `http://127.0.0.1:${port}` || !path.isAbsolute(process.argv[4] ?? '')) throw new Error('wrong-managed-origin');
       const { startSetupManagement } = await import('./setup-management.js');
       setupManagement = await startSetupManagement({ directory: process.argv[4], port, complete: () => true,
         setupFetch: () => new Response(null, { status: 404 }), links: { revoke: () => false },
-        normalFetch: runtime.managementFetch, issueSignin: runtime.issueManagedSignin, issuePairing: runtime.issuePairing });
+        normalFetch: runtime.managementFetch, issueSignin: runtime.issueManagedSignin, issuePairing: runtime.issuePairing,
+        // Added sites answer on their own addresses through the same private stream.
+        ...(siteHost ? { siteFor: (host) => siteHost.siteForHost(host), forward: forwardToSite,
+          issueInvitation: (slug) => siteHost.inviteOwner(slug) } : {}) });
     }
     if (runtime.upstream?.current().state === 'unreachable') console.log('GitHub: cannot reach it now; serving your notes as last copied.');
     // The sign-in link is printed before job recovery finishes: a job waiting

@@ -34,6 +34,7 @@ export const REQUIRED_SAFETY_CHECKS = Object.freeze([
 const TRUST_ROUTES = Object.freeze(['auto-merge', 'quick-review']);
 const OFM_VERDICTS = Object.freeze(['clean', 'suspect']);
 const WORKSPACE_ROOT = '.workspace/owner-alpha';
+const SITE_WORKSPACE_ROOT_RE = /^\.workspace\/sites\/[a-z](?:[a-z0-9-]{0,30}[a-z0-9])?\/owner-alpha$/u;
 const REQUIRED_PATH_EXCLUDES = Object.freeze(['.git/**', '.workspace/**']);
 
 function objectAt(value, location, keys) {
@@ -555,13 +556,15 @@ function validateOwnerPublication(value) {
 function validateWorkspace(value) {
   const input = objectAt(value, '$.workspace', ['root', 'store', 'site', 'cache']);
   const root = repositoryRelativePath(input.root, '$.workspace.root');
-  if (root !== WORKSPACE_ROOT) {
-    fail('invalid-workspace-root', `$.workspace.root must be exactly "${WORKSPACE_ROOT}"`);
+  // One site per install keeps the original root. A site added to a multi-site
+  // server has its own root (and so its own job store) under .workspace/sites.
+  if (root !== WORKSPACE_ROOT && !SITE_WORKSPACE_ROOT_RE.test(root)) {
+    fail('invalid-workspace-root', `$.workspace.root must be exactly "${WORKSPACE_ROOT}" or ".workspace/sites/<site>/owner-alpha"`);
   }
   const children = Object.fromEntries(['store', 'site', 'cache'].map((key) => {
     const candidate = repositoryRelativePath(input[key], `$.workspace.${key}`);
     if (!isStrictlyWithin(root, candidate)) {
-      fail('workspace-path-outside-root', `$.workspace.${key} must be strictly beneath ${WORKSPACE_ROOT}`);
+      fail('workspace-path-outside-root', `$.workspace.${key} must be strictly beneath ${root}`);
     }
     return [key, candidate];
   }));

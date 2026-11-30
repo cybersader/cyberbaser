@@ -92,7 +92,7 @@ export function sandboxArgs(directory, command, { network = false } = {}) {
     '--chdir', directory, '--', ...command];
 }
 
-export async function bindBrowserLoops({ directory, port, fixturePort = null }) {
+export async function bindBrowserLoops({ directory, port, fixturePort = null, extraPorts = [] }) {
   const sockets = new Set(), servers = [];
   async function bind(localPort, file) {
     const server = net.createServer({ allowHalfOpen: true }, (client) => {
@@ -116,6 +116,7 @@ export async function bindBrowserLoops({ directory, port, fixturePort = null }) 
     await bind(port, 'browser.sock');
     const proxyPort = await bind(0, 'github.sock');
     if (fixturePort !== null) await bind(fixturePort, 'fixture.sock');
+    for (const extra of extraPorts) await bind(extra, 'browser.sock');
     return { proxyPort, close };
   } catch (error) { close(); throw error; }
 }
@@ -130,12 +131,29 @@ export async function findChromium() {
 
 export const DESKTOP_BINDING = 'cyberbaserDesktop';
 export const ADD_COMPUTER = 'add-this-computer';
+export const INVITE_OWNER = 'invite-owner';
+const SITE_SLUG = /^[a-z][a-z0-9-]{0,31}$/u;
+// The only actions a console page can ask for: one fixed word, or the fixed
+// invite word with one site name. Nothing else crosses this pipe.
 export function desktopAction(payload) {
   if (payload === ADD_COMPUTER) return ADD_COMPUTER;
   if (typeof payload !== 'string' || payload.length > 1024) return null;
-  try { return JSON.parse(payload)?.action === ADD_COMPUTER ? ADD_COMPUTER : null; }
-  catch { return null; }
+  try {
+    const value = JSON.parse(payload);
+    if (value?.action === ADD_COMPUTER) return ADD_COMPUTER;
+    if (value?.action === INVITE_OWNER && Object.keys(value).length === 2 && typeof value.site === 'string' && SITE_SLUG.test(value.site)) {
+      return `${INVITE_OWNER} ${value.site}`;
+    }
+    return null;
+  } catch { return null; }
 }
+export function isDesktopActionLine(line) {
+  return line === ADD_COMPUTER || (typeof line === 'string' && line.startsWith(`${INVITE_OWNER} `) && SITE_SLUG.test(line.slice(INVITE_OWNER.length + 1)));
+}
+// Added sites on the same server take the next port pairs after the first
+// site's. The console reaches each through the same verified private stream.
+export const CONSOLE_SITE_PORTS = 16;
+export const sitePorts = (port) => Array.from({ length: CONSOLE_SITE_PORTS }, (_, i) => port + 2 + i).filter((p) => p < 65535);
 
 // No generic CDP exposed on the outer pipe. The page can ask for one fixed
 // native action; neither arbitrary input nor results/claims cross this pipe.
@@ -144,7 +162,7 @@ export async function runBrowserWorker({ directory, port, chromium, mode = 'setu
   const origin = `http://127.0.0.1:${port}`;
   const profile = path.join(directory, 'profile');
   await mkdir(profile, { mode: 0o700 });
-  const loops = await bindBrowserLoops({ directory, port });
+  const loops = await bindBrowserLoops({ directory, port, extraPorts: mode === 'normal-ready' ? sitePorts(port) : [] });
   const browser = spawn(chromium, ['--remote-debugging-pipe', `--user-data-dir=${profile}`, '--incognito',
     `--proxy-server=http://127.0.0.1:${loops.proxyPort}`, '--disable-extensions', '--disable-sync',
     '--disable-background-networking', '--disable-crash-reporter', '--disable-dev-shm-usage', '--no-first-run', '--no-default-browser-check',
@@ -174,9 +192,9 @@ export async function runBrowserWorker({ directory, port, chromium, mode = 'setu
     } else if (method === 'Runtime.executionContextDestroyed') contexts.delete(params.executionContextId);
     else if (method === 'Runtime.executionContextsCleared') contexts.clear();
     else if (method === 'Runtime.bindingCalled' && readyForAction && performance.now() >= nextAction && params.name === DESKTOP_BINDING
-      && contexts.has(params.executionContextId) && desktopAction(params.payload) === ADD_COMPUTER) {
+      && contexts.has(params.executionContextId) && desktopAction(params.payload) !== null) {
       nextAction = performance.now() + 500;
-      process.stdout.write(`${ADD_COMPUTER}\n`);
+      process.stdout.write(`${desktopAction(params.payload)}\n`);
     }
   }
   browser.stdio[3].on('error', () => browser.kill());
@@ -272,8 +290,8 @@ export async function launchIsolatedBrowser({ directory, port, chromium, worker,
       for (;;) {
         const line = await iterator.next();
         if (line.done) return;
-        if (line.value !== ADD_COMPUTER) throw new Error('invalid-browser-event');
-        onAction(ADD_COMPUTER);
+        if (!isDesktopActionLine(line.value)) throw new Error('invalid-browser-event');
+        onAction(line.value);
       }
     })().catch(() => child.kill());
   }, async close() { child.stdin.end(); child.kill(); await done; } };

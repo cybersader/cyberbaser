@@ -5,6 +5,7 @@ import path from 'node:path';
 import { dlopen, FFIType } from 'bun:ffi';
 import { privateDirectory, recordKey } from '../../apps/owner-alpha/src/setup-management.js';
 import { findChromium, launchIsolatedBrowser, sandboxArgs, socketBridge } from './setup-browser.js';
+import { showInvitation } from './setup-invite.js';
 import { startServerSetup } from './setup-session.js';
 import { tailscaleCheck } from './setup-transport.js';
 import { installServerRecord, loadPairedSetupRecords, readInstallerRecord } from './setup-record-install.js';
@@ -238,7 +239,8 @@ export async function desktopServerSetup({ worker }) {
       try {
         attempt = await startServerSetup(record, { runtime: directory, signal: controller.signal,
           browser: (args) => launchIsolatedBrowser({ ...args, worker, chromium }), onCheck: check.onCheck,
-          desktop: { chooseVault, openObsidian, notice: (text, { signal }) => output(dialog('--info', text), signal) },
+          desktop: { chooseVault, openObsidian, notice: (text, { signal }) => output(dialog('--info', text), signal),
+            showInvitation: ({ html, signal }) => showInvitation({ html, runtime: directory, chromium, sandboxArgs, signal }) },
         });
         await check.close();
         let result;

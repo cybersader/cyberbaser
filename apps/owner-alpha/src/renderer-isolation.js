@@ -3,6 +3,7 @@ import { access, lstat, mkdir, mkdtemp } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { removeTree } from './safe-remove.js';
+import { withRenderLease } from './render-lease.js';
 
 const installed = fileURLToPath(new URL('../../../libexec/render-offline', import.meta.url));
 const restrictedBin = fileURLToPath(new URL('../../../renderers/quartz-cyberbase/restricted-bin', import.meta.url));
@@ -38,6 +39,11 @@ export async function withIsolatedRenderer({ workspace, output, outputWriteRoot 
   if (outputWriteRoot !== output && outputWriteRoot !== path.dirname(output)) {
     throw new Error('renderer output write root must be the output or its dedicated staging parent');
   }
+  // A multi-site server renders one site at a time (render-lease.js).
+  return withRenderLease(() => isolatedRender({ workspace, output, outputWriteRoot, env }, run));
+}
+
+async function isolatedRender({ workspace, output, outputWriteRoot, env }, run) {
   await mkdir(output, { recursive: true, mode: 0o700 });
   const scratch = await mkdtemp(path.join(workspace, '.render-tmp-'));
   try {

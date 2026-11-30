@@ -455,6 +455,13 @@ export function irohConfigFromLayout(layout) {
  * directories, listen address) belongs to the installer; the repository,
  * branch and workflow come from what setup found.
  */
+// A site on a multi-site server names its own workspace root, so its job
+// store, decisions and site output never share a directory with another site.
+function workspaceFromLayout(layout) {
+  const root = layout.workspaceRoot ?? '.workspace/owner-alpha';
+  return { root, store: `${root}/store`, site: `${root}/site`, cache: `${root}/cache` };
+}
+
 export function ownerConfigFromSetup(setup, layout) {
   if (!setup.repository) fail('setup-incomplete', 'no repository was picked');
   if (!(setup.forgeApp?.clientId ?? layout.clientId)) fail('setup-incomplete', 'no GitHub App client ID');
@@ -480,7 +487,7 @@ export function ownerConfigFromSetup(setup, layout) {
       path: detected?.path?.endsWith('.yml') ? detected.path : '.github/workflows/publish-site.yml',
       event: 'push', branch, jobs: detected?.jobs?.length ? detected.jobs : ['build', 'deploy'], environment: 'github-pages',
     },
-    workspace: { root: '.workspace/owner-alpha', store: '.workspace/owner-alpha/store', site: '.workspace/owner-alpha/site', cache: '.workspace/owner-alpha/cache' },
+    workspace: workspaceFromLayout(layout),
     paths: { include: ['**/*.md'], exclude: ['.git/**', '.workspace/**'] },
     limits: { maxSourceBytes: 2097152, maxReplacementBytes: 65536, maxChangedBytes: 65536, maxChangedLines: 60, maxArtifactBytes: 8388608,
       requestTimeoutMs: 30000, networkTimeoutMs: 900000 },
@@ -796,10 +803,15 @@ export function createFirstRunHandler({
   publication = null,
   // Where the private site is served (http://HOST:READERPORT/), shown on the website step.
   readerAddress = null, sessionClock = Date.now, sessionTtlMs = Infinity, managed = false, ownerRing = false,
+  // A site on a multi-site server has its own setup cookie (cookies ignore ports).
+  cookieName = null,
 }) {
   const tools = ownerHttpTools();
   const sessionEnded = managed ? MANAGED_SESSION_ENDED : SESSION_ENDED;
-  const { html, json, errorResponse, response, readBoundedJson, sameSecret, exactToken, requestCookie, cookieHeader, staticResponse } = tools;
+  const { html, json, errorResponse, response, readBoundedJson, sameSecret, exactToken, staticResponse } = tools;
+  if (cookieName !== null && (typeof cookieName !== 'string' || !/^cb_setup_[a-z0-9_]{1,32}$/u.test(cookieName))) throw new TypeError('invalid setup cookie name');
+  const requestCookie = (request) => tools.requestCookie(request, ...(cookieName === null ? [] : [cookieName]));
+  const cookieHeader = (value) => tools.cookieHeader(value, ...(cookieName === null ? [] : [cookieName]));
   const make = createToken ?? tools.token;
   if (listen?.host !== '127.0.0.1' || !Number.isInteger(listen?.port)) throw new TypeError('setup listens on 127.0.0.1 only');
   const expectedHost = `${listen.host}:${listen.port}`;
@@ -1131,7 +1143,7 @@ export async function runFirstRun({
   pairCommand, serve = Bun.serve, createToken, clock, checkout = undefined, mirror = null,
   // The publisher's enrolment page port (port + 2 in the installed layout), or null.
   enrolPort = null,
-  publication = null, readerAddress = null, managementDirectory = null, sessionTtlMs = 2 * 60 * 60_000, ownerRing = false,
+  publication = null, readerAddress = null, managementDirectory = null, sessionTtlMs = 2 * 60 * 60_000, ownerRing = false, cookieName = null,
 }) {
   const state = await openSetupState(stateDirectory);
   const tools = ownerHttpTools();
@@ -1148,7 +1160,7 @@ export async function runFirstRun({
   const readyPage = new Promise((resolve) => { ready = resolve; });
   const managed = managementDirectory !== null;
   const handler = createFirstRunHandler({ listen: { host: '127.0.0.1', port }, state, links, relay, notes, starter, reach, pairCommand,
-    createToken, onComplete: finish, onReadyPage: ready, enrolPort: managed ? null : enrolPort, publication, readerAddress, ownerRing,
+    createToken, onComplete: finish, onReadyPage: ready, enrolPort: managed ? null : enrolPort, publication, readerAddress, ownerRing, cookieName,
     ...(managed ? { sessionClock: clock, sessionTtlMs, managed } : {}) });
   // A restart while the notes were being copied picks the copy up again.
   const resumed = state.read();

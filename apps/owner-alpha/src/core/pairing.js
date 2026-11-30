@@ -9,6 +9,9 @@ import { OWNER_GRANTS } from './grants.js';
 // the original grants on proof; an agent also needs the owner's comparison.
 
 export const PAIRING_CODE_TTL_MS = 5 * 60_000;
+// An owner invitation the administrator sends: still single use, but it must
+// survive being sent to someone and opened later.
+export const OWNER_INVITATION_TTL_MS = 30 * 60_000;
 export const PAIRING_CONFIRM_WINDOW_MS = 5 * 60_000;
 export const PAIRING_REFUSAL = 'pairing-refused';
 const MAX_OPEN_PAIRINGS = 8;
@@ -147,19 +150,20 @@ export function createPairingManager({ ownerId, store, clock = Date.now, random 
     },
     available: () => node !== null,
 
-    start({ kind, access, label, confirm = kind === 'owner-device' ? 'in-hand' : 'words' }) {
+    start({ kind, access, label, confirm = kind === 'owner-device' ? 'in-hand' : 'words', ttlMs = PAIRING_CODE_TTL_MS }) {
       const at = now();
       sweep(at);
       const grants = ACCESS_CHOICES[kind]?.[access];
       if (!node || !Object.hasOwn(ACCESS_CHOICES, kind) || !Object.hasOwn(ACCESS_CHOICES[kind], access) || !grants
         || !boundedText(label, 64) || !['words', 'in-hand'].includes(confirm)
-        || (kind === 'agent' && confirm !== 'words')) refuse();
+        || (kind === 'agent' && confirm !== 'words')
+        || ![PAIRING_CODE_TTL_MS, OWNER_INVITATION_TTL_MS].includes(ttlMs) || (ttlMs !== PAIRING_CODE_TTL_MS && kind !== 'owner-device')) refuse();
       if ([...pairings.values()].filter((record) => ['open', 'awaiting', 'confirming'].includes(record.state)).length >= MAX_OPEN_PAIRINGS) refuse();
       const enrollmentId = random(16).toString('hex');
       const secret = Buffer.from(random(32));
       if (!HEX32.test(enrollmentId) || secret.length !== 32 || pairings.has(enrollmentId)) refuse();
       const record = { enrollmentId, kind, access, label, confirm, grants: Object.freeze([...grants]), secret,
-        expiresAt: at + PAIRING_CODE_TTL_MS, state: 'open', waiters: [], timer: null };
+        expiresAt: at + ttlMs, state: 'open', waiters: [], timer: null };
       pairings.set(enrollmentId, record);
       return Object.freeze({ enrollmentId, expiresAt: record.expiresAt,
         code: formatPairingCode({ ticket: node.ticket, enrollmentId, secret }) });
