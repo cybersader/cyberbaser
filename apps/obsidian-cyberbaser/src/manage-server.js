@@ -149,6 +149,12 @@ export class ManageServerModal extends Modal {
       await this.showSites('Public website connected.');
     }, true);
     const more = contentEl.createDiv({ cls: 'cyberbaser-actions' });
+    if (pub.connection === 'connected' && pub.head && pub.head !== pub.liveCommit) {
+      this.button(more, 'Publish current version', async (tap) => {
+        await this.server.publishCurrentVersion(site.slug, pub, tap);
+        await this.showSites('The current version is live on the public website.');
+      }, true);
+    }
     if (pub.hasPrevious) {
       this.button(more, 'Restore previous version', async (tap) => {
         await this.server.restorePublicWebsite(site.slug, pub, tap);

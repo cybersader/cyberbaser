@@ -89,6 +89,8 @@ const MESSAGES = Object.freeze({
   'public-deploy-address-mismatch': "The public address must be the site's own address, starting with https:// and ending with /.",
   'public-deploy-no-previous': 'There is no earlier public version to restore.',
   'public-deploy-version-mismatch': 'The public website changed since this was shown. Open Public website again.',
+  'public-deploy-withdrawn': 'That version was withdrawn by a restore. Publish a newer change, or use Publish current version.',
+  'public-deploy-state-ambiguous': 'The public website is in a state this server did not record. Check it in Cloudflare before trying again.',
   'public-website-unverified': "Your server could not prove which gatekeeper runs that site, so the token was not sent.",
   'public-website-key-changed': "That site's gatekeeper key changed since you last connected it, so the token was not sent. Check the server before trying again.",
   'approval-not-found': 'That approval is no longer waiting.',

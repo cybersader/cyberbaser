@@ -8,13 +8,22 @@
 //                                that the administrator's device seals a token to
 //   connect     {record}         ring-signed public-deploy-connect (site 1's ring)
 //   disconnect  {record}         ring-signed public-deploy-disconnect
-//   rollback    {record}         ring-signed public-deploy-rollback
-//   deploy      {jobId}          build and deploy the public site of one completed job;
-//                                while one runs, the newest request waits in
-//                                queue.json and runs next (answer: queued)
+//   rollback    {record}         ring-signed public-deploy-rollback (target and both versions)
+//   redeploy    {record}         ring-signed public-deploy-redeploy: build and deploy the
+//                                current head, also after a restore
+//   deploy      {jobId}          build and deploy the public site of one completed job.
+//                                Admission is serialized and checks the job first
+//                                (evidence, authorization, mirror head); an invalid
+//                                job is refused and never displaces waiting work.
+//                                While one runs, the newest admitted job waits in
+//                                queue.json and runs next (answer: queued). Running
+//                                work is claimed (queue.claim.json) and removed only
+//                                after it finished, so a restart reruns it.
 // The node relays sealed bytes it cannot open; only this process opens them.
 import { constants } from 'node:fs';
+import { randomBytes } from 'node:crypto';
 import { lstat, open, readFile, rename, unlink } from 'node:fs/promises';
+import path from 'node:path';
 import net from 'node:net';
 import { openSealed, publicDeploySealContext } from '../../../../../packages/signed-intent/src/admin-intent.js';
 import { OwnerAlphaError, fail } from '../../errors.js';
@@ -22,12 +31,14 @@ import { validateJobId } from '../../job-state.js';
 import { READ_TIMEOUT_MS, readFrame, restrictSocket, validSocketPath } from '../protocol.js';
 import { PUBLIC_DEPLOY_CODES, publicDeployCode } from './index.js';
 
-export const DEPLOY_OPERATIONS = Object.freeze(['status', 'seal-key', 'connect', 'disconnect', 'rollback', 'deploy']);
+export const DEPLOY_OPERATIONS = Object.freeze(['status', 'seal-key', 'connect', 'disconnect', 'rollback', 'redeploy', 'deploy']);
 export const MAX_DEPLOY_REQUEST_BYTES = 16 * 1024;
 export const MAX_DEPLOY_RESPONSE_BYTES = 64 * 1024;
-const RECORD_OPS = Object.freeze({ connect: 'public-deploy-connect', disconnect: 'public-deploy-disconnect', rollback: 'public-deploy-rollback' });
+const RECORD_OPS = Object.freeze({ connect: 'public-deploy-connect', disconnect: 'public-deploy-disconnect', rollback: 'public-deploy-rollback',
+  redeploy: 'public-deploy-redeploy' });
 export const DEPLOY_CODES = Object.freeze([...PUBLIC_DEPLOY_CODES, 'deploy-invalid-request', 'deploy-unsupported', 'deploy-refused',
-  'deploy-busy', 'publisher-job-not-admitted', 'public-deploy-superseded', 'publication-evidence-missing']);
+  'deploy-busy', 'publisher-job-not-admitted', 'public-deploy-superseded', 'publication-evidence-missing', 'public-deploy-not-authorized',
+  'public-deploy-withdrawn']);
 const SEAL_TTL_MS = 5 * 60_000;
 const MAX_SEAL_KEYS = 4;
 const subtle = () => globalThis.crypto.subtle;
@@ -77,37 +88,77 @@ export async function startDeployControl({ socketPath, service, ownerKeys, deplo
   } catch (error) { if (error?.code !== 'ENOENT') throw error; }
   const sealKeys = new Map();
   let running = null;
+  // Admission runs one request at a time: check, then queue or start.
+  let admission = Promise.resolve();
+  const serialized = (task) => {
+    const result = admission.then(task, task);
+    admission = result.catch(() => {});
+    return result;
+  };
+  const claimFile = queueFile === null ? null : `${queueFile.replace(/\.json$/u, '')}.claim.json`;
 
-  // The newest waiting job, kept on disk so a restart does not lose it.
-  async function writeQueue(jobId) {
+  async function syncDirectory(file) {
+    const directory = await open(path.dirname(file), constants.O_RDONLY | constants.O_DIRECTORY);
+    try { await directory.sync(); } finally { await directory.close(); }
+  }
+  // The newest admitted waiting job, durable before it is acknowledged.
+  async function writeQueue(entry) {
     if (queueFile === null) return;
-    const temporary = `${queueFile}.${process.pid}.tmp`;
-    const handle = await open(temporary, constants.O_CREAT | constants.O_TRUNC | constants.O_WRONLY | constants.O_NOFOLLOW, 0o600);
-    try { await handle.writeFile(JSON.stringify({ v: 1, jobId })); await handle.sync(); } finally { await handle.close(); }
-    await rename(temporary, queueFile);
+    const temporary = `${queueFile}.${randomBytes(8).toString('hex')}.tmp`;
+    const handle = await open(temporary, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY | constants.O_NOFOLLOW, 0o600);
+    try {
+      try { await handle.writeFile(JSON.stringify({ v: 1, ...entry })); await handle.sync(); } finally { await handle.close(); }
+      await rename(temporary, queueFile);
+      await syncDirectory(queueFile);
+    } finally { await unlink(temporary).catch(() => {}); }
   }
-  async function takeQueue() {
+  async function readEntry(file) {
+    try {
+      const value = JSON.parse(await readFile(file, 'utf8'));
+      return value?.v === 1 ? { jobId: validateJobId(value.jobId), commit: String(value.commit ?? '') } : null;
+    } catch { return null; }
+  }
+  // Claim the waiting job by moving it aside: a newer request written after
+  // this point is a new queue.json and is never deleted by this claim.
+  async function claimNext() {
     if (queueFile === null) return null;
-    let jobId = null;
-    try { jobId = validateJobId(JSON.parse(await readFile(queueFile, 'utf8')).jobId); } catch { jobId = null; }
-    await unlink(queueFile).catch(() => {});
-    return jobId;
+    const leftover = await readEntry(claimFile);
+    if (leftover !== null) return leftover;
+    try { await rename(queueFile, claimFile); } catch (error) { if (error?.code === 'ENOENT') return null; throw error; }
+    await syncDirectory(claimFile);
+    const entry = await readEntry(claimFile);
+    if (entry === null) await acknowledge();
+    return entry ?? claimNext();
   }
-  // Run one job, then every job that queued meanwhile (only the newest is kept).
-  function runFrom(jobId) {
+  async function acknowledge() {
+    if (claimFile === null) return;
+    await unlink(claimFile).catch(() => {});
+    await syncDirectory(claimFile).catch(() => {});
+  }
+  // Run one job, then each job claimed after it.
+  function runFrom(jobId, { claimed = false } = {}) {
     const first = deployJob(jobId);
     running = (async () => {
       await first.catch(() => {});
-      for (let next = await takeQueue(); next !== null; next = await takeQueue()) await deployJob(next).catch(() => {});
+      if (claimed) await acknowledge();
+      for (let next = await claimNext(); next !== null; next = await claimNext()) {
+        await deployJob(next.jobId).catch(() => {});
+        await acknowledge();
+      }
     })().finally(() => { running = null; onDrained(); });
     return first;
   }
-  async function deploy(jobId) {
-    if (running !== null) {
-      await writeQueue(jobId);
-      return { state: 'queued', jobId };
-    }
-    return runFrom(jobId);
+  function deploy(jobId) {
+    return serialized(async () => {
+      // Only a job that is eligible now (evidence, authorization, mirror head)
+      // is admitted; a refused one never touches the queue.
+      const checked = typeof deployJob.check === 'function' ? await deployJob.check(jobId) : { jobId, commit: '' };
+      if (running !== null) {
+        await writeQueue({ jobId: checked.jobId, commit: checked.commit });
+        return { state: 'queued', jobId: checked.jobId };
+      }
+      return { start: runFrom(checked.jobId) };
+    }).then((admitted) => (admitted.start ? admitted.start : admitted));
   }
 
   async function issueSealKey() {
@@ -157,7 +208,12 @@ export async function startDeployControl({ socketPath, service, ownerKeys, deplo
       let result;
       try {
         switch (request.op) {
-          case 'status': result = await service.status(); break;
+          case 'status': {
+            // The branch head this publisher holds, so a redeploy can name it.
+            const held = typeof deployJob?.head === 'function' ? await deployJob.head().catch(() => null) : null;
+            result = { ...await service.status(), head: held };
+            break;
+          }
           case 'seal-key': result = await issueSealKey(); break;
           case 'connect': result = await connect(request.record); break;
           case 'disconnect': await admitted(request.record, RECORD_OPS.disconnect); result = await service.disconnect(); break;
@@ -165,6 +221,21 @@ export async function startDeployControl({ socketPath, service, ownerKeys, deplo
             const subject = (await admitted(request.record, RECORD_OPS.rollback)).intent.subject;
             if (subject.site !== site) throw new OwnerAlphaError('deploy-refused', 'that request is for another site');
             result = await service.rollback({ target: subject.target, expectedActive: subject.expectedActive, restore: subject.restore });
+            break;
+          }
+          case 'redeploy': {
+            const subject = (await admitted(request.record, RECORD_OPS.redeploy)).intent.subject;
+            const status = await service.status();
+            if (subject.site !== site || JSON.stringify(subject.target) !== JSON.stringify(status.target)) {
+              throw new OwnerAlphaError('deploy-refused', 'that request is for another public website');
+            }
+            if (typeof deployJob.redeploy !== 'function') throw new OwnerAlphaError('deploy-unsupported', 'no redeploy here');
+            result = await serialized(async () => {
+              if (running !== null) throw new OwnerAlphaError('deploy-busy', 'a public deployment is running; try again shortly');
+              const started = deployJob.redeploy(subject.commit);
+              running = started.catch(() => {}).finally(() => { running = null; });
+              return started;
+            });
             break;
           }
           default: result = await deploy(request.jobId);
@@ -182,11 +253,12 @@ export async function startDeployControl({ socketPath, service, ownerKeys, deplo
     server.listen({ path: address, backlog: 8 }, () => { server.off('error', reject); resolve(); });
   });
   await restrictSocket(address, uid, socketGroup);
-  // After a restart: settle a journaled activation, then run a waiting job.
+  // After a restart: settle a journaled activation, then rerun claimed
+  // (unacknowledged) work, then the waiting job.
   Promise.resolve().then(async () => {
     await service.reconcile?.().catch(() => {});
-    const waiting = await takeQueue();
-    if (waiting !== null && running === null) runFrom(waiting).catch(() => {});
+    const waiting = await claimNext().catch(() => null);
+    if (waiting !== null && running === null) runFrom(waiting.jobId, { claimed: true }).catch(() => {});
   });
   return Object.freeze({
     address,

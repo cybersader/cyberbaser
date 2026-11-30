@@ -509,7 +509,10 @@ function assertPushedReceipt(pushed, committed, config) {
 // The pipeline holds the mutation lock; the IPC publisher must not acquire it again.
 // approvalGate (publisher only, approval-gate.js): every push first needs the
 // owner's signed approval for exactly this commit. Absent, nothing changes.
-export function createJobPublisher({ config, context, pushCommit = pushExactCommit, bindCommitMessage = false, approvalGate = null }) {
+// onPushed (publisher only): called with { jobId, commit, policyRevision }
+// after the publisher itself pushed and recorded the push; the public website
+// records its own authorization there (public-deploy/index.js authorizePush).
+export function createJobPublisher({ config, context, pushCommit = pushExactCommit, bindCommitMessage = false, approvalGate = null, onPushed = null }) {
   const options = artifactOptions(config);
   const policyRevision = computePolicyRevision(config);
   return async function publishJob(id) {
@@ -552,6 +555,7 @@ export function createJobPublisher({ config, context, pushCommit = pushExactComm
         publisherReceiptBase64: Buffer.from(JSON.stringify(signed), 'utf8').toString('base64') };
     }
     await saveRecord(context, paths.pushed, 'owner-alpha-pushed-effect', jobId, pushed, options);
+    if (onPushed !== null) await onPushed({ jobId, commit: pushed.commit, policyRevision });
     return pushed.status;
   };
 }

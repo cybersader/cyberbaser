@@ -16,7 +16,8 @@ export function requireEnforcedOwners(owners) {
   }
 }
 
-export async function startOwnerServices({ owners, socketPath, uid, socketGroup = null, mirror = null, starterCheckout = null,
+// onBundlePushed(commit): after a signed page bundle was pushed (public website authorization).
+export async function startOwnerServices({ owners, socketPath, uid, socketGroup = null, mirror = null, starterCheckout = null, onBundlePushed = null,
   log = (line) => process.stdout.write(`${line}\n`), now = Date.now }) {
   requireEnforcedOwners(owners);
   const { directory, checkpointDirectory } = owners;
@@ -29,8 +30,10 @@ export async function startOwnerServices({ owners, socketPath, uid, socketGroup 
       authorize: (target) => gate.authorize(record, target) });
   // Page bundles go through the mirror like the starter, always signed.
   const publishBundle = mirror === null || starterCheckout === null || typeof mirror.publishBundle !== 'function' ? null
-    : ({ commit, record }) => mirror.publishBundle({ checkout: starterCheckout, commit,
+    : async ({ commit, record }) => { const result = await mirror.publishBundle({ checkout: starterCheckout, commit,
       authorize: (target) => gate.authorize(record, target) });
+      if (onBundlePushed !== null) await onBundlePushed(commit);
+      return result; }
   const opened = [];
   try {
     opened.push(await startOwnerControl({ socketPath, ownerKeys, uid, socketGroup, publishStarter, publishBundle }));

@@ -3,7 +3,7 @@ import { constants } from 'node:fs';
 import { lstat, open, realpath, unlink } from 'node:fs/promises';
 import net from 'node:net';
 import path from 'node:path';
-import { validateOwnerAlphaConfig } from '../config.js';
+import { computePolicyRevision, validateOwnerAlphaConfig } from '../config.js';
 import { OwnerAlphaError, fail } from '../errors.js';
 import { validateJobId } from '../job-state.js';
 import { createJobPublisher } from '../pipeline.js';
@@ -205,17 +205,22 @@ export async function startPublisher({ config, context, socketPath, repository, 
       : await createMirror({ directory: mirrorPath, uid: Number(uid), forgeAccess, ...(mirrorOptions ?? {}) });
     const pushCommit = await createIsolatedPush({ repository, checkout, uid: Number(uid), forgeAccess,
       onPushed: mirror === null ? null : (pushed) => mirror.adoptPack(pushed) });
+    // The public website (below) authorizes, at push time, each commit this
+    // publisher itself pushes; set once the service exists.
+    let publicService = null;
+    const authorizePush = (pushed) => (publicService === null ? null : publicService.authorizePush(pushed));
     if (owners !== null) {
       // With a mirror, the starter publish.yml setup prepared can still be
       // published here once the owner's device signs it: setup ends before the
       // phone is enrolled, so the approval usually arrives in normal mode.
       ownerServices = await startOwnerServices({ owners, socketPath, uid: Number(uid), socketGroup,
         ...(mirror === null ? {} : { mirror, starterCheckout: checkout }),
+        onBundlePushed: (commit) => authorizePush({ jobId: null, commit, policyRevision: computePolicyRevision(config) }),
         ...(log === undefined ? {} : { log }) });
     }
     // The caller holds the pipeline mutation lock; taking it here would deadlock.
     publish = createJobPublisher({ config, context: publisherContext, pushCommit, bindCommitMessage: true,
-      approvalGate: ownerServices?.gate ?? null });
+      approvalGate: ownerServices?.gate ?? null, onPushed: authorizePush });
     await listen(server, socketPath);
     ownedSocket = await restrictSocket(socketPath, Number(uid), socketGroup);
     await ownerFile.truncate(0);
@@ -224,7 +229,7 @@ export async function startPublisher({ config, context, socketPath, repository, 
     if (forgeAccess !== null) forgeControl = await startForgeControl({ socketPath, forgeAccess, uid: Number(uid), socketGroup, mirror });
     if (publicDeploy !== null && config.publicSite) {
       const listen = config.listen;
-      const service = await createPublicDeploy({ directory: publicDeploy.directory, providerName: config.publicSite.provider,
+      const service = publicService = await createPublicDeploy({ directory: publicDeploy.directory, providerName: config.publicSite.provider,
         policy: { ownerOrigins: [`http://${listen.host}:${listen.port}`, `http://${listen.host}:${listen.readerPort}`],
           tailnetSuffixes: publicDeploy.tailnetSuffixes ?? [] },
         uid: Number(uid), ...(publicDeploy.http ? { http: publicDeploy.http } : {}), ...(publicDeploy.sleep ? { sleep: publicDeploy.sleep } : {}),
@@ -233,6 +238,8 @@ export async function startPublisher({ config, context, socketPath, repository, 
       // its own scratch (outside the credential directory).
       const deployJob = createPublicJobDeployer({ config, context: publisherContext, service, mirror, ownerKeys: ownerServices?.ownerKeys ?? null,
         workDirectory: publicDeploy.buildDirectory ?? path.join(path.dirname(publicDeploy.directory), 'public-build'),
+        // The administrator-installed renderer pin, held by this publisher (never node config).
+        rendererPinFile: publicDeploy.rendererPinFile ?? path.join(path.dirname(publicDeploy.directory), 'renderer-pin.json'),
         ...(publicDeploy.render ? { render: publicDeploy.render } : {}) });
       deployControl = await startDeployControl({ socketPath, service, ownerKeys: ownerServices?.ownerKeys ?? null, deployJob,
         site: publicDeploy.site ?? 'site-1', queueFile: path.join(publicDeploy.directory, 'queue.json'), uid: Number(uid), socketGroup });

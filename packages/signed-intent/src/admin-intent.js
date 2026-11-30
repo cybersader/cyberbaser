@@ -17,7 +17,7 @@ export const ADMIN_KINDS = Object.freeze(['site-add', 'site-pause', 'site-resume
   // A site's public website (design/public-deployment.mdx): connect a deploy
   // credential sealed to that site's gatekeeper, disconnect it, or restore the
   // previous public version. None of them can change content or publish.
-  'public-deploy-connect', 'public-deploy-disconnect', 'public-deploy-rollback']);
+  'public-deploy-connect', 'public-deploy-disconnect', 'public-deploy-rollback', 'public-deploy-redeploy']);
 export const ADMIN_LIMITS = Object.freeze({ maxLifetimeMs: 5 * 60_000, maxClockSkewMs: 60_000, maxLabel: 48, maxRepository: 140 });
 export const SEAL_INFO = 'cyberbaser.admin-seal.v1';
 export const PUBLIC_DEPLOY_SEAL_DOMAIN = 'cyberbaser.public-deploy-credential.v1';
@@ -87,6 +87,10 @@ function validSubject(kind, subject) {
     // A restore names exactly what it changes: the target, the version that
     // must be live now, and the version to make live. If a deploy happened
     // since it was signed, the gatekeeper refuses it.
+    // An explicit redeploy of the current head (for example the first public
+    // upload of a site, or after a restore), bound to the target and commit.
+    case 'public-deploy-redeploy': return exactKeys(subject, ['site', 'target', 'commit']) && typeof subject.site === 'string'
+      && SLUG.test(subject.site) && validTarget(subject.target) && typeof subject.commit === 'string' && /^[0-9a-f]{40}$/u.test(subject.commit);
     case 'public-deploy-rollback': return exactKeys(subject, ['site', 'target', 'expectedActive', 'restore'])
       && typeof subject.site === 'string' && SLUG.test(subject.site) && validTarget(subject.target)
       && typeof subject.expectedActive === 'string' && VERSION.test(subject.expectedActive)

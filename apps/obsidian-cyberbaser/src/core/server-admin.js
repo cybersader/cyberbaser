@@ -53,6 +53,8 @@ function publicWebsite(value) {
     connection: ['connected', 'needs-new-token', 'not-connected'].includes(value.connection) ? value.connection : 'not-connected',
     target, publicBaseUrl: text(value.publicBaseUrl), liveCommit: text(value.live?.commit), restored: value.live?.restored === true,
     liveVersionId: version(value.live?.versionId), previousVersionId: version(value.previous?.versionId),
+    head: typeof value.head === 'string' && /^[0-9a-f]{40}$/u.test(value.head) ? value.head : null,
+    withdrawnCommit: typeof value.withdrawnCommit === 'string' ? value.withdrawnCommit : null,
     hasPrevious: version(value.previous?.versionId) !== null, lastProblem: value.lastAttempt?.state === 'public-deploy-failed'
       ? text(value.lastAttempt.code) : null });
 }
@@ -136,6 +138,11 @@ export function createServerAdmin({ request, ring, pins = memoryPins() }) {
       return (await signed('public-deploy-connect', { ...chosen, sealed }, tap)).reply;
     },
     disconnectPublicWebsite: async (slug, tap) => (await signed('public-deploy-disconnect', { site: slug }, tap)).reply,
+    /** Publish the current version now (first upload, or after a restore): signed over the target and commit. */
+    async publishCurrentVersion(slug, { target, head }, tap) {
+      if (target === null || typeof head !== 'string' || !/^[0-9a-f]{40}$/u.test(head)) refuse('public-website-unavailable');
+      return (await signed('public-deploy-redeploy', { site: slug, target, commit: head }, tap)).reply;
+    },
     /** Restore exactly the version shown: the request names the target, the live version and the one to restore. */
     async restorePublicWebsite(slug, { target, liveVersionId, previousVersionId }, tap) {
       if (target === null || !VERSION.test(liveVersionId ?? '') || !VERSION.test(previousVersionId ?? '')) refuse('public-deploy-no-previous');
