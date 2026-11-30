@@ -19,7 +19,7 @@
 //   status()                               -> plain status, never a credential
 //   saveCredential({ token, target, publicBaseUrl }) -> status (after one read-only check)
 //   describeTarget()                       -> { provider, target, publicBaseUrl } | null
-//   deploy({ snapshot, commit, expectedBaseUrl, beforeActivate }) -> what went live
+//   deploy({ snapshot, commit, expectedBaseUrl, expectedTarget, revalidate }) -> what went live
 //   current()                              -> the provider's live version
 //   rollback({ target, expectedActive, restore }) -> re-activate exactly that recorded version
 //   reconcile()                            -> settle an activation whose answer was lost
@@ -169,7 +169,7 @@ export async function createPublicDeploy({ directory, providerName, providers = 
     }
     return { token: provider.validateToken(stored.token), target: provider.validateTarget(stored.target), publicBaseUrl: stored.publicBaseUrl };
   }
-  const blank = () => ({ v: 2, connection: 'not-connected', live: null, previous: null, pending: null, lastAttempt: null, restoreWatermark: null });
+  const blank = () => ({ v: 2, connection: 'not-connected', live: null, previous: null, pending: null, lastAttempt: null, restoreWatermark: null, restoreEpoch: 0 });
   const readState = async () => ({ ...blank(), ...((await readPrivate(stateFile, uid)) ?? {}) });
   const save = (state) => writePrivate(stateFile, state);
   const client = (saved) => provider.create({ ...saved, http });
@@ -287,6 +287,7 @@ export async function createPublicDeploy({ directory, providerName, providers = 
         previous: describeVersion(state.previous),
         activationUnconfirmed: state.pending !== null,
         withdrawnCommit: state.restoreWatermark?.withdrawnCommit ?? null,
+        restoreEpoch: Number.isSafeInteger(state.restoreEpoch) ? state.restoreEpoch : 0,
         lastAttempt: state.lastAttempt,
       });
     },
@@ -330,8 +331,10 @@ export async function createPublicDeploy({ directory, providerName, providers = 
       if (saved === null) return null;
       const file = path.join(directory, AUTHORIZATIONS_FILE);
       const stored = (await readPrivate(file, uid)) ?? { v: 1, entries: [] };
+      // The restore epoch: a restore later on withdraws every authorization made before it.
+      const epoch = (await readState()).restoreEpoch ?? 0;
       const entry = { jobId, commit, policyRevision, target: { provider: provider.name, target: saved.target, publicBaseUrl: saved.publicBaseUrl },
-        at: now() };
+        epoch, at: now() };
       const entries = [...(Array.isArray(stored.entries) ? stored.entries : []).filter((e) => !(e.commit === commit && e.jobId === jobId)), entry]
         .slice(-MAX_AUTHORIZATIONS);
       await writePrivate(file, { v: 1, entries });
@@ -343,8 +346,9 @@ export async function createPublicDeploy({ directory, providerName, providers = 
       if (saved === null) return null;
       const stored = await readPrivate(path.join(directory, AUTHORIZATIONS_FILE), uid);
       const target = JSON.stringify({ provider: provider.name, target: saved.target, publicBaseUrl: saved.publicBaseUrl });
+      const epoch = (await readState()).restoreEpoch ?? 0;
       return (stored?.entries ?? []).find((entry) => entry.commit === commit && (entry.jobId === null || entry.jobId === jobId)
-        && entry.policyRevision === policyRevision && JSON.stringify(entry.target) === target) ?? null;
+        && entry.policyRevision === policyRevision && JSON.stringify(entry.target) === target && (entry.epoch ?? 0) === epoch) ?? null;
     },
     /** Settle a journaled activation (on start, and before every deploy or rollback). */
     async reconcile() {
@@ -358,13 +362,29 @@ export async function createPublicDeploy({ directory, providerName, providers = 
     /**
      * snapshot: [{ path, bytes }] the publisher rendered itself. It is frozen,
      * leak-checked, uploaded and live-checked as one set of bytes.
-     * beforeActivate(): rechecked just before the version goes live (a newer
-     * commit, for example, throws and nothing is activated).
+     * expectedTarget: the target the authorization named. revalidate(): the
+     * caller's own checks. Both run under the deployment lock at the start,
+     * before upload, before activation and before every retry; a failure
+     * stops the deploy and nothing (more) is activated.
      */
-    async deploy({ snapshot, commit, expectedBaseUrl, beforeActivate = async () => {}, redeploy = false }) {
+    async deploy({ snapshot, commit, expectedBaseUrl, expectedTarget = null, revalidate = async () => {}, redeploy = false }) {
       return exclusive(async () => {
         const saved = await required();
         if (expectedBaseUrl !== saved.publicBaseUrl) fail('public-deploy-address-mismatch', 'the connected public address is not this site\'s address');
+        // Authority is checked again here, under the deployment lock, and
+        // before every upload and activation attempt: the exact target the
+        // authorization named (a reconnect elsewhere aborts), and the caller's
+        // own checks (mirror head, restores).
+        const sameTarget = async () => {
+          if (expectedTarget === null) return;
+          const current = await credential();
+          const named = JSON.stringify(expectedTarget);
+          if (current === null || JSON.stringify({ provider: provider.name, target: current.target, publicBaseUrl: current.publicBaseUrl }) !== named) {
+            fail('public-deploy-not-authorized', 'the public website was reconnected elsewhere since this was approved');
+          }
+        };
+        const recheck = async () => { await sameTarget(); await revalidate(); };
+        await recheck();
         let state = await readState();
         const attemptAt = now();
         let attempts = 1;
@@ -388,15 +408,16 @@ export async function createPublicDeploy({ directory, providerName, providers = 
             // Already live (a retry after a lost answer): keep the history as it is.
             versionId = active.versionId;
             reused = true;
-            await beforeActivate();
+            await recheck();
             if (state.live?.versionId !== versionId) {
               if (state.live !== null) state.previous = state.live;
               state.live = { commit, versionId, artifactDigest, files, deployedAt: now(), confirmedAt: null };
               await save(state);
             }
           } else {
+            await recheck();
             const result = await withRetries(() => provided.upload({ files: frozen.files, readFile: (relativePath) => frozen.read(relativePath),
-              commit, artifactDigest }), state, expectLive(provided, active?.versionId));
+              commit, artifactDigest }), state, async () => { await recheck(); return expectLive(provided, active?.versionId)(); });
             attempts = result.attempts;
             versionId = result.value.versionId;
             uploaded = result.value.uploaded;
@@ -404,8 +425,13 @@ export async function createPublicDeploy({ directory, providerName, providers = 
             state.pending = { kind: 'deploy', at: now(), before: recorded(active),
               intended: { commit, versionId, artifactDigest, files } };
             await save(state);
-            await beforeActivate();
-            await withRetries(() => provided.activate(versionId, result.value.message), state, expectLive(provided, active?.versionId, versionId));
+            await recheck();
+            await withRetries(() => provided.activate(versionId, result.value.message), state, async () => {
+              const live = await expectLive(provided, active?.versionId, versionId)();
+              if (live !== null) return live;
+              await recheck();
+              return null;
+            });
             state.previous = state.pending.before ?? state.previous;
             state.live = { ...state.pending.intended, deployedAt: now(), confirmedAt: null };
             state.pending = null;
@@ -452,6 +478,9 @@ export async function createPublicDeploy({ directory, providerName, providers = 
           fail('public-deploy-version-mismatch', 'the public website changed since this restore was asked for');
         }
         state.pending = { kind: 'rollback', at: now(), before: state.live, intended: state.previous };
+        // The restore decision withdraws every push authorization made before
+        // it, durably and before anything is activated.
+        state.restoreEpoch = (Number.isSafeInteger(state.restoreEpoch) ? state.restoreEpoch : 0) + 1;
         await save(state);
         await withRetries(() => provided.activate(restore, 'cyberbaser rollback'), state, expectLive(provided, expectedActive, restore));
         state.live = { ...state.pending.intended, deployedAt: now(), confirmedAt: null, restored: true };

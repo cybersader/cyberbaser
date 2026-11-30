@@ -28,7 +28,7 @@
 //   is refused rather than guessed (leak-unsafe-markup).
 import { fail } from '../../errors.js';
 import { PUBLIC_ARTIFACT_LIMITS, freezeSnapshot } from '../../public-artifact.js';
-import { cssUrls, tokenizeHtml } from './markup.js';
+import { cssUrls, tokenizeHtml, urlsIn } from './markup.js';
 import { fileMetadata } from './metadata.js';
 
 export const LEAK_CODES = Object.freeze(['leak-private-address', 'leak-localhost', 'leak-tailnet-name', 'leak-owner-origin',
@@ -48,7 +48,6 @@ const OWNER_MARKERS = Object.freeze(['cb_owner_', 'cb_setup_', 'data-cb-node', '
 const PRIVATE_NAME = /^(?:\.env.*|\.git|\.ssh|\.htpasswd|id_rsa.*|id_ed25519.*|.*\.(?:pem|key|p12|pfx|sqlite3?|db|bak|swp|log|orig|tmp))$/iu;
 const URL_ATTRIBUTES = new Set(['href', 'src', 'srcset', 'action', 'formaction', 'poster', 'data', 'cite', 'background', 'manifest', 'ping',
   'xlink:href', 'imagesrcset', 'codebase', 'longdesc', 'usemap', 'icon', 'archive', 'profile', 'lowsrc', 'dynsrc']);
-const EMBEDDED_URL = /(?:\b[a-z][a-z0-9+.-]*:)?\/\/[^\s"'<>`)\],;]+/giu;
 const UTF8 = new TextDecoder('utf-8', { fatal: false });
 
 function refuse(code, relativePath) {
@@ -114,12 +113,9 @@ function checkUrl(candidate, policy, relativePath) {
   }
 }
 
-function urlsIn(text) {
-  return [...text.matchAll(EMBEDDED_URL)].map((match) => match[0]);
-}
 
 function checkMarkup(text, policy, relativePath) {
-  const { attributes, rawText } = tokenizeHtml(text);
+  const { attributes, elements, rawText } = tokenizeHtml(text);
   const markers = [...OWNER_MARKERS, ...(policy.extraMarkers ?? [])];
   for (const attribute of attributes) {
     const { name, value } = attribute;
@@ -144,8 +140,7 @@ function checkMarkup(text, policy, relativePath) {
     else for (const candidate of urlsIn(block.text)) checkUrl(candidate, policy, relativePath);
   }
   // canonical and og:url must point at the public address.
-  for (const match of text.matchAll(/<(?:link|meta)\b[^>]*>/giu)) {
-    const element = new Map(tokenizeHtml(match[0]).attributes.map((attribute) => [attribute.name, attribute.value]));
+  for (const { attributes: element } of elements) {
     const rel = element.get('rel')?.toLowerCase().split(/\s+/u) ?? [];
     const target = rel.includes('canonical') ? element.get('href') : element.get('property')?.toLowerCase() === 'og:url' ? element.get('content') : undefined;
     if (target !== undefined && /^[a-z][a-z0-9+.-]*:/iu.test(target.trim()) && !target.trim().startsWith(policy.publicBaseUrl)) {

@@ -7,18 +7,25 @@
 // - PNG: eXIf, and tEXt/iTXt/zTXt chunks other than "Software".
 // - WebP: EXIF and XMP chunks.
 // - PDF: an /Author entry in any form (literal or hex string, #-escaped
-//   name), XMP, in plain objects and in Flate-compressed streams.
+//   name), XMP, in plain objects and in Flate-compressed streams. A stream
+//   that cannot be inspected (a Flate stream that does not inflate, another
+//   filter, a filter chain, encryption) fails the check: unreadable is refused.
+// Every parser makes forward progress on each step and is bounded.
 // - Any other image type: an Exif header or an XMP packet anywhere.
 import { inflateSync } from 'node:zlib';
 
 const LATIN1 = new TextDecoder('latin1');
 const MAX_INFLATE = 8 * 1024 * 1024;
 const MAX_STREAMS = 256;
+const MAX_CHUNKS = 4096;
+const u32be = (bytes, i) => bytes[i] * 0x1000000 + bytes[i + 1] * 0x10000 + bytes[i + 2] * 0x100 + bytes[i + 3];
+const u32le = (bytes, i) => bytes[i] + bytes[i + 1] * 0x100 + bytes[i + 2] * 0x10000 + bytes[i + 3] * 0x1000000;
 
 function jpeg(bytes) {
   if (bytes[0] !== 0xff || bytes[1] !== 0xd8) return 'not-a-jpeg';
   let i = 2;
-  while (i + 4 <= bytes.length) {
+  for (let steps = 0; i + 4 <= bytes.length; steps += 1) {
+    if (steps > MAX_CHUNKS) return 'too-many-segments';
     if (bytes[i] !== 0xff) return 'malformed';
     const marker = bytes[i + 1];
     if (marker === 0xd9 || marker === 0xda) return null; // end, or image data begins
@@ -37,8 +44,9 @@ function png(bytes) {
   const signature = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
   if (!signature.every((value, index) => bytes[index] === value)) return 'not-a-png';
   let i = 8;
-  while (i + 8 <= bytes.length) {
-    const length = ((bytes[i] << 24) >>> 0) + (bytes[i + 1] << 16) + (bytes[i + 2] << 8) + bytes[i + 3];
+  for (let steps = 0; i + 8 <= bytes.length; steps += 1) {
+    if (steps > MAX_CHUNKS) return 'too-many-chunks';
+    const length = u32be(bytes, i);
     const type = LATIN1.decode(bytes.subarray(i + 4, i + 8));
     if (i + 12 + length > bytes.length) return 'malformed';
     if (type === 'eXIf') return 'exif';
@@ -56,13 +64,16 @@ function png(bytes) {
 function webp(bytes) {
   if (LATIN1.decode(bytes.subarray(0, 4)) !== 'RIFF' || LATIN1.decode(bytes.subarray(8, 12)) !== 'WEBP') return 'not-a-webp';
   let i = 12;
-  while (i + 8 <= bytes.length) {
+  for (let steps = 0; i + 8 <= bytes.length; steps += 1) {
+    if (steps > MAX_CHUNKS) return 'too-many-chunks';
     const type = LATIN1.decode(bytes.subarray(i, i + 4));
-    const length = bytes[i + 4] | (bytes[i + 5] << 8) | (bytes[i + 6] << 16) | ((bytes[i + 7] << 24) >>> 0);
+    // Unsigned, so a malformed size can never move backwards.
+    const length = u32le(bytes, i + 4);
     if (type === 'EXIF' || type === 'XMP ') return 'exif-or-xmp';
+    if (i + 8 + length > bytes.length) return 'malformed';
     i += 8 + length + (length % 2);
   }
-  return null;
+  return i === bytes.length ? null : 'malformed';
 }
 
 function pdfText(text) {
@@ -75,18 +86,44 @@ function pdfText(text) {
 
 function pdf(bytes) {
   const text = LATIN1.decode(bytes);
+  if (!text.startsWith('%PDF-')) return 'not-a-pdf';
   const plain = pdfText(text);
   if (plain) return plain;
+  if (/\/Encrypt(?![A-Za-z0-9])/u.test(text)) return 'encrypted';
   let count = 0;
-  for (const match of text.matchAll(/stream\r?\n/gu)) {
+  const streams = /stream\r?\n/gu;
+  for (let match = streams.exec(text); match !== null; match = streams.exec(text)) {
     if (++count > MAX_STREAMS) return 'too-many-streams';
     const start = match.index + match[0].length;
     const end = text.indexOf('endstream', start);
-    if (end < 0) break;
-    let inflated;
-    try { inflated = inflateSync(bytes.subarray(start, end), { maxOutputLength: MAX_INFLATE }); } catch { continue; }
-    const found = pdfText(LATIN1.decode(inflated));
-    if (found) return found;
+    if (end < 0) return 'unterminated-stream';
+    streams.lastIndex = end + 'endstream'.length;
+    // The dictionary just before this stream names its filters.
+    const window = text.slice(Math.max(0, match.index - 4096), match.index);
+    const dictionary = window.slice(Math.max(0, window.lastIndexOf('obj')));
+    const filters = [...dictionary.matchAll(/\/(FlateDecode|Fl|DCTDecode|DCT|ASCIIHexDecode|AHx|ASCII85Decode|A85|LZWDecode|LZW|RunLengthDecode|RL|CCITTFaxDecode|CCF|JBIG2Decode|JPXDecode|Crypt)(?![A-Za-z0-9])/gu)]
+      .map((found) => found[1]);
+    const body = bytes.subarray(start, end);
+    if (filters.length === 0) {
+      const found = pdfText(LATIN1.decode(body));
+      if (found) return found;
+      continue;
+    }
+    if (filters.length > 1) return 'filter-chain';
+    if (filters[0] === 'FlateDecode' || filters[0] === 'Fl') {
+      let inflated;
+      try { inflated = inflateSync(body, { maxOutputLength: MAX_INFLATE }); } catch { return 'stream-not-inspectable'; }
+      const found = pdfText(LATIN1.decode(inflated));
+      if (found) return found;
+      continue;
+    }
+    if (filters[0] === 'DCTDecode' || filters[0] === 'DCT') {
+      // An embedded JPEG: its own segments are checked.
+      const embedded = jpeg(body);
+      if (embedded !== null) return embedded;
+      continue;
+    }
+    return 'stream-not-inspectable';
   }
   return null;
 }

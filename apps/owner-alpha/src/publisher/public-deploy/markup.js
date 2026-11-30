@@ -42,6 +42,7 @@ export function decodeReferences(value) {
  */
 export function tokenizeHtml(source) {
   const attributes = [];
+  const elements = [];
   const rawText = [];
   const prose = [];
   let i = 0;
@@ -73,6 +74,7 @@ export function tokenizeHtml(source) {
     const nameStart = j;
     while (j < n && !/[\s/>]/u.test(source[j])) j += 1;
     const tag = source.slice(nameStart, j).toLowerCase();
+    const own = new Map();
     // Attributes, as the HTML attribute-name and value states read them.
     for (;;) {
       while (j < n && /[\s/]/u.test(source[j])) j += 1;
@@ -100,18 +102,24 @@ export function tokenizeHtml(source) {
       if (!closing && name) {
         const decoded = decodeReferences(raw ?? '');
         attributes.push({ tag, name, value: decoded.text, unknownReferences: decoded.unknown });
+        if (!own.has(name)) own.set(name, decoded.text);
       }
     }
+    if (!closing && (tag === 'link' || tag === 'meta')) elements.push({ tag, attributes: own });
     i = j + 1;
     if (!closing && RAW_TEXT.has(tag)) {
-      const end = source.toLowerCase().indexOf(`</${tag}`, i);
+      // A sticky-free search from i: linear over the document as a whole.
+      const closer = new RegExp(`</${tag}`, 'giu');
+      closer.lastIndex = i;
+      const found = closer.exec(source);
+      const end = found === null ? -1 : found.index;
       const body = source.slice(i, end < 0 ? n : end);
       if (tag === 'script' || tag === 'style') rawText.push({ tag, text: body });
       else prose.push(body);
       i = end < 0 ? n : end;
     }
   }
-  return { attributes, rawText, text: decodeReferences(prose.join('')).text };
+  return { attributes, elements, rawText, text: decodeReferences(prose.join('')).text };
 }
 
 function decodeCssEscapes(value) {
@@ -121,22 +129,52 @@ function decodeCssEscapes(value) {
   });
 }
 
-/** Every URL a style sheet (or style attribute) loads: url(...), image-set strings and @import, escapes decoded. */
-export function cssUrls(source) {
-  const css = source.replace(/\/\*[\s\S]*?\*\//gu, ' ');
+const URL_STOP = new Set([' ', '\t', '\n', '\r', '\f', '"', "'", '<', '>', '`', ')', ']', ',', ';', '\\', '{', '}', '|']);
+const SCHEME_CHAR = /[A-Za-z0-9+.-]/u;
+
+/**
+ * Every absolute or scheme-relative URL in code (`scheme://...` or `//...`),
+ * found in one linear pass: each "//" is examined once, its scheme is read
+ * backwards at most 32 characters, and the scan resumes after the URL.
+ */
+export function urlsIn(text) {
   const urls = [];
-  const string = /"((?:[^"\\\n]|\\[\s\S])*)"|'((?:[^'\\\n]|\\[\s\S])*)'/u;
-  for (const match of css.matchAll(/(?:u|\\0*75\s?|\\u)(?:r|\\0*72\s?|\\r)(?:l|\\0*6c\s?|\\l)\(\s*("(?:[^"\\]|\\[\s\S])*"|'(?:[^'\\]|\\[\s\S])*'|(?:[^)\\\s]|\\[\s\S])*)\s*\)/giu)) {
-    const inner = match[1];
-    const quoted = string.exec(inner);
-    urls.push(decodeCssEscapes(quoted ? (quoted[1] ?? quoted[2]) : inner));
-  }
-  for (const match of css.matchAll(/@import\s+("(?:[^"\\]|\\[\s\S])*"|'(?:[^'\\]|\\[\s\S])*')/giu)) {
-    urls.push(decodeCssEscapes(match[1].slice(1, -1)));
-  }
-  // image-set("a.png" 1x) and src() take plain strings too.
-  for (const match of css.matchAll(/(?:image-set|src)\(([^)]*)\)/giu)) {
-    for (const quoted of match[1].matchAll(/"((?:[^"\\]|\\[\s\S])*)"|'((?:[^'\\]|\\[\s\S])*)'/gu)) urls.push(decodeCssEscapes(quoted[1] ?? quoted[2]));
+  let i = text.indexOf('//');
+  while (i !== -1) {
+    let end = i + 2;
+    while (end < text.length && !URL_STOP.has(text[end])) end += 1;
+    let start = i;
+    if (text[i - 1] === ':') {
+      let k = i - 2;
+      while (k >= 0 && i - k <= 34 && SCHEME_CHAR.test(text[k])) k -= 1;
+      if (/[A-Za-z]/u.test(text[k + 1] ?? '') && k + 1 < i - 1) start = k + 1;
+    }
+    if (end > i + 2) urls.push(text.slice(start, end));
+    i = text.indexOf('//', Math.max(end, i + 2));
   }
   return urls;
+}
+
+/** CSS without comments, in one pass (an unterminated comment runs to the end). */
+function stripCssComments(source) {
+  const parts = [];
+  let i = 0;
+  for (;;) {
+    const open = source.indexOf('/*', i);
+    if (open < 0) { parts.push(source.slice(i)); break; }
+    parts.push(source.slice(i, open), ' ');
+    const close = source.indexOf('*/', open + 2);
+    if (close < 0) break;
+    i = close + 2;
+  }
+  return parts.join('');
+}
+
+/**
+ * Every address a style sheet (or style attribute) can load: CSS escapes and
+ * comments are removed first, then every absolute or scheme-relative URL is
+ * taken, whether in url(), image-set(), @import or anywhere else. Linear.
+ */
+export function cssUrls(source) {
+  return urlsIn(decodeCssEscapes(stripCssComments(source)));
 }

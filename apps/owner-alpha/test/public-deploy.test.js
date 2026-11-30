@@ -218,6 +218,52 @@ describe('leak check', () => {
       .toThrow(expect.objectContaining({ code: 'leak-file-metadata' }));
   });
 
+  test('malformed and pathological inputs finish quickly and fail closed when they cannot be inspected', async () => {
+    const { deflateSync } = await import('node:zlib');
+    const timed = (file, bytes) => {
+      const started = performance.now();
+      let code = null;
+      try { checkPublicFile(file, bytes, policy); } catch (error) { code = error.code; }
+      return { code, ms: performance.now() - started };
+    };
+    const MB = 1024 * 1024;
+    const cases = [
+      ['a.css', Buffer.from('url('.repeat(MB / 4))],
+      ['a.css', Buffer.from('/*'.repeat(MB / 2))],
+      ['a.js', Buffer.from(`${'a'.repeat(MB)}://x`)],
+      ['a.js', Buffer.from('/'.repeat(MB))],
+      ['index.html', Buffer.from('<script>'.repeat(MB / 8))],
+      ['index.html', Buffer.from('<link '.repeat(MB / 6))],
+      ['index.html', Buffer.from('<a href="'.repeat(MB / 9))],
+      ['index.html', Buffer.from('&#'.repeat(MB / 2))],
+      ['index.html', Buffer.from(`<div style="${'url('.repeat(MB / 4)}">`)],
+    ];
+    for (const [file, bytes] of cases) expect(timed(file, bytes).ms).toBeLessThan(2000);
+    // WebP: a chunk size that would run backwards or past the end, and a flood of empty chunks.
+    const riff = (body) => Buffer.concat([Buffer.from('RIFF'), Buffer.alloc(4), Buffer.from('WEBP'), body]);
+    const chunk = (type, size) => { const b = Buffer.alloc(8); b.write(type, 0, 'latin1'); b.writeUInt32LE(size, 4); return b; };
+    expect(timed('img/a.webp', riff(chunk('VP8 ', 0xffffffff)))).toMatchObject({ code: 'leak-file-metadata' });
+    const flood = timed('img/b.webp', riff(Buffer.concat(Array.from({ length: 20_000 }, () => chunk('JUNK', 0)))));
+    expect(flood.code).toBe('leak-file-metadata');
+    expect(flood.ms).toBeLessThan(2000);
+    expect(timed('img/c.webp', riff(Buffer.concat([chunk('VP8 ', 4), Buffer.alloc(4)]))).code).toBeNull();
+    // PNG and JPEG floods and truncation.
+    const pngFlood = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+      ...Array.from({ length: 20_000 }, () => Buffer.from([0, 0, 0, 0, 0x6a, 0x75, 0x6e, 0x6b, 0, 0, 0, 0]))]);
+    expect(timed('img/d.png', pngFlood)).toMatchObject({ code: 'leak-file-metadata' });
+    expect(timed('img/e.jpg', Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0xff, 0xff])).code).toBe('leak-file-metadata');
+    // PDF: a Flate stream that does not inflate, an unknown filter, a chain, encryption, an unterminated stream.
+    const pdfStream = (dict, body) => Buffer.concat([Buffer.from(`%PDF-1.7\n1 0 obj ${dict}\nstream\n`, 'latin1'), body,
+      Buffer.from('\nendstream\nendobj\n%%EOF', 'latin1')]);
+    expect(timed('d/a.pdf', pdfStream('<< /Filter /FlateDecode >>', Buffer.from('not deflate data'))).code).toBe('leak-file-metadata');
+    expect(timed('d/b.pdf', pdfStream('<< /Filter /LZWDecode >>', Buffer.from('x'))).code).toBe('leak-file-metadata');
+    expect(timed('d/c.pdf', pdfStream('<< /Filter [/ASCII85Decode /FlateDecode] >>', Buffer.from('x'))).code).toBe('leak-file-metadata');
+    expect(timed('d/d.pdf', Buffer.from('%PDF-1.7\ntrailer << /Encrypt 5 0 R >>', 'latin1')).code).toBe('leak-file-metadata');
+    expect(timed('d/e.pdf', Buffer.from(`%PDF-1.7\n${'1 0 obj << >>\nstream\n'.repeat(5000)}`, 'latin1')).ms).toBeLessThan(2000);
+    expect(timed('d/f.pdf', pdfStream('<< /Filter /FlateDecode >>', deflateSync(Buffer.from('BT (Hello) Tj ET')))).code).toBeNull();
+    expect(timed('d/g.pdf', pdfStream('<< /Length 3 >>', Buffer.from('abc'))).code).toBeNull();
+  });
+
   test('size and count limits are enforced on the snapshot', () => {
     const snapshot = snapshotOf(CLEAN_SITE);
     expect(checkPublicSnapshot(snapshot, policy).files).toHaveLength(4);
@@ -453,10 +499,12 @@ describe('the publisher builds the public site itself from the approved, pushed 
       // Job B is approved and pushed while A is still uploading.
       const second = await p.repo.commit({ 'pub/Page.md': '# Page\n\nSecond approval.\n' }, 'second');
       await completedJob(root, p.config, p.keys, second, { jobId: 'OA-b', service: p.service });
-      expect(await deployRequest({ socketPath: p.config.publisher.socketPath, op: 'deploy', jobId: 'OA-b' })).toEqual({ state: 'queued', jobId: 'OA-b' });
+      const queued = deployRequest({ socketPath: p.config.publisher.socketPath, op: 'deploy', jobId: 'OA-b' });
+      for (let i = 0; i < 100 && await readFile(path.join(root, 'deploy', 'queue.json'), 'utf8').catch(() => null) === null; i += 1) await Bun.sleep(10);
       expect(JSON.parse(await readFile(path.join(root, 'deploy', 'queue.json'), 'utf8')).jobId).toBe('OA-b');
       pause.release();
       await expect(first).rejects.toMatchObject({ code: 'public-deploy-superseded' });
+      expect(await queued).toMatchObject({ state: 'public-live', commit: second });
       await allDone;
       expect((await p.service.status()).live).toMatchObject({ commit: second });
       expect(Buffer.from(p.fake.serve('/pub/Page').body).toString()).toContain('Second approval.');
@@ -570,7 +618,8 @@ describe('the publisher builds the public site itself from the approved, pushed 
       await pause.reached;
       const second = await p.repo.commit({ 'pub/Page.md': '# Page\n\nSecond.\n' }, 'second');
       await completedJob(root, p.config, p.keys, second, { jobId: 'OA-b', service: p.service });
-      expect(await ask('OA-b')).toEqual({ state: 'queued', jobId: 'OA-b' });
+      const waiting = ask('OA-b');
+      for (let i = 0; i < 100 && await readFile(queueFile, 'utf8').catch(() => null) === null; i += 1) await Bun.sleep(10);
       // A later request for a job that is not eligible is refused and leaves the queue alone.
       await completedJob(root, p.config, p.keys, second, { jobId: 'OA-forged' });
       await expect(ask('OA-forged')).rejects.toMatchObject({ code: 'public-deploy-not-authorized' });
@@ -578,6 +627,7 @@ describe('the publisher builds the public site itself from the approved, pushed 
       expect(JSON.parse(await readFile(queueFile, 'utf8'))).toMatchObject({ jobId: 'OA-b', commit: second });
       pause.release();
       await expect(first).rejects.toMatchObject({ code: 'public-deploy-superseded' });
+      expect(await waiting).toMatchObject({ state: 'public-live', commit: second });
       await allDone;
       expect((await p.service.status()).live.commit).toBe(second);
     } finally { await control.close(); }
@@ -594,6 +644,130 @@ describe('the publisher builds the public site itself from the approved, pushed 
       await expect(readFile(path.join(root, 'deploy', 'queue.claim.json'))).rejects.toMatchObject({ code: 'ENOENT' });
     } finally { await control.close(); }
   }, 60_000);
+
+  test('authority is checked again at the deployment lock: a restore or a reconnect during the build aborts', async () => {
+    const root = await temporary('pub-midrender');
+    const p = await publisher(root);
+    const deployerWith = (context, render) => createPublicJobDeployer({ config: p.config, context, service: p.service, mirror: p.repo.mirror,
+      ownerKeys: p.keys, workDirectory: path.join(root, 'public-build'), render });
+    const a = await completedJob(root, p.config, p.keys, p.repo.first, { jobId: 'OA-a', service: p.service });
+    const first = await deployerWith(a.context, fakeRender)('OA-a');
+    const secondCommit = await p.repo.commit({ 'pub/Page.md': '# Page\n\nSecond.\n' }, 'second');
+    await completedJob(root, p.config, p.keys, secondCommit, { jobId: 'OA-b', service: p.service });
+    const second = await deployerWith(a.context, fakeRender)('OA-b');
+    const thirdCommit = await p.repo.commit({ 'pub/Page.md': '# Page\n\nThird.\n' }, 'third');
+    await completedJob(root, p.config, p.keys, thirdCommit, { jobId: 'OA-c', service: p.service });
+    const versions = p.fake.versionCount();
+    // The administrator restores the first version while job C is being built.
+    const restoring = async (input) => {
+      await p.service.rollback({ target: p.fake.target, expectedActive: second.versionId, restore: first.versionId });
+      return fakeRender(input);
+    };
+    await expectCode(() => deployerWith(a.context, restoring)('OA-c'), 'public-deploy-withdrawn');
+    expect(p.fake.activeVersion()).toBe(first.versionId);
+    expect(p.fake.versionCount()).toBe(versions);
+    // A newer approval after the restore, built while the site is reconnected to another Worker.
+    const fourthCommit = await p.repo.commit({ 'pub/Page.md': '# Page\n\nFourth.\n' }, 'fourth');
+    await completedJob(root, p.config, p.keys, fourthCommit, { jobId: 'OA-d', service: p.service });
+    const swapping = async (input) => {
+      await p.service.saveCredential({ token: p.fake.token, target: { accountId: p.fake.accountId, script: 'cyberchief-two' },
+        publicBaseUrl: p.config.live.baseUrl });
+      return fakeRender(input);
+    };
+    await expectCode(() => deployerWith(a.context, swapping)('OA-d'), 'public-deploy-not-authorized');
+    expect(p.fake.versionCount()).toBe(versions);
+    expect(p.fake.activeVersion()).toBe(first.versionId);
+  }, 60_000);
+
+  test('a newer commit during an activation backoff stops the retry; nothing older is activated', async () => {
+    const root = await temporary('pub-backoff');
+    const p = await publisher(root);
+    let onSleep = null;
+    const service = await createPublicDeploy({ directory: path.join(root, 'deploy-b'), providerName: cloudflare.name, http: p.fake.http,
+      liveDelayMs: 0, sleep: async () => { if (onSleep) { const run = onSleep; onSleep = null; await run(); } } });
+    await service.saveCredential({ token: p.fake.token, target: p.fake.target, publicBaseUrl: p.config.live.baseUrl });
+    const job = await completedJob(root, p.config, p.keys, p.repo.first, { service });
+    const deployJob = createPublicJobDeployer({ config: p.config, context: job.context, service, mirror: p.repo.mirror,
+      ownerKeys: p.keys, workDirectory: path.join(root, 'public-build'), render: fakeRender });
+    p.fake.failMatching('POST', /\/deployments$/u, 503);
+    onSleep = async () => { await p.repo.commit({ 'pub/Page.md': '# Page\n\nNewer.\n' }, 'newer'); };
+    await expectCode(() => deployJob(job.jobId), 'public-deploy-superseded');
+    expect(p.fake.activeVersion()).toBeNull();
+  }, 60_000);
+
+  test('queue interleavings: an acknowledged job always has a drainer, and a restart runs claimed and waiting work', async () => {
+    const root = await temporary('pub-interleave');
+    const p = await publisher(root);
+    const a = await completedJob(root, p.config, p.keys, p.repo.first, { jobId: 'OA-a', service: p.service });
+    const deployJob = createPublicJobDeployer({ config: p.config, context: a.context, service: p.service, mirror: p.repo.mirror,
+      ownerKeys: p.keys, workDirectory: path.join(root, 'public-build'), render: fakeRender });
+    await mkdir(path.dirname(p.config.publisher.socketPath), { recursive: true, mode: 0o700 });
+    const queueFile = path.join(root, 'deploy', 'queue.json');
+    const claimFile = path.join(root, 'deploy', 'queue.claim.json');
+    const gate = () => { let open; const opened = new Promise((resolve) => { open = resolve; }); let reached; const arrived = new Promise((resolve) => { reached = resolve; }); return { opened, open, arrived, reached }; };
+    const holds = { beforeClaim: null, afterClaim: null, afterQueueWrite: null };
+    const pauses = Object.fromEntries(Object.keys(holds).map((name) => [name, async (value) => {
+      const hold = holds[name];
+      if (hold && hold.when(value)) { holds[name] = null; hold.gate.reached(); await hold.gate.opened; }
+    }]));
+    const hold = (name, when = () => true) => { const g = gate(); holds[name] = { gate: g, when }; return g; };
+    let control = await startDeployControl({ socketPath: p.config.publisher.socketPath, service: p.service, ownerKeys: p.keys, deployJob,
+      site: 'cyberchief', queueFile, pauses });
+    const ask = (jobId) => deployRequest({ socketPath: p.config.publisher.socketPath, op: 'deploy', jobId });
+    const nextCommit = async (jobId, words) => {
+      const commit = await p.repo.commit({ 'pub/Page.md': `# Page\n\n${words}\n` }, words);
+      await completedJob(root, p.config, p.keys, commit, { jobId, service: p.service });
+      return commit;
+    };
+    try {
+      // 1. The first job is durable before it runs: it is claimed on disk.
+      const claimed = hold('afterClaim');
+      const first = ask('OA-a');
+      await claimed.arrived;
+      expect(JSON.parse(await readFile(claimFile, 'utf8')).jobId).toBe('OA-a');
+      claimed.open();
+      expect((await first).commit).toBe(p.repo.first);
+      // 2. The drainer is about to look for more work (and could go idle) while B is admitted.
+      const b = await nextCommit('OA-b', 'B');
+      const aboutToIdle = hold('beforeClaim');
+      const c = await nextCommit('OA-c0', 'C0');
+      void c;
+      const third = ask('OA-c0').catch((error) => error);
+      await aboutToIdle.arrived;
+      void b;
+      const d = await nextCommit('OA-d', 'D');
+      const fourth = ask('OA-d');
+      for (let i = 0; i < 100 && JSON.parse(await readFile(queueFile, 'utf8').catch(() => '{}')).jobId !== 'OA-d'; i += 1) await Bun.sleep(10);
+      aboutToIdle.open();
+      expect((await fourth).commit).toBe(d);
+      expect((await third).code).toBe('public-deploy-superseded');
+      // 3. Admission holds the lock after writing while the drainer finishes: the drainer still takes the job.
+      const e = await nextCommit('OA-e', 'E');
+      const writing = hold('afterQueueWrite', (entry) => entry.jobId === 'OA-e');
+      const fifth = ask('OA-e');
+      await writing.arrived;
+      writing.open();
+      expect((await fifth).commit).toBe(e);
+      // With nothing left, the drainer goes idle (under the lock).
+      for (let i = 0; i < 200 && control.draining(); i += 1) await Bun.sleep(5);
+      expect(control.draining()).toBe(false);
+    } finally { await control.close(); }
+    // 4. A restart with both a claimed and a waiting job runs both (the older is superseded).
+    const f = await nextCommit('OA-f', 'F');
+    const g = await nextCommit('OA-g', 'G');
+    await writeFile(claimFile, JSON.stringify({ v: 1, jobId: 'OA-f', commit: f }), { mode: 0o600 });
+    await writeFile(queueFile, JSON.stringify({ v: 1, jobId: 'OA-g', commit: g }), { mode: 0o600 });
+    let drained;
+    const allDone = new Promise((resolve) => { drained = resolve; });
+    control = await startDeployControl({ socketPath: p.config.publisher.socketPath, service: p.service, ownerKeys: p.keys, deployJob,
+      site: 'cyberchief', queueFile, onDrained: () => drained() });
+    try {
+      await allDone;
+      expect((await p.service.status()).live.commit).toBe(g);
+      await expect(readFile(claimFile)).rejects.toMatchObject({ code: 'ENOENT' });
+      await expect(readFile(queueFile)).rejects.toMatchObject({ code: 'ENOENT' });
+    } finally { await control.close(); }
+  }, 90_000);
 });
 
 describe('publisher: sealed credential entry', () => {
@@ -678,6 +852,25 @@ describe('the node\'s public phase only asks the publisher', () => {
     expect(seen).toEqual([{ socketPath: f.config.publisher.socketPath, jobId: f.jobId }]);
     expect((await readPublicRecord(f.context, f.jobId)).state).toBe('public-live');
     expect(await run(async () => { throw new Error('must not run'); })).toMatchObject({ state: 'public-live' });
+  });
+
+  test('after a restart every pending public job is asked for again, oldest first', async () => {
+    const root = await temporary('phase-resume');
+    const config = validateOwnerAlphaConfig(await publicConfig(root));
+    const first = await completedJob(root, config, gatekeeper(), 'a'.repeat(40), { jobId: 'OA-1' });
+    await completedJob(root, config, gatekeeper(), 'b'.repeat(40), { jobId: 'OA-2' });
+    // Both were acknowledged as waiting before the node stopped.
+    await runPublicPhase({ config, context: first.context, jobId: 'OA-1' }, { deployPublic: async () => ({ state: 'queued' }) });
+    await runPublicPhase({ config, context: first.context, jobId: 'OA-2' }, { deployPublic: async () => ({ state: 'queued' }) });
+    const asked = [];
+    await resumePublicPhase({ config, context: first.context }, { deployPublic: async ({ jobId }) => {
+      asked.push(jobId);
+      if (jobId === 'OA-1') throw new OwnerAlphaError('public-deploy-superseded', 'newer');
+      return { state: 'public-live', commit: 'b'.repeat(40) };
+    } });
+    expect(asked.sort()).toEqual(['OA-1', 'OA-2']);
+    expect((await readPublicRecord(first.context, 'OA-1')).state).toBe('superseded');
+    expect((await readPublicRecord(first.context, 'OA-2')).state).toBe('public-live');
   });
 
   test('a superseded job is recorded as such; a job that is not completed has no public phase', async () => {

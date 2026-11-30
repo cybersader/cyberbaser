@@ -12,13 +12,15 @@
 //   redeploy    {record}         ring-signed public-deploy-redeploy: build and deploy the
 //                                current head, also after a restore
 //   deploy      {jobId}          build and deploy the public site of one completed job.
-//                                Admission is serialized and checks the job first
-//                                (evidence, authorization, mirror head); an invalid
-//                                job is refused and never displaces waiting work.
-//                                While one runs, the newest admitted job waits in
-//                                queue.json and runs next (answer: queued). Running
-//                                work is claimed (queue.claim.json) and removed only
-//                                after it finished, so a restart reruns it.
+//                                Under one lock, admission checks the job (evidence,
+//                                authorization, mirror head), writes it durably to
+//                                queue.json (newest wins; a replaced waiting job is
+//                                answered "superseded") and makes sure a drainer runs.
+//                                The drainer claims work by moving it to
+//                                queue.claim.json and removes it only after it ran;
+//                                it goes idle only under the same lock. A restart
+//                                runs every claimed or waiting job. The answer is
+//                                the job's own outcome.
 // The node relays sealed bytes it cannot open; only this process opens them.
 import { constants } from 'node:fs';
 import { randomBytes } from 'node:crypto';
@@ -78,8 +80,9 @@ function parseRequest(text) {
  * ({ publisher, signStatement, admitAdminRequest }). deployJob(jobId): the
  * publisher's own job check and deploy (server.js). site: this site's slug.
  */
+// pauses (tests only): async hooks at beforeClaim, afterClaim and afterQueueWrite.
 export async function startDeployControl({ socketPath, service, ownerKeys, deployJob, site, queueFile = null, uid = process.getuid(), socketGroup = null,
-  now = Date.now, onDrained = () => {} }) {
+  now = Date.now, onDrained = () => {}, pauses = null }) {
   const address = deploySocketPath(socketPath);
   try {
     const present = await lstat(address);
@@ -87,23 +90,37 @@ export async function startDeployControl({ socketPath, service, ownerKeys, deplo
     await unlink(address);
   } catch (error) { if (error?.code !== 'ENOENT') throw error; }
   const sealKeys = new Map();
-  let running = null;
-  // Admission runs one request at a time: check, then queue or start.
-  let admission = Promise.resolve();
-  const serialized = (task) => {
-    const result = admission.then(task, task);
-    admission = result.catch(() => {});
+  // One lock covers admission, claiming and the drainer's idle transition,
+  // so an acknowledged job always has a drainer: the drainer can only go idle
+  // after seeing no waiting job under the lock, and admission can only skip
+  // starting one while a drainer is known to be running.
+  let lock = Promise.resolve();
+  const locked = (task) => {
+    const result = lock.then(task, task);
+    lock = result.catch(() => {});
     return result;
   };
+  let draining = false;
+  const waiters = new Map();
+  const pause = async (name, value) => { if (typeof pauses?.[name] === 'function') await pauses[name](value); };
   const claimFile = queueFile === null ? null : `${queueFile.replace(/\.json$/u, '')}.claim.json`;
+  // Without a queue file (fixtures only) the waiting job is kept in memory.
+  let memoryQueue = null;
+  let memoryClaim = null;
 
   async function syncDirectory(file) {
     const directory = await open(path.dirname(file), constants.O_RDONLY | constants.O_DIRECTORY);
     try { await directory.sync(); } finally { await directory.close(); }
   }
-  // The newest admitted waiting job, durable before it is acknowledged.
+  async function readEntry(file) {
+    try {
+      const value = JSON.parse(await readFile(file, 'utf8'));
+      return value?.v === 1 ? { jobId: validateJobId(value.jobId), commit: String(value.commit ?? '') } : null;
+    } catch { return null; }
+  }
+  // The newest admitted job, durable before admission answers.
   async function writeQueue(entry) {
-    if (queueFile === null) return;
+    if (queueFile === null) { memoryQueue = entry; return; }
     const temporary = `${queueFile}.${randomBytes(8).toString('hex')}.tmp`;
     const handle = await open(temporary, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY | constants.O_NOFOLLOW, 0o600);
     try {
@@ -112,53 +129,76 @@ export async function startDeployControl({ socketPath, service, ownerKeys, deplo
       await syncDirectory(queueFile);
     } finally { await unlink(temporary).catch(() => {}); }
   }
-  async function readEntry(file) {
-    try {
-      const value = JSON.parse(await readFile(file, 'utf8'));
-      return value?.v === 1 ? { jobId: validateJobId(value.jobId), commit: String(value.commit ?? '') } : null;
-    } catch { return null; }
-  }
-  // Claim the waiting job by moving it aside: a newer request written after
-  // this point is a new queue.json and is never deleted by this claim.
+  // Claim the waiting job by moving it aside (or resume an earlier claim).
   async function claimNext() {
-    if (queueFile === null) return null;
+    if (queueFile === null) {
+      if (memoryClaim === null && memoryQueue !== null) { memoryClaim = memoryQueue; memoryQueue = null; }
+      return memoryClaim;
+    }
     const leftover = await readEntry(claimFile);
     if (leftover !== null) return leftover;
+    await unlink(claimFile).catch(() => {});
     try { await rename(queueFile, claimFile); } catch (error) { if (error?.code === 'ENOENT') return null; throw error; }
     await syncDirectory(claimFile);
     const entry = await readEntry(claimFile);
-    if (entry === null) await acknowledge();
-    return entry ?? claimNext();
+    if (entry === null) { await acknowledge(); return claimNext(); }
+    return entry;
   }
   async function acknowledge() {
-    if (claimFile === null) return;
+    if (queueFile === null) { memoryClaim = null; return; }
     await unlink(claimFile).catch(() => {});
     await syncDirectory(claimFile).catch(() => {});
   }
-  // Run one job, then each job claimed after it.
-  function runFrom(jobId, { claimed = false } = {}) {
-    const first = deployJob(jobId);
-    running = (async () => {
-      await first.catch(() => {});
-      if (claimed) await acknowledge();
-      for (let next = await claimNext(); next !== null; next = await claimNext()) {
-        await deployJob(next.jobId).catch(() => {});
-        await acknowledge();
-      }
-    })().finally(() => { running = null; onDrained(); });
-    return first;
+  async function waitingEntry() {
+    return queueFile === null ? memoryQueue : readEntry(queueFile);
   }
+  function settle(jobId, outcome) {
+    for (const waiter of waiters.get(jobId) ?? []) waiter(outcome);
+    waiters.delete(jobId);
+  }
+  function waitFor(jobId) {
+    return new Promise((resolve, reject) => {
+      const list = waiters.get(jobId) ?? [];
+      list.push((outcome) => (outcome.ok ? resolve(outcome.value) : reject(outcome.error)));
+      waiters.set(jobId, list);
+    });
+  }
+  async function drain() {
+    for (;;) {
+      await pause('beforeClaim');
+      const entry = await locked(async () => {
+        const claimed = await claimNext();
+        if (claimed === null) draining = false;
+        return claimed;
+      });
+      if (entry === null) { onDrained(); return; }
+      await pause('afterClaim', entry);
+      let outcome;
+      try { outcome = { ok: true, value: await deployJob(entry.jobId) }; } catch (error) { outcome = { ok: false, error }; }
+      await locked(acknowledge);
+      settle(entry.jobId, outcome);
+    }
+  }
+  function startDrainer() {
+    draining = true;
+    drain().catch(() => { draining = false; });
+  }
+  // Admission: check, persist, and make sure a drainer runs, all under the lock.
+  // Answers with the job's own outcome once it ran, or "superseded" when a
+  // newer job replaced it while it waited.
   function deploy(jobId) {
-    return serialized(async () => {
-      // Only a job that is eligible now (evidence, authorization, mirror head)
-      // is admitted; a refused one never touches the queue.
+    return locked(async () => {
       const checked = typeof deployJob.check === 'function' ? await deployJob.check(jobId) : { jobId, commit: '' };
-      if (running !== null) {
-        await writeQueue({ jobId: checked.jobId, commit: checked.commit });
-        return { state: 'queued', jobId: checked.jobId };
+      const replaced = await waitingEntry();
+      const done = waitFor(checked.jobId);
+      await writeQueue({ jobId: checked.jobId, commit: checked.commit });
+      await pause('afterQueueWrite', checked);
+      if (replaced !== null && replaced.jobId !== checked.jobId) {
+        settle(replaced.jobId, { ok: false, error: new OwnerAlphaError('public-deploy-superseded', 'a newer approved change replaced it') });
       }
-      return { start: runFrom(checked.jobId) };
-    }).then((admitted) => (admitted.start ? admitted.start : admitted));
+      if (!draining) startDrainer();
+      return { done };
+    }).then(({ done }) => done);
   }
 
   async function issueSealKey() {
@@ -230,12 +270,20 @@ export async function startDeployControl({ socketPath, service, ownerKeys, deplo
               throw new OwnerAlphaError('deploy-refused', 'that request is for another public website');
             }
             if (typeof deployJob.redeploy !== 'function') throw new OwnerAlphaError('deploy-unsupported', 'no redeploy here');
-            result = await serialized(async () => {
-              if (running !== null) throw new OwnerAlphaError('deploy-busy', 'a public deployment is running; try again shortly');
-              const started = deployJob.redeploy(subject.commit);
-              running = started.catch(() => {}).finally(() => { running = null; });
-              return started;
+            // Never beside queued work: the redeploy takes the drainer's place.
+            await locked(async () => {
+              if (draining) throw new OwnerAlphaError('deploy-busy', 'a public deployment is running; try again shortly');
+              draining = true;
             });
+            try {
+              result = await deployJob.redeploy(subject.commit, { provider: service.provider, target: subject.target,
+                publicBaseUrl: status.publicBaseUrl });
+            } finally {
+              await locked(async () => {
+                draining = false;
+                if (await waitingEntry() !== null || (claimFile !== null && await readEntry(claimFile) !== null)) startDrainer();
+              });
+            }
             break;
           }
           default: result = await deploy(request.jobId);
@@ -253,16 +301,15 @@ export async function startDeployControl({ socketPath, service, ownerKeys, deplo
     server.listen({ path: address, backlog: 8 }, () => { server.off('error', reject); resolve(); });
   });
   await restrictSocket(address, uid, socketGroup);
-  // After a restart: settle a journaled activation, then rerun claimed
-  // (unacknowledged) work, then the waiting job.
+  // After a restart: settle a journaled activation, then run every claimed
+  // (unacknowledged) and waiting job.
   Promise.resolve().then(async () => {
     await service.reconcile?.().catch(() => {});
-    const waiting = await claimNext().catch(() => null);
-    if (waiting !== null && running === null) runFrom(waiting.jobId, { claimed: true }).catch(() => {});
+    await locked(async () => { if (!draining) startDrainer(); });
   });
   return Object.freeze({
     address,
-    idle: () => running ?? Promise.resolve(),
+    draining: () => draining,
     async close() {
       await new Promise((resolve) => server.close(resolve));
       try { await unlink(address); } catch (error) { if (error?.code !== 'ENOENT') throw error; }

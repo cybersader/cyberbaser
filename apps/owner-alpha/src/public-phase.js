@@ -86,15 +86,24 @@ export async function runPublicPhase({ config, context, jobId }, dependencies = 
 }
 
 /**
- * After a restart: the newest completed job whose public site is not live
- * yet is asked for again (older ones are superseded by it at the publisher).
+ * After a restart: every completed job whose public record is not final yet
+ * (or, for the newest, missing) is asked for again, oldest first. The
+ * publisher answers older ones "superseded" and runs its own claimed or
+ * waiting work itself, so nothing acknowledged is left behind. Bounded to the
+ * newest MAX_RESUME jobs.
  */
+const MAX_RESUME = 20;
 export async function resumePublicPhase({ config, context }, dependencies = {}) {
   if (!hasPublicSite(config)) return null;
-  const jobs = await listDurableJobs(context, { maxBytes: config.limits.maxArtifactBytes });
-  const completed = jobs.filter((job) => job.state === 'completed').sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)));
-  if (completed.length === 0) return null;
-  const record = await readPublicRecord(context, completed[0].jobId, { maxBytes: config.limits.maxArtifactBytes });
-  if (record !== null && TERMINAL.has(record.state)) return record;
-  return runPublicPhase({ config, context, jobId: completed[0].jobId }, dependencies);
+  const options = { maxBytes: config.limits.maxArtifactBytes };
+  const jobs = (await listDurableJobs(context, options)).filter((job) => job.state === 'completed')
+    .sort((a, b) => String(a.updatedAt).localeCompare(String(b.updatedAt))).slice(-MAX_RESUME);
+  let last = null;
+  for (const [index, job] of jobs.entries()) {
+    const record = await readPublicRecord(context, job.jobId, options);
+    if (record !== null && TERMINAL.has(record.state)) { last = record; continue; }
+    if (record === null && index !== jobs.length - 1) continue;
+    last = await runPublicPhase({ config, context, jobId: job.jobId }, dependencies);
+  }
+  return last;
 }

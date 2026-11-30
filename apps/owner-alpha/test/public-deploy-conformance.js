@@ -284,9 +284,13 @@ export function publicDeployConformance(name, harness) {
       await s.connect();
       const first = await s.deploy();
       s.site['posts/first.html'] = '<html><body>second</body></html>';
-      await expectCode(() => s.deploy(COMMIT_B, { beforeActivate: async () => {
-        throw new OwnerAlphaError('public-deploy-superseded', 'newer');
+      // The caller's checks pass at the start and before the upload, and fail just before activation.
+      let calls = 0;
+      await expectCode(() => s.deploy(COMMIT_B, { revalidate: async () => {
+        calls += 1;
+        if (calls >= 3) throw new OwnerAlphaError('public-deploy-superseded', 'newer');
       } }), 'public-deploy-superseded');
+      expect(calls).toBe(3);
       expect(s.fake.activeVersion()).toBe(first.versionId);
       // The journal entry is settled as "not activated".
       expect((await s.service.reconcile()).live.versionId).toBe(first.versionId);

@@ -9,16 +9,19 @@
 //    config. A private-only push never becomes a first public upload.
 // 2. The commit is the head of the branch in this publisher's own mirror; an
 //    older job is superseded.
-// 3. After an emergency restore, the withdrawn commit (and anything older)
-//    stays withdrawn: only a newer approved commit, or the administrator's
-//    explicit redeploy, goes live again.
+// 3. A restore withdraws every authorization made before it (the restore
+//    epoch): only a commit pushed after it, or the administrator's fresh
+//    signed redeploy for that exact target and commit, goes live again.
 // 4. The commit's tree is read from that mirror into publisher-owned scratch,
 //    projected with publish.yml and rendered in public mode by the renderer
 //    named in this publisher's own pin file (administrator-installed, held
 //    here, never node config), under mandatory read confinement.
 // 5. The output is read once into an in-memory snapshot within the byte
 //    budget; that snapshot is checked, uploaded and live-checked.
-// 6. Just before activation the mirror head is checked again.
+// 6. Authority is checked again under the deployment lock, right before the
+//    upload and before every activation attempt (also after a backoff): the
+//    exact target the authorization named, the mirror head, and the latest
+//    restore decision. A restore or a reconnect during the build aborts.
 import { execFile } from 'node:child_process';
 import { constants } from 'node:fs';
 import { mkdir, mkdtemp, open } from 'node:fs/promises';
@@ -119,18 +122,6 @@ export function createPublicJobDeployer({ config, context, service, mirror, owne
     if (await head() !== commit) fail('public-deploy-superseded', 'a newer commit is on the branch; it deploys instead');
   };
 
-  async function withdrawn(commit) {
-    const status = await service.status();
-    const withdrawnCommit = status.withdrawnCommit ?? null;
-    if (withdrawnCommit === null) return false;
-    if (commit === withdrawnCommit) return true;
-    try { await run()(['merge-base', '--is-ancestor', commit, withdrawnCommit]); return true; }
-    catch (error) {
-      if (error?.code === 1) return false;
-      return true; // cannot tell: treat as withdrawn (fail closed)
-    }
-  }
-
   async function check(id) {
     const jobId = validateJobId(id);
     const paths = pipelineArtifactPaths(jobId);
@@ -147,12 +138,21 @@ export function createPublicJobDeployer({ config, context, service, mirror, owne
       || !['pushed', 'already-pushed'].includes(pushed.status) || !signedReceipt(pushed, ownerKeys, { commit, config })) {
       fail('publication-evidence-missing', 'the job has no push receipt signed by this gatekeeper for its commit');
     }
-    if (await service.pushAuthorization({ jobId, commit, policyRevision }) === null) {
-      fail('public-deploy-not-authorized', 'this commit was not pushed by this publisher for the public website under the current policy');
-    }
+    const authorization = await authorized(jobId, commit);
     await newest(commit)();
-    if (await withdrawn(commit)) fail('public-deploy-withdrawn', 'this version was withdrawn by a restore; a newer approved change or a redeploy is needed');
-    return { jobId, commit };
+    return { jobId, commit, authorization };
+  }
+
+  // The publisher-held authorization, read fresh: null after a restore (its
+  // epoch moved on) or a reconnect to another target.
+  async function authorized(jobId, commit) {
+    const found = await service.pushAuthorization({ jobId, commit, policyRevision });
+    if (found !== null) return found;
+    const status = await service.status();
+    const earlier = (status.restoreEpoch ?? 0) > 0 && status.withdrawnCommit !== null;
+    fail(earlier ? 'public-deploy-withdrawn' : 'public-deploy-not-authorized',
+      earlier ? 'a restore withdrew this approval; a newer approved change or a redeploy is needed'
+        : 'this commit was not pushed by this publisher for the public website under the current policy');
   }
 
   async function build(commit) {
@@ -180,19 +180,24 @@ export function createPublicJobDeployer({ config, context, service, mirror, owne
   }
 
   async function deployJob(id) {
-    const { commit } = await check(id);
+    const { jobId, commit, authorization } = await check(id);
     const built = await build(commit);
-    return service.deploy({ snapshot: built.files, commit, expectedBaseUrl: config.live.baseUrl, beforeActivate: newest(commit) });
+    return service.deploy({ snapshot: built.files, commit, expectedBaseUrl: config.live.baseUrl, expectedTarget: authorization.target,
+      revalidate: async () => { await newest(commit)(); await authorized(jobId, commit); } });
   }
   deployJob.check = check;
   deployJob.head = head;
-  /** The administrator's signed redeploy: the current head, even after a restore. */
-  deployJob.redeploy = async (commit) => {
+  /**
+   * The administrator's fresh signed redeploy of the current head, for the
+   * exact target it names (also after a restore). target: { provider, target, publicBaseUrl }.
+   */
+  deployJob.redeploy = async (commit, target) => {
     if (typeof commit !== 'string' || !COMMIT.test(commit) || await head() !== commit) {
       fail('public-deploy-superseded', 'only the current head can be redeployed');
     }
     const built = await build(commit);
-    return service.deploy({ snapshot: built.files, commit, expectedBaseUrl: config.live.baseUrl, beforeActivate: newest(commit), redeploy: true });
+    return service.deploy({ snapshot: built.files, commit, expectedBaseUrl: config.live.baseUrl, expectedTarget: target,
+      revalidate: newest(commit), redeploy: true });
   };
   return deployJob;
 }
