@@ -100,13 +100,18 @@ function pdfText(text) {
 // a stream without a dictionary, an indirect, unknown or malformed filter,
 // a stream that cannot be decoded) fails the check. Decoded object streams
 // (/Type /ObjStm) are read the same way.
-const PDF_DELIMITER = /[\s()<>[\]{}/%]/u;
+// PDF whitespace is NUL, TAB, LF, FF, CR and space (ISO 32000 7.2.2).
+const PDF_WHITESPACE = new Set(['\u0000', '\t', '\n', '\f', '\r', ' ']);
+const PDF_DELIMITER = /[\u0000\t\n\f\r ()<>[\]{}/%]/u;
 const MAX_PDF_TOKENS = 2_000_000;
 const MAX_PDF_DEPTH = 64;
+// Per file: objects built (dictionaries and arrays) and bytes inflated in total.
+const MAX_PDF_OBJECTS = 200_000;
+const MAX_PDF_INFLATED = 32 * 1024 * 1024;
 class PdfUnresolved extends Error {}
 const unresolved = () => { throw new PdfUnresolved('unresolved'); };
 
-function readPdf(text, { allowStreams = true } = {}) {
+function readPdf(text, { allowStreams = true, budget = { objects: 0 } } = {}) {
   const n = text.length;
   const endOfLine = /[\r\n]/gu;
   const stack = [{ kind: 'top', items: [] }];
@@ -130,7 +135,7 @@ function readPdf(text, { allowStreams = true } = {}) {
   while (i < n) {
     if (++tokens > MAX_PDF_TOKENS) unresolved();
     const c = text[i];
-    if (/\s/u.test(c)) { i += 1; continue; }
+    if (PDF_WHITESPACE.has(c)) { i += 1; continue; }
     if (c === '%') { endOfLine.lastIndex = i; const eol = endOfLine.exec(text); i = eol === null ? n : eol.index; continue; }
     if (c === '(') {
       let level = 1;
@@ -161,6 +166,7 @@ function readPdf(text, { allowStreams = true } = {}) {
         if (typeof key?.name !== 'string') unresolved();
         map.set(key.name, frame.items[k + 1]);
       }
+      if (++budget.objects > MAX_PDF_OBJECTS) unresolved();
       dictionaries.push(map);
       push({ dict: map });
       i += 2;
@@ -168,7 +174,7 @@ function readPdf(text, { allowStreams = true } = {}) {
     }
     if (c === '<') {
       const end = text.indexOf('>', i + 1);
-      if (end < 0 || !/^[0-9A-Fa-f\s]*$/u.test(text.slice(i + 1, end))) unresolved();
+      if (end < 0 || !/^[0-9A-Fa-f\u0000\t\n\f\r ]*$/u.test(text.slice(i + 1, end))) unresolved();
       push({ hex: text.slice(i + 1, end) });
       i = end + 1;
       continue;
@@ -177,6 +183,7 @@ function readPdf(text, { allowStreams = true } = {}) {
     if (c === ']') {
       const frame = stack.pop();
       if (frame?.kind !== 'array') unresolved();
+      if (++budget.objects > MAX_PDF_OBJECTS) unresolved();
       push({ array: frame.items });
       i += 1;
       continue;
@@ -235,7 +242,9 @@ function pdf(bytes) {
   const plain = pdfText(text);
   if (plain) return plain;
   try {
-    const { dictionaries, streams } = readPdf(text);
+    const budget = { objects: 0 };
+    let inflatedTotal = 0;
+    const { dictionaries, streams } = readPdf(text, { budget });
     if (pdfAuthor(dictionaries)) return 'pdf-author';
     if (dictionaries.some((map) => map.has('Encrypt'))) return 'encrypted';
     if (streams.length > MAX_STREAMS) return 'too-many-streams';
@@ -246,7 +255,10 @@ function pdf(bytes) {
       if (filters.length === 0) decoded = body;
       else if (filters.length > 1) return 'filter-chain';
       else if (filters[0] === 'FlateDecode' || filters[0] === 'Fl') {
-        try { decoded = inflateSync(body, { maxOutputLength: MAX_INFLATE }); } catch { return 'stream-not-inspectable'; }
+        try { decoded = inflateSync(body, { maxOutputLength: Math.min(MAX_INFLATE, MAX_PDF_INFLATED - inflatedTotal) }); }
+        catch { return inflatedTotal >= MAX_PDF_INFLATED ? 'too-much-inflated' : 'stream-not-inspectable'; }
+        inflatedTotal += decoded.length;
+        if (inflatedTotal >= MAX_PDF_INFLATED) return 'too-much-inflated';
       } else if (filters[0] === 'DCTDecode' || filters[0] === 'DCT') {
         const embedded = jpeg(body);
         if (embedded !== null) return embedded;
@@ -256,7 +268,7 @@ function pdf(bytes) {
       const found = pdfText(content);
       if (found) return found;
       // Objects packed into an object stream are read as objects too.
-      if (stream.dictionary.get('Type')?.name === 'ObjStm' && pdfAuthor(readPdf(content, { allowStreams: false }).dictionaries)) return 'pdf-author';
+      if (stream.dictionary.get('Type')?.name === 'ObjStm' && pdfAuthor(readPdf(content, { allowStreams: false, budget }).dictionaries)) return 'pdf-author';
     }
     return null;
   } catch (error) {

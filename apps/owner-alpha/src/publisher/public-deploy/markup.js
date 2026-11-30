@@ -180,7 +180,17 @@ export function urlsIn(text) {
       if (c === '/' || c === '?' || c === '#') inAuthority = false;
       end += 1;
     }
-    if (rfc > i + 2) urls.push(text.slice(start, rfc));
+    if (rfc > i + 2) {
+      const authority = text.slice(i + 2, rfc);
+      urls.push(text.slice(start, rfc));
+      // A host cannot really end in a quote or bracket that code put after it:
+      // also read the host up to the first sub-delimiter after the userinfo,
+      // so `'http://a,b@10.0.0.1'` is read with host 10.0.0.1.
+      const at = authority.lastIndexOf('@');
+      const host = authority.slice(at + 1);
+      const cut = host.search(/[!$&'()*+,;=]/u);
+      if (cut > 0) urls.push(`${text.slice(start, i + 2)}${authority.slice(0, at + 1)}${host.slice(0, cut)}`);
+    }
     if (end > i + 2 && end !== rfc) urls.push(text.slice(start, end));
     i = text.indexOf('//', Math.max(end, i + 2));
   }
