@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { lstat, mkdir, mkdtemp, realpath, rm } from 'node:fs/promises';
+import { cp, lstat, mkdir, mkdtemp, realpath, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
@@ -200,6 +200,19 @@ export async function renderPinnedQuartz({ contentDir, outputDir, workspaceDir, 
       setupEnvironment.QUARTZ_OFFLINE = '1';
     }
     await mkdir(buildWorkspace, { mode: 0o700 });
+    // The isolated renderer may be barred from reading the vault checkout
+    // (private reads; an added site's checkout sits outside the app root).
+    // Stage the vault's settings folder, regular files and folders only, in
+    // the build workspace it can read. Its stylesheet and icon resolve there.
+    let stagedSiteConfig = null;
+    if (siteConfigPath !== null) {
+      const settings = path.join(buildWorkspace, 'site-settings');
+      await cp(path.dirname(siteConfigPath), settings, {
+        recursive: true, dereference: false, errorOnExist: true, force: false,
+        filter: async (source) => { const entry = await lstat(source); return entry.isFile() || entry.isDirectory(); },
+      });
+      stagedSiteConfig = path.join(settings, path.basename(siteConfigPath));
+    }
     // Managed rendering uses a disposable HOME, so it cannot see the node's
     // Git config. Trust only the fixed, installer-verified seed here; the
     // source bootstrap's temporary seed is already owned by this process.
@@ -223,7 +236,7 @@ export async function renderPinnedQuartz({ contentDir, outputDir, workspaceDir, 
           OUTPUT_DIR: output,
           CYBERBASER_EDIT_LINK_MODE: 'owner',
           CYBERBASER_OWNER_ORIGIN: ownerOrigin,
-          ...(siteConfigPath ? { CYBERBASER_SITE_CONFIG: siteConfigPath } : {}),
+          ...(stagedSiteConfig ? { CYBERBASER_SITE_CONFIG: stagedSiteConfig } : {}),
           // Read-only: dates for notes without frontmatter dates come from its git history.
           ...(sourceCheckout ? { CYBERBASER_SOURCE_CHECKOUT: sourceCheckout } : {}),
           ...formEnvironment,
