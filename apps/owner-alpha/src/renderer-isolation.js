@@ -37,24 +37,31 @@ export function containerRendererIsolation() {
 // still read /tmp, but the kernel will not let them write to the node's exec tmpfs.
 // privateReads: true makes Landlock read confinement mandatory for this build
 // (the public build in the publisher, which holds credentials under the same
-// uid): the renderer may read only its workspace, its output, the system and
-// the application code. The launcher fails closed when it cannot enforce it.
-export async function withIsolatedRenderer({ workspace, output, outputWriteRoot = output, env, privateReads = false }, run) {
+// uid): the renderer may read only its workspace, its output, the system, the
+// application's immutable runtime directories (never its .workspace) and the
+// input trees named in readRoots (this site's projection). The launcher fails
+// closed when it cannot enforce it.
+export async function withIsolatedRenderer({ workspace, output, outputWriteRoot = output, env, privateReads = false, readRoots = [] }, run) {
   if (outputWriteRoot !== output && outputWriteRoot !== path.dirname(output)) {
     throw new Error('renderer output write root must be the output or its dedicated staging parent');
   }
   // A multi-site server renders one site at a time (render-lease.js).
-  return withRenderLease(() => isolatedRender({ workspace, output, outputWriteRoot, env, requirePrivateReads: privateReads === true }, run));
+  if (!Array.isArray(readRoots) || readRoots.length > 4 || readRoots.some((root) => typeof root !== 'string' || !path.isAbsolute(root)
+    || path.normalize(root) !== root || root === '/')) throw new Error('renderer read roots must be up to four absolute directories');
+  return withRenderLease(() => isolatedRender({ workspace, output, outputWriteRoot, env, requirePrivateReads: privateReads === true, readRoots }, run));
 }
 
 export const RENDER_APPLICATION_ROOT = application;
 
-async function isolatedRender({ workspace, output, outputWriteRoot, env, requirePrivateReads }, run) {
+async function isolatedRender({ workspace, output, outputWriteRoot, env, requirePrivateReads, readRoots }, run) {
   await mkdir(output, { recursive: true, mode: 0o700 });
   const scratch = await mkdtemp(path.join(workspace, '.render-tmp-'));
   try {
     const privateReads = requirePrivateReads || process.env.CYBERBASER_SETUP_PRIVATE_READS === '1';
-    return await run([workspace, outputWriteRoot, ...(privateReads ? ['--private-reads', application] : []), '--'], {
+    // Inputs inside the workspace are already readable; only name the others.
+    const inside = (root) => root === workspace || root.startsWith(`${workspace}/`);
+    const extra = readRoots.filter((root) => !inside(root)).flatMap((root) => ['--read', root]);
+    return await run([workspace, outputWriteRoot, ...(privateReads ? ['--private-reads', application, ...extra] : []), '--'], {
       ...env, PATH: `${restrictedBin}:${env.PATH ?? '/usr/bin:/bin'}`,
       ...(containerRendererIsolation() || privateReads ? { HOME: scratch } : {}),
       TMPDIR: scratch, TMP: scratch, TEMP: scratch, XDG_CACHE_HOME: scratch,

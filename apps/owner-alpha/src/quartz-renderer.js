@@ -75,7 +75,7 @@ async function runFixed(args, options, code, isolation = null) {
   try {
     const execOptions = { encoding: 'utf8', maxBuffer: MAX_COMMAND_OUTPUT_BYTES, ...options };
     const result = isolation
-      ? await withIsolatedRenderer({ ...isolation, env: options.env }, (policy, env) =>
+      ? await withIsolatedRenderer({ ...isolation, env: options.env, readRoots: isolation.readRoots ?? [] }, (policy, env) =>
         execFileAsync(isolation.launcher, [...policy, '/usr/bin/bash', ...args], { ...execOptions, env }))
       // Source-checkout dependency bootstrap only (no vault or output input).
       : await execFileAsync('/usr/bin/bash', args, { ...execOptions, timeout: 600_000 });
@@ -251,7 +251,7 @@ export async function renderPinnedQuartz({ contentDir, outputDir, workspaceDir, 
           ...reportEnvironment,
         }),
       },
-      'quartz-build-failed', { launcher, workspace: buildWorkspace, output },
+      'quartz-build-failed', { launcher, workspace: buildWorkspace, output, readRoots: [content] },
     );
     const provenanceSkipped = await readProvenanceReport(reportEnvironment);
 

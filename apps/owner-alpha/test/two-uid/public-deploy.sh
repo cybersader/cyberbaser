@@ -32,7 +32,19 @@ cc -std=c11 -O2 -Wall -Wextra -Werror "$launcher_source" -o /opt/cyberbaser/libe
 mount -t tmpfs -o mode=0755 tmpfs /home
 mkdir -p "$repo"
 mount --bind /opt/cyberbaser "$repo"
-# The node's project (with its job store) and the publisher's home.
+# As installed: the job store lives under the application root, in the
+# shared .workspace mount, beside other sites' job records.
+git init -q /opt/cyberbaser
+printf '.workspace/\n' > /opt/cyberbaser/.gitignore
+install -d -o $NODE -g $GROUP -m 0750 /opt/cyberbaser/.workspace
+other=/opt/cyberbaser/.workspace/sites/other/owner-alpha/store/jobs/OA-other/effects
+install -d -o $NODE -g $GROUP -m 0750 /opt/cyberbaser/.workspace/sites /opt/cyberbaser/.workspace/sites/other \
+  /opt/cyberbaser/.workspace/sites/other/owner-alpha /opt/cyberbaser/.workspace/sites/other/owner-alpha/store \
+  /opt/cyberbaser/.workspace/sites/other/owner-alpha/store/jobs /opt/cyberbaser/.workspace/sites/other/owner-alpha/store/jobs/OA-other "$other"
+printf '{"removed":"OTHER SITE PRIVATE TEXT"}' > "$other/committed.json"
+chown $NODE:$GROUP "$other/committed.json"; chmod 0640 "$other/committed.json"
+install -d -o $NODE -g $GROUP -m 0750 /mnt/vault
+# The node's home and the publisher's home.
 install -d -o $NODE -g $GROUP -m 0750 /mnt/project
 install -d -o $NODE -g $NODE -m 0700 /mnt/node-home
 install -d -o $PUBLISHER -g $PUBLISHER -m 0700 /mnt/publisher
@@ -43,7 +55,8 @@ cd /
 umask 007
 step="/opt/cyberbaser/apps/owner-alpha/test/two-uid/public-deploy-step.js"
 as() { uid="$1"; home="$2"; shift 2; setpriv --reuid="$uid" --regid="$GROUP" --clear-groups --inh-caps=-all \
-  env -i PATH=/usr/bin:/bin HOME="$home" CYBERBASER_SHARED_STORE=group "$@"; }
+  env -i PATH=/usr/bin:/bin HOME="$home" CYBERBASER_SHARED_STORE=group \
+  GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0='*' "$@"; }
 
 as $PUBLISHER /mnt/publisher-home /opt/bun/bun "$step" mirror
 as $NODE /mnt/node-home /opt/bun/bun "$step" node-job

@@ -129,7 +129,31 @@ static long landlock_abi(void) {
     return syscall(SYS_landlock_create_ruleset, NULL, 0U, LANDLOCK_CREATE_RULESET_VERSION);
 }
 
-static int restrict_renderer(const char *workspace, const char *output, const char *application) {
+// With private reads the renderer may read only the named immutable runtime
+// directories of the application (never its .workspace, which holds every
+// site's job records, nor any other child), plus up to MAX_READS input trees
+// the caller names (this site's approved projection). A missing runtime
+// directory is skipped; a link or file in its place is never granted.
+#define MAX_READS 4
+static const char *const RUNTIME_DIRS[] = { "apps", "packages", "renderers", "vendor", "libexec", "bin", "node_modules", NULL };
+
+static int readable_runtime(int ruleset, const char *application, uint64_t access) {
+    char path[PATH_MAX];
+    for (int i = 0; RUNTIME_DIRS[i] != NULL; i++) {
+        int n = snprintf(path, sizeof(path), "%s/%s", application, RUNTIME_DIRS[i]);
+        if (n < 0 || (size_t)n >= sizeof(path)) return -1;
+        struct stat st;
+        if (lstat(path, &st) != 0) {
+            if (errno == ENOENT) continue;
+            return -1;
+        }
+        if (!S_ISDIR(st.st_mode)) continue;
+        if (writable_tree(ruleset, path, access) != 0) return -1;
+    }
+    return 0;
+}
+
+static int restrict_renderer(const char *workspace, const char *output, const char *application, const char *const *reads, int nreads) {
     // v3 covers truncate; v6 adds cross-domain signal and abstract socket
     // scoping. Landlock also denies ptrace across the boundary (including
     // procfs task-memory access), independently of the Yama setting.
@@ -159,14 +183,17 @@ static int restrict_renderer(const char *workspace, const char *output, const ch
                 && writable_tree(ruleset, "/etc", read_tree) == 0
                 && writable_tree(ruleset, "/dev", read_tree) == 0
                 && writable_tree(ruleset, "/proc", read_tree) == 0
-                && writable_tree(ruleset, application, read_tree) == 0))
-            result = syscall(SYS_landlock_restrict_self, ruleset, 0U);
+                && readable_runtime(ruleset, application, read_tree) == 0)) {
+            int granted = 0;
+            while (granted < nreads && writable_tree(ruleset, reads[granted], read_tree) == 0) granted++;
+            if (granted == nreads) result = syscall(SYS_landlock_restrict_self, ruleset, 0U);
+        }
     }
     close(ruleset);
     return result;
 }
 
-static int render(char **command, const char *workspace, const char *output, const char *application) {
+static int render(char **command, const char *workspace, const char *output, const char *application, const char *const *reads, int nreads) {
     for (int fd = 0; fd < 3; fd++) {
         struct stat st;
         if (fstat(fd, &st) != 0) {
@@ -181,7 +208,7 @@ static int render(char **command, const char *workspace, const char *output, con
         }
     }
     if (syscall(SYS_close_range, 3U, ~0U, 0U) != 0) return 125;
-    if (prctl(PR_SET_NO_NEW_PRIVS, 1L, 0L, 0L, 0L) != 0 || restrict_renderer(workspace, output, application) != 0) {
+    if (prctl(PR_SET_NO_NEW_PRIVS, 1L, 0L, 0L, 0L) != 0 || restrict_renderer(workspace, output, application, reads, nreads) != 0) {
         fputs("Could not enforce renderer Landlock isolation (ABI 6 and default-profile syscall access required).\n", stderr);
         return 125;
     }
@@ -303,10 +330,23 @@ int main(int argc, char **argv) {
         return abi >= 6 ? 0 : 125;
     }
     // Only the trusted node supplies the disposable workspace and output.
-    const int private_reads = argc > 5 && strcmp(argv[3], "--private-reads") == 0;
-    const int command = private_reads ? 6 : 4;
-    const char *application = private_reads ? argv[4] : NULL;
-    if (argc <= command || strcmp(argv[command - 1], "--") != 0 || argv[command][0] != '/'
+    // [--private-reads APPLICATION [--read DIR]...] -- COMMAND...
+    int next = 3;
+    const char *application = NULL;
+    const char *reads[MAX_READS];
+    int nreads = 0;
+    if (next < argc && strcmp(argv[next], "--private-reads") == 0) {
+        if (next + 1 >= argc) return 125;
+        application = argv[next + 1];
+        next += 2;
+        while (next + 1 < argc && strcmp(argv[next], "--read") == 0) {
+            if (nreads == MAX_READS || argv[next + 1][0] != '/' || argv[next + 1][1] == '\0') return 125;
+            reads[nreads++] = argv[next + 1];
+            next += 2;
+        }
+    }
+    const int command = next + 1;
+    if (argc < 3 || argc <= command || strcmp(argv[command - 1], "--") != 0 || argv[command][0] != '/'
         || (application && (application[0] != '/' || application[1] == '\0'))) return 125;
 
     // Refuse a procfs mounted for a different PID namespace. Cleanup must
@@ -332,7 +372,7 @@ int main(int argc, char **argv) {
     if (leader == 0) {
         if (setpgid(0, 0) || prctl(PR_SET_PDEATHSIG, (long)SIGKILL, 0L, 0L, 0L)
             || getppid() != supervisor) _exit(125);
-        _exit(render(argv + command, argv[1], argv[2], application));
+        _exit(render(argv + command, argv[1], argv[2], application, reads, nreads));
     }
     alarm(RENDER_TIMEOUT_SECONDS);
     siginfo_t info = {0};

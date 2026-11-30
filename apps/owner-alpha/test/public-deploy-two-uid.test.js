@@ -28,8 +28,13 @@ test.skipIf(!capable)('node and publisher as two accounts: the publisher builds 
   // From inside the public renderer (same uid as the publisher): nothing the
   // publisher holds is readable. The control build without forced confinement
   // can read it, so the denial is the confinement's doing.
-  expect(deployed.probe).toBe('credential=denied\nseed=denied\npin=denied\nhome=denied\nuid=0\n');
+  // Nor any job record in the shared .workspace: neither this site's own nor
+  // another site's (both group-readable to the publisher's account).
+  expect(deployed.probe).toBe('credential=denied\nseed=denied\npin=denied\nhome=denied\n'
+    + 'ownJob=denied\notherSite=denied\nworkspace=denied\nuid=0\n');
   expect(deployed.controlProbe).toContain('credential=read');
+  expect(deployed.controlProbe).toContain('ownJob=read');
+  expect(deployed.controlProbe).toContain('otherSite=read');
   // The credential directory and file stay private to the publisher.
   expect(deployed.deployMode).toBe(0o700);
   expect(deployed.credentialMode).toBe(0o600);

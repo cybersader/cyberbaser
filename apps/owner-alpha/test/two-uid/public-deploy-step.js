@@ -18,7 +18,8 @@ import { createPublisherStoreContext, defineStoreContext } from '../../src/store
 import { ed25519FromSeed, receiptBody, signStatement } from '../../../../packages/signed-intent/src/index.js';
 import { createFakeCloudflare } from '../fake-cloudflare.js';
 
-const PROJECT = '/mnt/project';
+const PROJECT = '/opt/cyberbaser';
+const VAULT = '/mnt/vault';
 const PUBLISHER = '/mnt/publisher';
 const SHARED = '/mnt/shared';
 const JOB = 'OA-two-uid-1';
@@ -35,6 +36,9 @@ probe() { if cat "$1" > /dev/null 2>&1; then echo read; else echo denied; fi; }
   echo "seed=$(probe /mnt/publisher/seed)"
   echo "pin=$(probe /mnt/publisher/renderer-pin.json)"
   echo "home=$(if ls /mnt/publisher > /dev/null 2>&1; then echo listed; else echo denied; fi)"
+  echo "ownJob=$(probe /opt/cyberbaser/.workspace/owner-alpha/store/jobs/OA-two-uid-1/effects/committed.json)"
+  echo "otherSite=$(probe /opt/cyberbaser/.workspace/sites/other/owner-alpha/store/jobs/OA-other/effects/committed.json)"
+  echo "workspace=$(if ls /opt/cyberbaser/.workspace > /dev/null 2>&1; then echo listed; else echo denied; fi)"
   echo "uid=$(id -u)"; } > "$out/probe.txt"
 `;
 
@@ -44,7 +48,7 @@ const git = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8',
 
 async function config() {
   const raw = JSON.parse(await readFile(new URL('../../owner-alpha.example.json', import.meta.url), 'utf8'));
-  raw.repository.checkout = path.join(PROJECT, 'vault');
+  raw.repository.checkout = VAULT;
   raw.live = { baseUrl: 'https://cyberchief.example/' };
   raw.workflow = { provider: 'private-site', branch: raw.repository.branch };
   raw.publisher = { socketPath: path.join(PUBLISHER, 'run', 'publisher.sock'), mirror: path.join(PUBLISHER, 'mirror.git') };
@@ -89,10 +93,7 @@ async function main(step) {
     digest: (await readFile(path.join(SHARED, 'renderer-digest'), 'utf8')).trim() } });
   if (step === 'node-job') {
     const commit = (await readFile(path.join(SHARED, 'commit'), 'utf8')).trim();
-    await mkdir(path.join(PROJECT, 'vault'), { mode: 0o750 });
-    for (const dir of ['.workspace', '.workspace/owner-alpha']) await mkdir(path.join(PROJECT, dir), { mode: 0o750 });
-    git(PROJECT, 'init', '-q');
-    await writeFile(path.join(PROJECT, '.gitignore'), '.workspace/\n');
+    await mkdir(path.join(PROJECT, '.workspace', 'owner-alpha'), { mode: 0o750 });
     const cfg = await pinned();
     const context = storeOf(cfg);
     const options = { maxBytes: cfg.limits.maxArtifactBytes };

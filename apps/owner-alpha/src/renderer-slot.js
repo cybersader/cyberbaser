@@ -109,6 +109,7 @@ export async function assertRendererDirectory(renderer) {
  */
 export async function rendererTreeDigest(directory) {
   const hash = createHash('sha256');
+  const chunk = Buffer.allocUnsafe(1024 * 1024);
   let entries = 0;
   let bytes = 0;
   const update = (kind, relativePath, contents) => {
@@ -133,8 +134,19 @@ export async function rendererTreeDigest(directory) {
       } else if (metadata.isFile()) {
         bytes += metadata.size;
         if (bytes > MAX_RENDERER_TREE_BYTES) fail('renderer-tree-too-large', 'the renderer is too large to pin');
+        // Streamed through one reused buffer: a large package (Quartz plus
+        // node_modules, about 470 MB) is hashed without holding its files.
         const handle = await open(target, 'r');
-        try { update('f', child, await handle.readFile()); } finally { await handle.close(); }
+        try {
+          hash.update(Buffer.from(`f\0${child}\0${metadata.size}\0`, 'utf8'));
+          let read = 0;
+          while (read < metadata.size) {
+            const { bytesRead } = await handle.read(chunk, 0, Math.min(chunk.length, metadata.size - read), read);
+            if (bytesRead === 0) fail('renderer-tree-invalid', 'a renderer file changed while it was pinned', { path: child });
+            hash.update(chunk.subarray(0, bytesRead));
+            read += bytesRead;
+          }
+        } finally { await handle.close(); }
       } else {
         fail('renderer-tree-invalid', 'the renderer contains an entry that is not a file, folder or link', { path: child });
       }
@@ -277,7 +289,7 @@ export function createConfiguredRenderer(renderer, { launcher } = {}) {
         const options = { cwd: workspace, encoding: 'utf8', maxBuffer: MAX_COMMAND_OUTPUT_BYTES, env };
         const executable = launcher ?? await rendererLauncher();
         const native = !containerRendererIsolation();
-        result = await withIsolatedRenderer({ workspace, output, outputWriteRoot: writeRoot, env, privateReads: publicMode }, (policy, isolatedEnv) => {
+        result = await withIsolatedRenderer({ workspace, output, outputWriteRoot: writeRoot, env, privateReads: publicMode, readRoots: [content] }, (policy, isolatedEnv) => {
           const isolated = [executable, ...policy, ...args];
           command = native ? [OFFLINE_NAMESPACE, '--user', '--map-root-user', '--net', '--', ...isolated] : isolated;
           return execFileAsync(command[0], command.slice(1), { ...options, env: isolatedEnv });
