@@ -8,9 +8,11 @@
 //   dots, names that are not NFC, dotfiles (except `.well-known/`), private
 //   names (`.env`, keys, databases, backups, logs), `.md` sources, provenance
 //   files and unknown file types.
-// - Addresses are checked where a page *uses* one, not in prose: URL-bearing
-//   HTML attributes, inline <script> and <style>, and CSS, JS, SVG and web
-//   manifests. Refused hosts: loopback, RFC 1918, CGNAT (100.64/10),
+// - Addresses are checked where a page *uses* one, not in prose. HTML and
+//   SVG are tokenized (markup.js): every URL-bearing attribute, decoded as a
+//   browser decodes it (character references included), inline style
+//   attributes and <style> sheets (url(), @import, CSS escapes decoded), and
+//   <script> code. CSS, JS and web manifests are checked as code. Refused hosts: loopback, RFC 1918, CGNAT (100.64/10),
 //   link-local, unspecified, private IPv6 (::1, fc00::/7, fe80::/10, mapped
 //   IPv4 of those), `localhost`, `.local`, `.internal`, `.home.arpa`,
 //   `.ts.net` and configured tailnet suffixes, and this site's owner and
@@ -18,14 +20,20 @@
 // - Owner markers anywhere in text: the owner origins, `cb_owner_` /
 //   `cb_setup_`, `data-cb-node`, `CYBERBASER_`.
 // - Canonical and og:url links must point at the public address.
-// - Binary metadata is refused, not stripped (stripping would change bytes
-//   the owner approved): EXIF and XMP in any image or PDF, and a PDF /Author.
+// - File metadata is refused, not stripped (stripping would change bytes the
+//   owner approved), read by file structure (metadata.js): EXIF, XMP, IPTC,
+//   comments and text chunks in images, and any PDF /Author or XMP, also in
+//   compressed streams.
+// - An attribute with a named character reference this check cannot decode
+//   is refused rather than guessed (leak-unsafe-markup).
 import { fail } from '../../errors.js';
 import { PUBLIC_ARTIFACT_LIMITS, freezeSnapshot } from '../../public-artifact.js';
+import { cssUrls, tokenizeHtml } from './markup.js';
+import { fileMetadata } from './metadata.js';
 
 export const LEAK_CODES = Object.freeze(['leak-private-address', 'leak-localhost', 'leak-tailnet-name', 'leak-owner-origin',
   'leak-owner-marker', 'leak-provenance-file', 'leak-markdown-source', 'leak-dotfile', 'leak-file-type', 'leak-canonical-address',
-  'leak-private-name', 'leak-unsafe-path', 'leak-file-metadata']);
+  'leak-private-name', 'leak-unsafe-path', 'leak-file-metadata', 'leak-unsafe-markup']);
 
 export const PUBLIC_EXTENSIONS = Object.freeze(['html', 'htm', 'css', 'js', 'mjs', 'json', 'xml', 'txt', 'svg', 'png', 'jpg', 'jpeg',
   'gif', 'webp', 'avif', 'ico', 'woff', 'woff2', 'ttf', 'otf', 'pdf', 'mp4', 'webm', 'mp3', 'ogg', 'wav', 'webmanifest', 'map', 'rss',
@@ -38,11 +46,10 @@ const METADATA_CHECKED = new Set(['jpg', 'jpeg', 'png', 'webp', 'avif', 'gif', '
 const DEFAULT_PRIVATE_SUFFIXES = Object.freeze(['.ts.net', '.local', '.internal', '.home.arpa', '.localhost']);
 const OWNER_MARKERS = Object.freeze(['cb_owner_', 'cb_setup_', 'data-cb-node', 'CYBERBASER_']);
 const PRIVATE_NAME = /^(?:\.env.*|\.git|\.ssh|\.htpasswd|id_rsa.*|id_ed25519.*|.*\.(?:pem|key|p12|pfx|sqlite3?|db|bak|swp|log|orig|tmp))$/iu;
-const URL_ATTRIBUTE = /\s(href|src|srcset|action|formaction|poster|data|cite|background|manifest|ping|xlink:href|content|imagesrcset)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/giu;
+const URL_ATTRIBUTES = new Set(['href', 'src', 'srcset', 'action', 'formaction', 'poster', 'data', 'cite', 'background', 'manifest', 'ping',
+  'xlink:href', 'imagesrcset', 'codebase', 'longdesc', 'usemap', 'icon', 'archive', 'profile', 'lowsrc', 'dynsrc']);
 const EMBEDDED_URL = /(?:\b[a-z][a-z0-9+.-]*:)?\/\/[^\s"'<>`)\],;]+/giu;
-const BLOCK = /<(script|style)\b[^>]*>([\s\S]*?)<\/\1\s*>/giu;
 const UTF8 = new TextDecoder('utf-8', { fatal: false });
-const LATIN1 = new TextDecoder('latin1');
 
 function refuse(code, relativePath) {
   fail(code, 'the public build would expose something private, so it was not uploaded', { path: relativePath });
@@ -111,33 +118,44 @@ function urlsIn(text) {
   return [...text.matchAll(EMBEDDED_URL)].map((match) => match[0]);
 }
 
-function checkHtml(text, policy, relativePath) {
-  for (const match of text.matchAll(URL_ATTRIBUTE)) {
-    const value = (match[2] ?? match[3] ?? match[4] ?? '').replaceAll('&amp;', '&').trim();
-    const name = match[1].toLowerCase();
-    const candidates = name === 'srcset' || name === 'imagesrcset' ? value.split(',').map((part) => part.trim().split(/\s+/u)[0])
-      : name === 'content' ? urlsIn(value) : [value, ...urlsIn(value)];
-    for (const candidate of candidates) if (candidate) checkUrl(candidate, policy, relativePath);
+function checkMarkup(text, policy, relativePath) {
+  const { attributes, rawText } = tokenizeHtml(text);
+  const markers = [...OWNER_MARKERS, ...(policy.extraMarkers ?? [])];
+  for (const attribute of attributes) {
+    const { name, value } = attribute;
+    // Decoded values can carry markers or origins that the raw text hid.
+    for (const marker of markers) if (value.includes(marker)) refuse('leak-owner-marker', relativePath);
+    for (const origin of policy.ownerOrigins ?? []) if (origin && value.includes(origin)) refuse('leak-owner-origin', relativePath);
+    const handler = /^on/u.test(name);
+    const urlBearing = URL_ATTRIBUTES.has(name) || name === 'content' || name === 'style' || handler;
+    if (urlBearing && attribute.unknownReferences.length > 0) refuse('leak-unsafe-markup', relativePath);
+    if (name === 'style') for (const url of cssUrls(value)) checkUrl(url, policy, relativePath);
+    else if (name === 'srcset' || name === 'imagesrcset') {
+      for (const part of value.split(',')) checkUrl(part.trim().split(/\s+/u)[0] ?? '', policy, relativePath);
+    } else if (name === 'content' || handler) {
+      for (const candidate of urlsIn(value)) checkUrl(candidate, policy, relativePath);
+    } else if (URL_ATTRIBUTES.has(name)) {
+      checkUrl(value.trim(), policy, relativePath);
+      for (const candidate of urlsIn(value)) checkUrl(candidate, policy, relativePath);
+    }
   }
-  for (const block of text.matchAll(BLOCK)) for (const candidate of urlsIn(block[2])) checkUrl(candidate, policy, relativePath);
-  const canonical = /<link\b[^>]*\brel=["']?canonical["']?[^>]*>/giu;
-  const og = /<meta\b[^>]*\bproperty=["']?og:url["']?[^>]*>/giu;
-  for (const tag of [...text.matchAll(canonical), ...text.matchAll(og)]) {
-    const href = /\b(?:href|content)=["']([^"']*)["']/iu.exec(tag[0])?.[1];
-    if (href !== undefined && /^[a-z][a-z0-9+.-]*:/iu.test(href) && !href.startsWith(policy.publicBaseUrl)) {
+  for (const block of rawText) {
+    if (block.tag === 'style') for (const url of cssUrls(block.text)) checkUrl(url, policy, relativePath);
+    else for (const candidate of urlsIn(block.text)) checkUrl(candidate, policy, relativePath);
+  }
+  // canonical and og:url must point at the public address.
+  for (const match of text.matchAll(/<(?:link|meta)\b[^>]*>/giu)) {
+    const element = new Map(tokenizeHtml(match[0]).attributes.map((attribute) => [attribute.name, attribute.value]));
+    const rel = element.get('rel')?.toLowerCase().split(/\s+/u) ?? [];
+    const target = rel.includes('canonical') ? element.get('href') : element.get('property')?.toLowerCase() === 'og:url' ? element.get('content') : undefined;
+    if (target !== undefined && /^[a-z][a-z0-9+.-]*:/iu.test(target.trim()) && !target.trim().startsWith(policy.publicBaseUrl)) {
       refuse('leak-canonical-address', relativePath);
     }
   }
 }
 
 function checkMetadata(ext, bytes, relativePath) {
-  const text = LATIN1.decode(bytes);
-  if (text.includes('Exif\u0000\u0000') || text.includes('<x:xmpmeta') || text.includes('http://ns.adobe.com/xap/1.0/')) {
-    refuse('leak-file-metadata', relativePath);
-  }
-  if (ext === 'png' && /eXIf|zTXt|iTXt/u.test(text)) refuse('leak-file-metadata', relativePath);
-  if (ext === 'webp' && /EXIF|XMP /u.test(text.slice(12, 4096))) refuse('leak-file-metadata', relativePath);
-  if (ext === 'pdf' && /\/Author\s*\(/u.test(text)) refuse('leak-file-metadata', relativePath);
+  if (fileMetadata(ext, bytes) !== null) refuse('leak-file-metadata', relativePath);
 }
 
 /**
@@ -153,11 +171,9 @@ export function checkPublicFile(relativePath, bytes, policy) {
     if (typeof origin === 'string' && origin.length > 0 && text.includes(origin)) refuse('leak-owner-origin', relativePath);
   }
   for (const marker of [...OWNER_MARKERS, ...(policy.extraMarkers ?? [])]) if (text.includes(marker)) refuse('leak-owner-marker', relativePath);
-  if (ext === 'html' || ext === 'htm') checkHtml(text, policy, relativePath);
-  else if (CODE.has(ext)) {
-    if (ext === 'svg') checkHtml(text, policy, relativePath);
-    for (const candidate of urlsIn(text)) checkUrl(candidate, policy, relativePath);
-  }
+  if (ext === 'html' || ext === 'htm' || ext === 'svg') checkMarkup(text, policy, relativePath);
+  else if (ext === 'css') for (const url of cssUrls(text)) checkUrl(url, policy, relativePath);
+  else if (CODE.has(ext)) for (const candidate of urlsIn(text)) checkUrl(candidate, policy, relativePath);
 }
 
 /** Freeze and check one snapshot. Returns the frozen snapshot (see public-artifact.js). */

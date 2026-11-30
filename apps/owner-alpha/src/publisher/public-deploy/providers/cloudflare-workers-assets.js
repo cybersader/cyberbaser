@@ -123,8 +123,14 @@ export function create({ token, target, publicBaseUrl, http }) {
     const result = await call('GET', `${script}/deployments`);
     const deployments = Array.isArray(result?.deployments) ? result.deployments : [];
     const latest = deployments[0];
-    const full = Array.isArray(latest?.versions) ? latest.versions.find((entry) => entry?.percentage === 100) : null;
-    if (!full || typeof full.version_id !== 'string' || !VERSION.test(full.version_id)) return null;
+    if (latest === undefined) return null;
+    // Traffic split across versions (a gradual rollout made elsewhere) is not
+    // one live version: the caller must not guess which one counts.
+    const versions = Array.isArray(latest?.versions) ? latest.versions : [];
+    const full = versions.length === 1 && versions[0]?.percentage === 100 ? versions[0] : null;
+    if (!full || typeof full.version_id !== 'string' || !VERSION.test(full.version_id)) {
+      return Object.freeze({ versionId: null, split: true, deploymentId: typeof latest?.id === 'string' ? latest.id : null });
+    }
     const version = await call('GET', `${script}/versions/${full.version_id}`);
     const message = version?.annotations?.['workers/message'];
     const match = typeof message === 'string' ? /^cyberbaser ([0-9a-f]{40}) ([0-9a-f]{47})$/u.exec(message) : null;

@@ -41,6 +41,9 @@ import cloudflareWorkersAssets from './providers/cloudflare-workers-assets.js';
 export const PUBLIC_DEPLOY_PROVIDERS = new Map([[cloudflareWorkersAssets.name, cloudflareWorkersAssets]]);
 export const CREDENTIAL_FILE = 'credential.json';
 export const STATE_FILE = 'public-state.json';
+// Publisher-held push authorizations (written when the publisher itself pushes).
+export const AUTHORIZATIONS_FILE = 'push-authorizations.json';
+const MAX_AUTHORIZATIONS = 64;
 // Codes the console and the job record may show. Anything else is 'public-deploy-failed'.
 export const PUBLIC_DEPLOY_CODES = Object.freeze(['public-deploy-not-connected', 'public-deploy-busy', 'public-deploy-unauthorized', 'public-deploy-rate-limited',
   'public-deploy-unavailable', 'public-deploy-target-missing', 'public-deploy-target-invalid', 'public-deploy-token-invalid',
@@ -50,7 +53,8 @@ export const PUBLIC_DEPLOY_CODES = Object.freeze(['public-deploy-not-connected',
   'leak-markdown-source', 'leak-dotfile', 'leak-file-type', 'leak-canonical-address', 'public-artifact-too-many-files',
   'public-artifact-too-large', 'public-artifact-file-too-large', 'public-artifact-not-regular', 'public-artifact-path-refused',
   'public-artifact-missing', 'public-artifact-changed', 'public-deploy-superseded', 'public-deploy-version-mismatch',
-  'leak-private-name', 'leak-unsafe-path', 'leak-file-metadata']);
+  'leak-private-name', 'leak-unsafe-path', 'leak-file-metadata', 'leak-unsafe-markup', 'public-deploy-state-ambiguous',
+  'public-deploy-withdrawn', 'public-deploy-not-authorized', 'renderer-pin-missing', 'renderer-digest-mismatch', 'renderer-build-failed']);
 const RETRYABLE = new Set(['public-deploy-rate-limited', 'public-deploy-unavailable']);
 const RECONNECT = new Set(['public-deploy-unauthorized']);
 // At most three attempts within ten minutes: waits of 30 s and 2 min.
@@ -102,6 +106,9 @@ async function writePrivate(file, value) {
   try {
     try { await handle.writeFile(`${JSON.stringify(value)}\n`); await handle.sync(); } finally { await handle.close(); }
     await rename(temporary, file);
+    // The rename is durable only once the directory entry is.
+    const directory = await open(path.dirname(file), constants.O_RDONLY | constants.O_DIRECTORY);
+    try { await directory.sync(); } finally { await directory.close(); }
   } finally { await unlink(temporary).catch(() => {}); }
 }
 
@@ -162,7 +169,7 @@ export async function createPublicDeploy({ directory, providerName, providers = 
     }
     return { token: provider.validateToken(stored.token), target: provider.validateTarget(stored.target), publicBaseUrl: stored.publicBaseUrl };
   }
-  const blank = () => ({ v: 2, connection: 'not-connected', live: null, previous: null, pending: null, lastAttempt: null });
+  const blank = () => ({ v: 2, connection: 'not-connected', live: null, previous: null, pending: null, lastAttempt: null, restoreWatermark: null });
   const readState = async () => ({ ...blank(), ...((await readPrivate(stateFile, uid)) ?? {}) });
   const save = (state) => writePrivate(stateFile, state);
   const client = (saved) => provider.create({ ...saved, http });
@@ -178,7 +185,10 @@ export async function createPublicDeploy({ directory, providerName, providers = 
     try { return await task(); } finally { busy = false; }
   }
 
-  async function withRetries(task, state) {
+  // beforeRetry(): runs after every backoff, before the next attempt. It
+  // re-reads the live version and throws when it changed under us, or returns
+  // { done: value } when the change already happened (a lost answer).
+  async function withRetries(task, state, beforeRetry = null) {
     for (let attempt = 1; ; attempt += 1) {
       try { return { value: await task(), attempts: attempt }; }
       catch (error) {
@@ -187,20 +197,40 @@ export async function createPublicDeploy({ directory, providerName, providers = 
         if (!RETRYABLE.has(code) || attempt > RETRY_DELAYS_MS.length) { error.attempts = attempt; throw error; }
         const hinted = Number(error?.details?.retryAfterSeconds) * 1000;
         await sleep(Number.isFinite(hinted) && hinted > 0 ? Math.min(hinted, MAX_RETRY_AFTER_MS) : RETRY_DELAYS_MS[attempt - 1]);
+        if (beforeRetry !== null) {
+          const checked = await beforeRetry();
+          if (checked && Object.hasOwn(checked, 'done')) return { value: checked.done, attempts: attempt + 1 };
+        }
       }
     }
   }
 
+  // The live version must still be the one this attempt started from.
+  const expectLive = (provided, expected, alreadyDone = null) => async () => {
+    const live = await provided.current();
+    if (live?.split) fail('public-deploy-state-ambiguous', 'the public website serves more than one version');
+    if (alreadyDone !== null && live?.versionId === alreadyDone) return { done: { versionId: alreadyDone, deploymentId: live.deploymentId ?? null } };
+    if ((live?.versionId ?? null) !== (expected ?? null)) fail('public-deploy-version-mismatch', 'the public website changed during this attempt');
+    return null;
+  };
+
   // A pending activation whose answer never came: the provider says which
   // version is live, and the journal says what that means for history.
+  // Anything else live (another version, or traffic split between versions)
+  // is ambiguous: the journal is kept and the operation refused, never cleared.
   async function settle(state, provided) {
     if (state.pending === null) return state;
     const { value: active } = await withRetries(() => provided.current(), state);
     const pending = state.pending;
-    if (active?.versionId === pending.intended.versionId) {
+    const activeId = active?.versionId ?? null;
+    if (active?.split || (activeId !== pending.intended.versionId && activeId !== (pending.before?.versionId ?? null))) {
+      fail('public-deploy-state-ambiguous', 'the public website is not in a state this server recorded; check it in Cloudflare');
+    }
+    if (activeId === pending.intended.versionId) {
       if (pending.kind === 'rollback') {
         state.previous = pending.before;
         state.live = { ...pending.intended, deployedAt: pending.at, confirmedAt: null, restored: true };
+        state.restoreWatermark = { withdrawnCommit: pending.before?.commit ?? null, at: pending.at };
       } else {
         state.previous = pending.before ?? state.previous;
         state.live = { ...pending.intended, deployedAt: pending.at, confirmedAt: null };
@@ -256,6 +286,7 @@ export async function createPublicDeploy({ directory, providerName, providers = 
           deployedAt: state.live.deployedAt, confirmedAt: state.live.confirmedAt ?? null, restored: state.live.restored === true },
         previous: describeVersion(state.previous),
         activationUnconfirmed: state.pending !== null,
+        withdrawnCommit: state.restoreWatermark?.withdrawnCommit ?? null,
         lastAttempt: state.lastAttempt,
       });
     },
@@ -289,6 +320,32 @@ export async function createPublicDeploy({ directory, providerName, providers = 
     async current() {
       return client(await required()).current();
     },
+    /**
+     * Record that this publisher itself pushed `commit` for `jobId` (or a
+     * page bundle, jobId null) under `policyRevision` while this public
+     * website was connected. Only such a record lets the commit go public.
+     */
+    async authorizePush({ jobId = null, commit, policyRevision }) {
+      const saved = await credential().catch(() => null);
+      if (saved === null) return null;
+      const file = path.join(directory, AUTHORIZATIONS_FILE);
+      const stored = (await readPrivate(file, uid)) ?? { v: 1, entries: [] };
+      const entry = { jobId, commit, policyRevision, target: { provider: provider.name, target: saved.target, publicBaseUrl: saved.publicBaseUrl },
+        at: now() };
+      const entries = [...(Array.isArray(stored.entries) ? stored.entries : []).filter((e) => !(e.commit === commit && e.jobId === jobId)), entry]
+        .slice(-MAX_AUTHORIZATIONS);
+      await writePrivate(file, { v: 1, entries });
+      return entry;
+    },
+    /** The publisher-held authorization for this job and commit under the current policy and target, or null. */
+    async pushAuthorization({ jobId, commit, policyRevision }) {
+      const saved = await credential().catch(() => null);
+      if (saved === null) return null;
+      const stored = await readPrivate(path.join(directory, AUTHORIZATIONS_FILE), uid);
+      const target = JSON.stringify({ provider: provider.name, target: saved.target, publicBaseUrl: saved.publicBaseUrl });
+      return (stored?.entries ?? []).find((entry) => entry.commit === commit && (entry.jobId === null || entry.jobId === jobId)
+        && entry.policyRevision === policyRevision && JSON.stringify(entry.target) === target) ?? null;
+    },
     /** Settle a journaled activation (on start, and before every deploy or rollback). */
     async reconcile() {
       return exclusive(async () => {
@@ -304,7 +361,7 @@ export async function createPublicDeploy({ directory, providerName, providers = 
      * beforeActivate(): rechecked just before the version goes live (a newer
      * commit, for example, throws and nothing is activated).
      */
-    async deploy({ snapshot, commit, expectedBaseUrl, beforeActivate = async () => {} }) {
+    async deploy({ snapshot, commit, expectedBaseUrl, beforeActivate = async () => {}, redeploy = false }) {
       return exclusive(async () => {
         const saved = await required();
         if (expectedBaseUrl !== saved.publicBaseUrl) fail('public-deploy-address-mismatch', 'the connected public address is not this site\'s address');
@@ -320,6 +377,7 @@ export async function createPublicDeploy({ directory, providerName, providers = 
           const provided = client(saved);
           state = await settle(state, provided);
           const { value: active } = await withRetries(() => provided.current(), state);
+          if (active?.split) fail('public-deploy-state-ambiguous', 'the public website serves more than one version');
           const recorded = (version) => (version === null ? null
             : state.live?.versionId === version.versionId ? state.live
               : state.previous?.versionId === version.versionId ? state.previous : { versionId: version.versionId, commit: version.commit ?? null });
@@ -338,7 +396,7 @@ export async function createPublicDeploy({ directory, providerName, providers = 
             }
           } else {
             const result = await withRetries(() => provided.upload({ files: frozen.files, readFile: (relativePath) => frozen.read(relativePath),
-              commit, artifactDigest }), state);
+              commit, artifactDigest }), state, expectLive(provided, active?.versionId));
             attempts = result.attempts;
             versionId = result.value.versionId;
             uploaded = result.value.uploaded;
@@ -347,7 +405,7 @@ export async function createPublicDeploy({ directory, providerName, providers = 
               intended: { commit, versionId, artifactDigest, files } };
             await save(state);
             await beforeActivate();
-            await withRetries(() => provided.activate(versionId, result.value.message), state);
+            await withRetries(() => provided.activate(versionId, result.value.message), state, expectLive(provided, active?.versionId, versionId));
             state.previous = state.pending.before ?? state.previous;
             state.live = { ...state.pending.intended, deployedAt: now(), confirmedAt: null };
             state.pending = null;
@@ -357,7 +415,9 @@ export async function createPublicDeploy({ directory, providerName, providers = 
           const previousFiles = state.previous?.files ?? null;
           const confirmed = await confirmLive(saved.publicBaseUrl, frozen, previousFiles);
           state.live.confirmedAt = now();
-          state.lastAttempt = { commit, artifactDigest, state: 'public-live', at: attemptAt, attempts, code: null };
+          // A newer approved commit, or the administrator's redeploy, ends a restore.
+          state.restoreWatermark = null;
+          state.lastAttempt = { commit, artifactDigest, state: 'public-live', at: attemptAt, attempts, code: null, ...(redeploy ? { redeploy: true } : {}) };
           await save(state);
           return Object.freeze({ state: 'public-live', commit, versionId, previousVersionId: state.previous?.versionId ?? null, artifactDigest,
             reused, uploaded, confirmedPages: confirmed, attempts });
@@ -387,14 +447,18 @@ export async function createPublicDeploy({ directory, providerName, providers = 
         state = await settle(state, provided);
         if (state.previous === null) fail('public-deploy-no-previous', 'there is no earlier public version to restore');
         const { value: active } = await withRetries(() => provided.current(), state);
+        if (active?.split) fail('public-deploy-state-ambiguous', 'the public website serves more than one version');
         if (active?.versionId !== expectedActive || state.live?.versionId !== expectedActive || state.previous.versionId !== restore) {
           fail('public-deploy-version-mismatch', 'the public website changed since this restore was asked for');
         }
         state.pending = { kind: 'rollback', at: now(), before: state.live, intended: state.previous };
         await save(state);
-        await withRetries(() => provided.activate(restore, 'cyberbaser rollback'), state);
+        await withRetries(() => provided.activate(restore, 'cyberbaser rollback'), state, expectLive(provided, expectedActive, restore));
         state.live = { ...state.pending.intended, deployedAt: now(), confirmedAt: null, restored: true };
         state.previous = state.pending.before;
+        // After a restore only a newer approved commit, or an explicit
+        // administrator redeploy, may go live again.
+        state.restoreWatermark = { withdrawnCommit: state.pending.before?.commit ?? null, at: now() };
         state.pending = null;
         state.lastAttempt = { commit: state.live.commit, artifactDigest: state.live.artifactDigest, state: 'public-restored', at: now(),
           attempts: 1, code: null };

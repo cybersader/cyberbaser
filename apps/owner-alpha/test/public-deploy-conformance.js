@@ -8,6 +8,8 @@
 //   badTarget (a shape the provider refuses), missingTarget (valid but absent),
 //   fail(status, count, headers), oversize(), networkDown(count),
 //   dropAnswer(method, pathPattern, count), activationPattern (the request that makes a version live),
+//   splitTraffic() (traffic split across two versions), activateOther(versionId) (a change made elsewhere),
+//   failMatching(method, pathPattern, status), uploadPattern (the request that starts an upload),
 //   versionCount(), uploadedCount(), activeVersion(), calls
 import { afterEach, describe, expect, test } from 'bun:test';
 import { lstat, mkdtemp, readdir, readFile, rm } from 'node:fs/promises';
@@ -52,15 +54,17 @@ export function publicDeployConformance(name, harness) {
       cleanup.push(root);
       const { provider, fake } = harness();
       const slept = [];
+      const hooks = { sleep: null };
       const providers = new Map([[provider.name, provider]]);
       const service = await createPublicDeploy({ directory: path.join(root, 'deploy'), providerName: provider.name, providers,
-        http: fake.http, sleep: async (ms) => { slept.push(ms); }, now: () => 1_800_000_000_000, liveDelayMs: 0, liveAttempts: 2,
+        http: fake.http, sleep: async (ms) => { slept.push(ms); if (hooks.sleep) { const run = hooks.sleep; hooks.sleep = null; await run(); } },
+        now: () => 1_800_000_000_000, liveDelayMs: 0, liveAttempts: 2,
         policy: { ownerOrigins: ['http://127.0.0.1:4317'] } });
       const site = { ...CLEAN_SITE };
       const connect = () => service.saveCredential({ token: fake.token, target: fake.target, publicBaseUrl: fake.publicBaseUrl });
       const deploy = (commit = COMMIT_A, extra = {}) => service.deploy({ snapshot: snapshotOf(site), commit, expectedBaseUrl: fake.publicBaseUrl, ...extra });
       const state = async () => JSON.parse(await readFile(path.join(root, 'deploy', STATE_FILE), 'utf8'));
-      return { root, site, service, fake, slept, connect, deploy, state };
+      return { root, site, service, fake, slept, hooks, connect, deploy, state };
     }
 
     test('status is plain before and after connecting, and never carries the credential', async () => {
@@ -149,7 +153,10 @@ export function publicDeployConformance(name, harness) {
       await s.connect();
       const first = await s.deploy();
       s.site['posts/first.html'] = '<html><body>second</body></html>';
-      s.fake.dropAnswer('POST', s.fake.activationPattern, 3);
+      // The activation takes effect but its answer is lost, and the host is
+      // unreachable when the retry re-reads it (as if the publisher stopped).
+      s.fake.dropAnswer('POST', s.fake.activationPattern, 1);
+      s.hooks.sleep = async () => { s.fake.networkDown(3); };
       await expectCode(() => s.deploy(COMMIT_B), 'public-deploy-unavailable');
       // The host did activate it; the journal still knows what was live before.
       const journal = (await s.state()).pending;
@@ -163,6 +170,54 @@ export function publicDeployConformance(name, harness) {
       // A retry of the same build now reuses the live version and keeps the history.
       const retried = await s.deploy(COMMIT_B);
       expect(retried).toMatchObject({ reused: true, previousVersionId: first.versionId });
+    });
+
+    test('split traffic or an unrecorded live version keeps the journal and refuses, instead of clearing it', async () => {
+      const s = await setup();
+      await s.connect();
+      const first = await s.deploy();
+      s.site['posts/first.html'] = '<html><body>second</body></html>';
+      await s.deploy(COMMIT_B);
+      s.site['posts/first.html'] = '<html><body>third</body></html>';
+      s.fake.dropAnswer('POST', s.fake.activationPattern, 1);
+      s.hooks.sleep = async () => { s.fake.networkDown(3); };
+      await expectCode(() => s.deploy(COMMIT_C), 'public-deploy-unavailable');
+      const journal = (await s.state()).pending;
+      expect(journal).not.toBeNull();
+      s.fake.splitTraffic();
+      await expectCode(() => s.service.reconcile(), 'public-deploy-state-ambiguous');
+      expect((await s.state()).pending).toEqual(journal);
+      await expectCode(() => s.deploy(COMMIT_C), 'public-deploy-state-ambiguous');
+      // The first version (neither the one before nor the intended one) is live: still ambiguous.
+      s.fake.activateOther(first.versionId);
+      await expectCode(() => s.service.reconcile(), 'public-deploy-state-ambiguous');
+      expect((await s.state()).pending).toEqual(journal);
+    });
+
+    test('a retry first re-reads the live version and stops when it changed during the backoff', async () => {
+      const s = await setup();
+      await s.connect();
+      const first = await s.deploy();
+      s.site['posts/first.html'] = '<html><body>second</body></html>';
+      const second = await s.deploy(COMMIT_B);
+      s.site['posts/first.html'] = '<html><body>third</body></html>';
+      // The upload fails once; while waiting to retry, someone makes the first version live again.
+      s.fake.failMatching('POST', s.fake.uploadPattern, 503);
+      s.hooks.sleep = async () => { s.fake.activateOther(first.versionId); };
+      await expectCode(() => s.deploy(COMMIT_C), 'public-deploy-version-mismatch');
+      expect(s.fake.activeVersion()).toBe(first.versionId);
+      expect(second.versionId).not.toBe(first.versionId);
+    });
+
+    test('a lost activation answer found live on the retry completes the deploy with its history', async () => {
+      const s = await setup();
+      await s.connect();
+      const first = await s.deploy();
+      s.site['posts/first.html'] = '<html><body>second</body></html>';
+      s.fake.dropAnswer('POST', s.fake.activationPattern, 1);
+      const second = await s.deploy(COMMIT_B);
+      expect(second).toMatchObject({ state: 'public-live', previousVersionId: first.versionId });
+      expect(s.fake.activeVersion()).toBe(second.versionId);
     });
 
     test('a failed live check still records the previous version, so it can be restored', async () => {

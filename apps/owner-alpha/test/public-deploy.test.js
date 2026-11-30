@@ -6,7 +6,7 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
-import { mkdir, mkdtemp, readFile, rename, rm, symlink, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readFile, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { createJsonArtifactOnce } from '../src/artifacts.js';
@@ -17,7 +17,7 @@ import { pipelineArtifactPaths } from '../src/pipeline.js';
 import { readPublicRecord, resumePublicPhase, runPublicPhase } from '../src/public-phase.js';
 import { createPublicDeploy } from '../src/publisher/public-deploy/index.js';
 import { deployRequest, startDeployControl } from '../src/publisher/public-deploy/deploy-control.js';
-import { createPublicJobDeployer } from '../src/publisher/public-deploy/job.js';
+import { createPublicJobDeployer, loadRendererPin } from '../src/publisher/public-deploy/job.js';
 import { checkPublicFile, checkPublicSnapshot } from '../src/publisher/public-deploy/leak-check.js';
 import cloudflare, { assetHash, versionMessage } from '../src/publisher/public-deploy/providers/cloudflare-workers-assets.js';
 import { PINNED_QUARTZ_COMMIT, PINNED_QUARTZ_REF } from '../src/quartz-renderer.js';
@@ -40,7 +40,7 @@ async function temporary(name) {
 
 publicDeployConformance('cloudflare-workers-assets', () => {
   const fake = createFakeCloudflare();
-  return { provider: cloudflare, fake: { ...fake, activationPattern: /\/deployments$/u,
+  return { provider: cloudflare, fake: { ...fake, activationPattern: /\/deployments$/u, uploadPattern: /\/assets-upload-session$/u,
     badTarget: { accountId: 'not-hex', script: 'cyberchief' }, missingTarget: { accountId: fake.accountId, script: 'someone-else' } } };
 });
 
@@ -103,6 +103,16 @@ describe('Cloudflare Workers static assets specifics', () => {
   });
 });
 
+function png(chunks) {
+  const parts = [Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])];
+  for (const [type, data] of chunks) {
+    const length = Buffer.alloc(4);
+    length.writeUInt32BE(data.length);
+    parts.push(length, Buffer.from(type, 'latin1'), data, Buffer.alloc(4));
+  }
+  return Buffer.concat(parts);
+}
+
 describe('leak check', () => {
   const policy = { publicBaseUrl: 'https://cyberchief.example/', ownerOrigins: ['http://100.70.1.2:4317'], tailnetSuffixes: ['.corp.example'] };
   const refused = (file, text, code) => expect(() => checkPublicFile(file, Buffer.from(text), policy)).toThrow(expect.objectContaining({ code }));
@@ -160,6 +170,40 @@ describe('leak check', () => {
     passes('posts/caf%C3%A9.html', '<html></html>');
   });
 
+  test('markup is read as a browser reads it: character references, inline styles, style sheets', () => {
+    refused('index.html', '<a href="&#104;ttp://10.0.0.1/">x</a>', 'leak-private-address');
+    refused('index.html', '<a href="http&colon;//192.168.0.1/">x</a>', 'leak-private-address');
+    refused('index.html', '<a href="http://&#x31;&#x30;.0.0.1/">x</a>', 'leak-private-address');
+    refused('index.html', '<a href="http://loc&#97;lhost/">x</a>', 'leak-localhost');
+    refused('index.html', '<a href="&weirdo;//10.0.0.1/">x</a>', 'leak-unsafe-markup');
+    refused('index.html', '<div style="background:url(http://10.0.0.2/a.png)">x</div>', 'leak-private-address');
+    refused('index.html', '<div style="background:url(&quot;http://10.0.0.2/a.png&quot;)">x</div>', 'leak-private-address');
+    refused('index.html', '<style>@import "http://192.168.1.9/x.css";</style>', 'leak-private-address');
+    refused('a.css', '.x{background:url("http\\3a //10.0.0.3/a.png")}', 'leak-private-address');
+    refused('a.css', '.x{background:image-set("http://10.0.0.4/a.png" 1x)}', 'leak-private-address');
+    refused('index.html', '<img data-x="1" src = http://10.0.0.5/a.png>', 'leak-private-address');
+    refused('index.html', '<p title="x" data-note="CYBERBASER&#95;OWNER">x</p>', 'leak-owner-marker');
+  });
+
+  test('attribute-like prose and code samples are not mistaken for markup', () => {
+    passes('posts/a.html', '<p>Set src=http://10.0.0.1/a.png and href="http://localhost:8080/" in your config.</p>');
+    passes('posts/a.html', '<pre><code>&lt;img src="http://192.168.1.1/x.png"&gt;</code></pre>');
+    passes('posts/a.html', '<!-- <a href="http://10.0.0.1/">old</a> --><p>ok</p>');
+    passes('posts/a.html', '<p>url(http://10.0.0.1/a.png) is how CSS loads it</p>');
+  });
+
+  test('PDF metadata is found in any form, also compressed', async () => {
+    const { deflateSync } = await import('node:zlib');
+    const pdf = (body) => Buffer.from(`%PDF-1.7\n${body}\n%%EOF`, 'latin1');
+    const refusedPdf = (bytes) => expect(() => checkPublicFile('docs/a.pdf', bytes, policy)).toThrow(expect.objectContaining({ code: 'leak-file-metadata' }));
+    refusedPdf(pdf('1 0 obj << /Author <FEFF00440061006400> >> endobj'));
+    refusedPdf(pdf('1 0 obj << /A#75thor (Dad) >> endobj'));
+    const compressed = deflateSync(Buffer.from('<< /Author (Dad) >>', 'latin1'));
+    refusedPdf(Buffer.concat([Buffer.from('%PDF-1.7\n2 0 obj << /Type /ObjStm /Filter /FlateDecode >>\nstream\n', 'latin1'), compressed,
+      Buffer.from('\nendstream\nendobj\n%%EOF', 'latin1')]));
+    expect(() => checkPublicFile('docs/b.pdf', pdf('1 0 obj << /Title (Hello) /Producer (x) >> endobj'), policy)).not.toThrow();
+  });
+
   test('binary metadata is refused, plain images pass', () => {
     const jpegExif = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe1, 0x00, 0x10]), Buffer.from('Exif\u0000\u0000', 'latin1'), Buffer.alloc(8)]);
     const xmp = Buffer.concat([Buffer.from([0xff, 0xd8]), Buffer.from('<x:xmpmeta xmlns:x="adobe:ns:meta/">', 'latin1')]);
@@ -169,7 +213,9 @@ describe('leak check', () => {
     expect(() => checkPublicFile('img/b.jpg', xmp, policy)).toThrow(expect.objectContaining({ code: 'leak-file-metadata' }));
     expect(() => checkPublicFile('img/c.png', pngExif, policy)).toThrow(expect.objectContaining({ code: 'leak-file-metadata' }));
     expect(() => checkPublicFile('docs/d.pdf', pdf, policy)).toThrow(expect.objectContaining({ code: 'leak-file-metadata' }));
-    expect(() => checkPublicFile('img/plain.png', Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52]), policy)).not.toThrow();
+    expect(() => checkPublicFile('img/plain.png', png([['IHDR', Buffer.alloc(13)], ['tEXt', Buffer.from('Software\u0000Quartz', 'latin1')], ['IEND', Buffer.alloc(0)]]), policy)).not.toThrow();
+    expect(() => checkPublicFile('img/author.png', png([['IHDR', Buffer.alloc(13)], ['tEXt', Buffer.from('Author\u0000Dad', 'latin1')], ['IEND', Buffer.alloc(0)]]), policy))
+      .toThrow(expect.objectContaining({ code: 'leak-file-metadata' }));
   });
 
   test('size and count limits are enforced on the snapshot', () => {
@@ -307,7 +353,10 @@ async function vaultAndMirror(root, config, files = { 'publish.yml': 'allow:\n  
   return { first, commit, mirror };
 }
 
-async function completedJob(root, config, keys, commit, { jobId = 'OA-public-1', signed = true, upTo = 'completed', signer = keys } = {}) {
+async function completedJob(root, config, keys, commit, { jobId = 'OA-public-1', signed = true, upTo = 'completed', signer = keys,
+  service = null, policyRevision = computePolicyRevision(config) } = {}) {
+  // The publisher's own authorization, written when it pushed (only with a connected public website).
+  if (service !== null) await service.authorizePush({ jobId, commit, policyRevision });
   try { execFileSync('git', ['init', '-q', root]); } catch { /* already */ }
   await writeFile(path.join(root, '.gitignore'), '.workspace/\n');
   const context = defineStoreContext({ projectRoot: root, workspaceRoot: path.join(root, config.workspace.root),
@@ -340,7 +389,7 @@ async function fakeRender({ contentDir, outputDir, mode, ownerOrigin }) {
 
 async function publisher(root) {
   const config = validateOwnerAlphaConfig(await publicConfig(root));
-  const fake = createFakeCloudflare({ publicBaseUrl: config.live.baseUrl });
+  const fake = createFakeCloudflare({ publicBaseUrl: config.live.baseUrl, scripts: ['cyberchief', 'cyberchief-two'] });
   const keys = gatekeeper();
   const repo = await vaultAndMirror(root, config);
   const service = await connected(root, fake);
@@ -351,7 +400,7 @@ describe('the publisher builds the public site itself from the approved, pushed 
   test('it renders the commit from its own mirror in public mode and uploads that, never the node\'s files', async () => {
     const root = await temporary('pub-build');
     const p = await publisher(root);
-    const job = await completedJob(root, p.config, p.keys, p.repo.first);
+    const job = await completedJob(root, p.config, p.keys, p.repo.first, { service: p.service });
     // A node-written "artifact" with a perfectly consistent manifest, in the place the old design read from.
     const planted = resolveStorePath(job.context, `public/${job.jobId}`);
     await mkdir(path.join(planted, 'site', 'pub'), { recursive: true });
@@ -370,7 +419,7 @@ describe('the publisher builds the public site itself from the approved, pushed 
   test('missing or foreign push evidence, no mirror, or a newer commit refuses the deploy before any upload', async () => {
     const root = await temporary('pub-refuse');
     const p = await publisher(root);
-    const make = (options) => completedJob(root, p.config, p.keys, p.repo.first, options);
+    const make = (options) => completedJob(root, p.config, p.keys, p.repo.first, { service: p.service, ...options });
     const deployer = (context, extra = {}) => createPublicJobDeployer({ config: p.config, context, service: p.service, mirror: p.repo.mirror,
       ownerKeys: p.keys, workDirectory: path.join(root, 'public-build'), render: fakeRender, ...extra });
     const unsigned = await make({ jobId: 'OA-unsigned', signed: false });
@@ -389,7 +438,7 @@ describe('the publisher builds the public site itself from the approved, pushed 
   test('overlapping approvals: the newer job waits, the older one is superseded before activation, then the newer goes live', async () => {
     const root = await temporary('pub-queue');
     const p = await publisher(root);
-    const a = await completedJob(root, p.config, p.keys, p.repo.first, { jobId: 'OA-a' });
+    const a = await completedJob(root, p.config, p.keys, p.repo.first, { jobId: 'OA-a', service: p.service });
     const deployJob = createPublicJobDeployer({ config: p.config, context: a.context, service: p.service, mirror: p.repo.mirror,
       ownerKeys: p.keys, workDirectory: path.join(root, 'public-build'), render: fakeRender });
     await mkdir(path.dirname(p.config.publisher.socketPath), { recursive: true, mode: 0o700 });
@@ -403,7 +452,7 @@ describe('the publisher builds the public site itself from the approved, pushed 
       await pause.reached;
       // Job B is approved and pushed while A is still uploading.
       const second = await p.repo.commit({ 'pub/Page.md': '# Page\n\nSecond approval.\n' }, 'second');
-      await completedJob(root, p.config, p.keys, second, { jobId: 'OA-b' });
+      await completedJob(root, p.config, p.keys, second, { jobId: 'OA-b', service: p.service });
       expect(await deployRequest({ socketPath: p.config.publisher.socketPath, op: 'deploy', jobId: 'OA-b' })).toEqual({ state: 'queued', jobId: 'OA-b' });
       expect(JSON.parse(await readFile(path.join(root, 'deploy', 'queue.json'), 'utf8')).jobId).toBe('OA-b');
       pause.release();
@@ -411,6 +460,138 @@ describe('the publisher builds the public site itself from the approved, pushed 
       await allDone;
       expect((await p.service.status()).live).toMatchObject({ commit: second });
       expect(Buffer.from(p.fake.serve('/pub/Page').body).toString()).toContain('Second approval.');
+    } finally { await control.close(); }
+  }, 60_000);
+
+  test('a private-only push, a different policy or a different target never authorizes a public upload', async () => {
+    const root = await temporary('pub-authz');
+    const p = await publisher(root);
+    const deployer = (context) => createPublicJobDeployer({ config: p.config, context, service: p.service, mirror: p.repo.mirror,
+      ownerKeys: p.keys, workDirectory: path.join(root, 'public-build'), render: fakeRender });
+    // Pushed while the site was private: signed receipt, but no publisher authorization.
+    const privateOnly = await completedJob(root, p.config, p.keys, p.repo.first, { jobId: 'OA-private' });
+    await expectCode(() => deployer(privateOnly.context)('OA-private'), 'public-deploy-not-authorized');
+    // Authorized under another policy revision.
+    const otherPolicy = await completedJob(root, p.config, p.keys, p.repo.first, { jobId: 'OA-policy', service: p.service, policyRevision: `sha256:${'0'.repeat(64)}` });
+    await expectCode(() => deployer(otherPolicy.context)('OA-policy'), 'public-deploy-not-authorized');
+    // Authorized for another job.
+    await p.service.authorizePush({ jobId: 'OA-other', commit: p.repo.first, policyRevision: computePolicyRevision(p.config) });
+    const unrelated = await completedJob(root, p.config, p.keys, p.repo.first, { jobId: 'OA-unrelated' });
+    await expectCode(() => deployer(unrelated.context)('OA-unrelated'), 'public-deploy-not-authorized');
+    // Authorized, then the public website was reconnected to another Worker: refused until a new push.
+    const authorized = await completedJob(root, p.config, p.keys, p.repo.first, { jobId: 'OA-ok', service: p.service });
+    await p.service.saveCredential({ token: p.fake.token, target: { accountId: p.fake.accountId, script: 'cyberchief-two' }, publicBaseUrl: p.config.live.baseUrl });
+    await expectCode(() => deployer(authorized.context)('OA-ok'), 'public-deploy-not-authorized');
+    expect(p.fake.versionCount()).toBe(0);
+    await p.service.saveCredential({ token: p.fake.token, target: p.fake.target, publicBaseUrl: p.config.live.baseUrl });
+    expect((await deployer(authorized.context)('OA-ok')).state).toBe('public-live');
+    expect(p.fake.versionCount()).toBe(1);
+  }, 60_000);
+
+  test('after an emergency restore the withdrawn version cannot be republished by replay; a newer commit or a redeploy can', async () => {
+    const root = await temporary('pub-watermark');
+    const p = await publisher(root);
+    const deployer = (context) => createPublicJobDeployer({ config: p.config, context, service: p.service, mirror: p.repo.mirror,
+      ownerKeys: p.keys, workDirectory: path.join(root, 'public-build'), render: fakeRender });
+    const a = await completedJob(root, p.config, p.keys, p.repo.first, { jobId: 'OA-a', service: p.service });
+    const first = await deployer(a.context)('OA-a');
+    const secondCommit = await p.repo.commit({ 'pub/Page.md': '# Page\n\nA mistake.\n' }, 'second');
+    await completedJob(root, p.config, p.keys, secondCommit, { jobId: 'OA-b', service: p.service });
+    const second = await deployer(a.context)('OA-b');
+    // Emergency restore of the first version.
+    await p.service.rollback({ target: p.fake.target, expectedActive: second.versionId, restore: first.versionId });
+    expect((await p.service.status()).withdrawnCommit).toBe(secondCommit);
+    // Replaying the completed job of the withdrawn commit is refused; so is the older job.
+    await expectCode(() => deployer(a.context)('OA-b'), 'public-deploy-withdrawn');
+    expect(p.fake.activeVersion()).toBe(first.versionId);
+    // The administrator's explicit redeploy of the head is allowed.
+    const redeployed = await deployer(a.context).redeploy(secondCommit);
+    expect(redeployed.state).toBe('public-live');
+    expect((await p.service.status()).withdrawnCommit).toBeNull();
+    // Restore again, then a newer approved commit goes live and ends the restore.
+    const live = (await p.service.status()).live.versionId;
+    await p.service.rollback({ target: p.fake.target, expectedActive: live, restore: (await p.service.status()).previous.versionId });
+    const thirdCommit = await p.repo.commit({ 'pub/Page.md': '# Page\n\nFixed.\n' }, 'third');
+    await completedJob(root, p.config, p.keys, thirdCommit, { jobId: 'OA-c', service: p.service });
+    expect((await deployer(a.context)('OA-c')).commit).toBe(thirdCommit);
+    expect((await p.service.status()).withdrawnCommit).toBeNull();
+  }, 60_000);
+
+  test('the public build needs the administrator\'s renderer pin held by the publisher', async () => {
+    const root = await temporary('pub-pin');
+    const p = await publisher(root);
+    const job = await completedJob(root, p.config, p.keys, p.repo.first, { service: p.service });
+    const deployJob = createPublicJobDeployer({ config: p.config, context: job.context, service: p.service, mirror: p.repo.mirror,
+      ownerKeys: p.keys, workDirectory: path.join(root, 'public-build'), rendererPinFile: path.join(root, 'no-pin.json') });
+    await expectCode(() => deployJob(job.jobId), 'renderer-pin-missing');
+    const pin = path.join(root, 'renderer-pin.json');
+    await writeFile(pin, JSON.stringify({ v: 1, name: 'cyberchief', directory: '/x', quartzCommit: PINNED_QUARTZ_COMMIT }), { mode: 0o600 });
+    await expectCode(() => loadRendererPin(pin), 'renderer-pin-missing');
+    await writeFile(pin, JSON.stringify({ v: 1, name: 'cyberchief', directory: '/x', quartzCommit: PINNED_QUARTZ_COMMIT, digest: `sha256:${'a'.repeat(64)}` }));
+    await chmod(pin, 0o666);
+    await expectCode(() => loadRendererPin(pin), 'renderer-pin-missing');
+    await chmod(pin, 0o600);
+    expect((await loadRendererPin(pin)).digest).toBe(`sha256:${'a'.repeat(64)}`);
+    expect(p.fake.versionCount()).toBe(0);
+  }, 60_000);
+
+  test('a public site over the byte budget is refused while it is read', async () => {
+    const root = await temporary('pub-budget');
+    const p = await publisher(root);
+    const job = await completedJob(root, p.config, p.keys, p.repo.first, { service: p.service });
+    const big = async (input) => {
+      const result = await fakeRender(input);
+      await writeFile(path.join(input.outputDir, 'big.png'), Buffer.alloc(2 * 1024 * 1024));
+      return result;
+    };
+    const deployJob = createPublicJobDeployer({ config: p.config, context: job.context, service: p.service, mirror: p.repo.mirror,
+      ownerKeys: p.keys, workDirectory: path.join(root, 'public-build'), render: big, byteBudget: 1024 * 1024 });
+    const error = await expectCode(() => deployJob(job.jobId), 'public-artifact-too-large');
+    expect(error.message).toContain('publishing budget of 1 MiB');
+    expect(p.fake.versionCount()).toBe(0);
+  }, 60_000);
+
+  test('queue: an invalid later request never displaces waiting work; claimed work survives a restart', async () => {
+    const root = await temporary('pub-queue-2');
+    const p = await publisher(root);
+    const a = await completedJob(root, p.config, p.keys, p.repo.first, { jobId: 'OA-a', service: p.service });
+    const deployJob = createPublicJobDeployer({ config: p.config, context: a.context, service: p.service, mirror: p.repo.mirror,
+      ownerKeys: p.keys, workDirectory: path.join(root, 'public-build'), render: fakeRender });
+    await mkdir(path.dirname(p.config.publisher.socketPath), { recursive: true, mode: 0o700 });
+    const queueFile = path.join(root, 'deploy', 'queue.json');
+    let drained;
+    let allDone = new Promise((resolve) => { drained = resolve; });
+    let control = await startDeployControl({ socketPath: p.config.publisher.socketPath, service: p.service, ownerKeys: p.keys, deployJob,
+      site: 'cyberchief', queueFile, onDrained: () => drained() });
+    const ask = (jobId) => deployRequest({ socketPath: p.config.publisher.socketPath, op: 'deploy', jobId });
+    try {
+      const pause = p.fake.pauseUpload();
+      const first = ask('OA-a');
+      await pause.reached;
+      const second = await p.repo.commit({ 'pub/Page.md': '# Page\n\nSecond.\n' }, 'second');
+      await completedJob(root, p.config, p.keys, second, { jobId: 'OA-b', service: p.service });
+      expect(await ask('OA-b')).toEqual({ state: 'queued', jobId: 'OA-b' });
+      // A later request for a job that is not eligible is refused and leaves the queue alone.
+      await completedJob(root, p.config, p.keys, second, { jobId: 'OA-forged' });
+      await expect(ask('OA-forged')).rejects.toMatchObject({ code: 'public-deploy-not-authorized' });
+      await expect(ask('OA-nope')).rejects.toMatchObject({ code: 'publisher-job-not-admitted' });
+      expect(JSON.parse(await readFile(queueFile, 'utf8'))).toMatchObject({ jobId: 'OA-b', commit: second });
+      pause.release();
+      await expect(first).rejects.toMatchObject({ code: 'public-deploy-superseded' });
+      await allDone;
+      expect((await p.service.status()).live.commit).toBe(second);
+    } finally { await control.close(); }
+    // A claimed job that never finished (the publisher stopped) runs again on start.
+    const third = await p.repo.commit({ 'pub/Page.md': '# Page\n\nThird.\n' }, 'third');
+    await completedJob(root, p.config, p.keys, third, { jobId: 'OA-c', service: p.service });
+    await writeFile(path.join(root, 'deploy', 'queue.claim.json'), JSON.stringify({ v: 1, jobId: 'OA-c', commit: third }), { mode: 0o600 });
+    allDone = new Promise((resolve) => { drained = resolve; });
+    control = await startDeployControl({ socketPath: p.config.publisher.socketPath, service: p.service, ownerKeys: p.keys, deployJob,
+      site: 'cyberchief', queueFile, onDrained: () => drained() });
+    try {
+      await allDone;
+      expect((await p.service.status()).live.commit).toBe(third);
+      await expect(readFile(path.join(root, 'deploy', 'queue.claim.json'))).rejects.toMatchObject({ code: 'ENOENT' });
     } finally { await control.close(); }
   }, 60_000);
 });

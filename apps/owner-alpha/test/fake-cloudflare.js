@@ -20,7 +20,7 @@ export function createFakeCloudflare({ accountId = 'a'.repeat(32), scripts = ['c
   const deployments = new Map(scripts.map((name) => [name, []]));
   const faults = [];
   const calls = [];
-  const hooks = { dropAfter: null, omitCompletion: false, pauseUpload: null };
+  const hooks = { dropAfter: null, omitCompletion: false, pauseUpload: null, next: null };
   let serial = 0;
   const id = (prefix) => `${prefix}${String(++serial).padStart(8, '0')}`;
   const versionId = () => createHash('sha256').update(`version-${++serial}`).digest('hex').slice(0, 32);
@@ -109,6 +109,12 @@ export function createFakeCloudflare({ accountId = 'a'.repeat(32), scripts = ['c
 
   async function http(request) {
     calls.push({ method: request.method, url: request.url });
+    if (hooks.next) { const next = hooks.next; hooks.next = null; await next(request); }
+    if (hooks.failMatching && request.method === hooks.failMatching.method && hooks.failMatching.pattern.test(new URL(request.url).pathname)) {
+      const { status } = hooks.failMatching;
+      hooks.failMatching = null;
+      return json(status, { success: false, errors: [{ code: 1 }] });
+    }
     const fault = faults.shift();
     if (fault?.status !== undefined) return json(fault.status, { success: false, errors: [{ code: 1 }] }, fault.headers ?? {});
     if (fault?.oversize) return { status: 200, headers: {}, body: new Uint8Array(2 * 1024 * 1024) };
@@ -147,6 +153,20 @@ export function createFakeCloudflare({ accountId = 'a'.repeat(32), scripts = ['c
     dropAnswer(method, pattern, count = 1) { hooks.dropAfter = { method, pattern, count }; },
     /** The upload completes with status 201 but no completion token. */
     omitCompletion() { hooks.omitCompletion = true; },
+    /** Someone splits traffic in the dashboard: half the old live version, half another. */
+    splitTraffic() {
+      const live = active(scripts[0]);
+      const other = [...versions.keys()].find((vid) => vid !== live) ?? live;
+      deployments.get(scripts[0]).unshift({ id: id('deployment-'), versions: [{ version_id: live, percentage: 50 }, { version_id: other, percentage: 50 }] });
+    },
+    /** Someone makes another existing version live outside Cyberbaser. */
+    activateOther(versionId) {
+      deployments.get(scripts[0]).unshift({ id: id('deployment-'), versions: [{ version_id: versionId, percentage: 100 }] });
+    },
+    /** The next request matching method and path answers with this status. */
+    failMatching(method, pattern, status) { hooks.failMatching = { method, pattern, status }; },
+    /** Run once on the next request, before it is answered (for example a change made during a backoff). */
+    onNextRequest(callback) { hooks.next = callback; },
     /** Hold the next bucket upload until released. */
     pauseUpload() {
       let arrived;
