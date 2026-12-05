@@ -103,3 +103,14 @@
 @media (forced-colors: active) {
   .cb-map { --map-ink: CanvasText; --map-muted: CanvasText; --map-line: GrayText; --map-paper: Canvas; --map-ground: Canvas; --map-accent: LinkText; --map-accent-ground: Canvas; }
 }
+
+/* Disclosure: a down chevron that flips up when open. No sideways triangles (owner rule, 2026-12-05). */
+details > summary { list-style: none; }
+details > summary::-webkit-details-marker { display: none; }
+details > summary::before {
+  content: ''; display: inline-block; flex: 0 0 auto; align-self: center; width: 0.4em; height: 0.4em;
+  margin: 0 0.6em 0.22em 0.1em; border-right: 2px solid currentColor; border-bottom: 2px solid currentColor;
+  transform: rotate(45deg); transition: transform 0.15s ease; vertical-align: middle;
+}
+details[open] > summary::before { transform: translateY(0.18em) rotate(-135deg); }
+@media (prefers-reduced-motion: reduce) { details > summary::before { transition: none; } }

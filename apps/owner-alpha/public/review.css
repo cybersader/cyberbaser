@@ -194,3 +194,14 @@ body.rv-bundle{background:var(--site-bg);color:var(--site-ink)}
 .rv-bundle form{display:inline-block;margin:0 8px 8px 0}
 .rv-bundle button{font:inherit;font-weight:600;font-size:.9rem;min-height:44px;padding:0 16px;border-radius:8px;cursor:pointer;background:var(--field);border:1px solid var(--edge);color:var(--ink)}
 .rv-bundle form:first-of-type button{background:var(--pri-bg);border-color:var(--pri-bg);color:var(--pri-ink)}
+
+/* Disclosure: a down chevron that flips up when open. No sideways triangles (owner rule, 2026-12-05). */
+details > summary { list-style: none; }
+details > summary::-webkit-details-marker { display: none; }
+details > summary::before {
+  content: ''; display: inline-block; flex: 0 0 auto; align-self: center; width: 0.4em; height: 0.4em;
+  margin: 0 0.6em 0.22em 0.1em; border-right: 2px solid currentColor; border-bottom: 2px solid currentColor;
+  transform: rotate(45deg); transition: transform 0.15s ease; vertical-align: middle;
+}
+details[open] > summary::before { transform: translateY(0.18em) rotate(-135deg); }
+@media (prefers-reduced-motion: reduce) { details > summary::before { transition: none; } }
