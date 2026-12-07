@@ -1,0 +1,12 @@
+---
+title: Cyberchief shared with its author, plugin pushed, dogfooding paused for OpenClast
+description: Cyberchief workspace shared with the author as Editor, the Cyberbaser plugin build pushed to the owner's plugin space, the down-chevron design rule, and the owner's pause on dogfooding until OpenClast's access-list and handover work lands.
+---
+
+**Sharing (2026-12-05).** The owner shared the Cyberchief OpenClast workspace with the `cyberchief` account as Editor until 2027-12-05. The first try failed with `share-recipient-unavailable` because the account had never signed in; after a password reset and first sign-in it succeeded. The owner's complaints went to OpenClast: the person search needs an exact match, there is no "never expires" (one year is the cap), and ownership cannot be handed over.
+
+**Plugin.** OpenClast plugins were per member, so the author could not see the owner's Cyberbaser plugin. The build from 4f6a750 (checkout path kept out of `main.js`, byte-identical builds) passed the OpenClast harness check (11 steps, synthetic fixtures) and was pushed to the owner's plugin space (main.js `4fd78963…491e5d`). OpenClast then released owner plugin sharing (2026-12-06): the owner ticks "Share this workspace's plugins with everyone it is shared with" in the Share panel and saves. As of 2026-12-07 `plugin_status` shows no assignment, so the author does not have it yet.
+
+**Design rule.** No sideways disclosure triangles anywhere. Every expander uses a down chevron (706569f, committed, not released).
+
+**Pause (owner, 2026-12-07).** OpenClast is building the access list with handover, role change and removal (#77 and #78 merged, #79 fixing three review findings, then a release rehearsal and the owner's go). The owner will resume Cyberchief dogfooding after that lands. Still pending then: plugin sharing saved, the author's first sign-in with community plugins on, admin pairing through the workspace, the Cloudflare token in Manage server, Check only against `sha256:2bb756f0…b33b`, and the first publish.
