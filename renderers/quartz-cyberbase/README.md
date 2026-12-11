@@ -351,17 +351,28 @@ on an 8% tint of its own hue and no single mid-tone clears 4.5:1 against both
 - **Spacing, tables, callouts, the explorer** — `styles/custom.scss`. Re-run
   `setup.sh` (it re-copies the file) then `build.sh`.
 
-### Known upstream defect fixed here
+### Known upstream defects fixed here
 
-Quartz v4.5.2's `explorer.scss` applies `overscroll-behavior: contain` to every
-`<ul>` under `.explorer-content`, and each folder's `<ul>` is `overflow: hidden`
-for the collapse animation. `overflow: hidden` makes an element a scroll
-container, so a wheel event over an expanded folder lands on a *non-scrollable*
-scroll container whose `contain` refuses to pass the scroll up the chain —
-hovering the file explorer and scrolling did nothing at all. Section 1 of
-`custom.scss` keeps `contain` on the actual scroller (`.explorer-content >
-ul.overflow`) and releases the nested lists. Verified on desktop, tablet and the
-mobile menu; the sidebar's `position: sticky` is untouched.
+1. **Explorer wheel scroll:** Quartz v4.5.2's `explorer.scss` applies `overscroll-behavior: contain` to every
+   `<ul>` under `.explorer-content`, and each folder's `<ul>` is `overflow: hidden`
+   for the collapse animation. `overflow: hidden` makes an element a scroll
+   container, so a wheel event over an expanded folder lands on a *non-scrollable*
+   scroll container whose `contain` refuses to pass the scroll up the chain —
+   hovering the file explorer and scrolling did nothing at all. Section 1 of
+   `custom.scss` keeps `contain` on the actual scroller (`.explorer-content >
+   ul.overflow`) and releases the nested lists. Verified on desktop, tablet and the
+   mobile menu; the sidebar's `position: sticky` is untouched.
+
+2. **Mobile explorer button overlap and horizontal bleed (`<= 800px`):** Upstream
+   `explorer.scss` vertically centers `.explorer` (`margin: auto 0`) inside the
+   sticky `.sidebar.left` header while starting `.explorer-content` at a fixed
+   `padding-top: 4rem` (`64px`) and `left: 0; width: 100vw` inside a `1rem`-padded
+   `#quartz-body`. When a multi-word site title wraps onto 2+ lines on a phone, the
+   centered hamburger toggle (`z-index: 101`) drops directly over the first nav
+   item and opening the drawer overflows 16px past the right viewport edge. Section
+   9 of `custom.scss` pins `.explorer` to the top of `.sidebar.left`, scales the
+   mobile `.page-title`, starts `.explorer-content` at `padding-top: 4.25rem`, and
+   bounds drawer width to `100%` of the inset sidebar.
 
 ## Local use
 

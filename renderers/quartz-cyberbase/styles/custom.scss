@@ -367,3 +367,56 @@ ul.tags {
   overflow-wrap: anywhere;
   line-height: 1.35;
 }
+
+/* ---------------------------------------------------------------------------
+ * 9. Mobile header and explorer drawer (<= 800px).
+ *
+ * Upstream Quartz v4.5.2 has three mobile layout bugs when a site has a
+ * multi-word title (such as "GRC Analytics Workspace"):
+ *   1. `.explorer` sets `margin-top: auto; margin-bottom: auto` inside the
+ *      sticky `.sidebar.left`, vertically centering `button.mobile-explorer`
+ *      (z-index 101). Meanwhile `.explorer-content` starts at a fixed
+ *      `padding-top: 4rem` (64px, z-index 100). Once `.page-title` wraps onto
+ *      2+ lines, the centered hamburger button drops onto the first nav item.
+ *   2. `.page-title` stays at desktop size (`1.75rem`) with `gap: 0`, so a
+ *      three-word title wraps into a ~143px sticky header bar.
+ *   3. `.explorer-content` uses `left: 0; width: 100vw` inside `#quartz-body`
+ *      (`padding: 0 1rem`), overflowing 16px past the right edge when open.
+ *
+ * Pin `.explorer` to the top of `.sidebar.left` so the toggle button always
+ * stays inside the top 46px regardless of title wrapping, start the drawer
+ * list cleanly below it (`padding-top: 4.25rem`), scale `.page-title` down
+ * for narrow screens, and keep `.explorer-content` within the inset sidebar.
+ * ------------------------------------------------------------------------ */
+@media (max-width: 800px) {
+  .page > #quartz-body .sidebar.left:has(.explorer) {
+    padding: 0.75rem 0;
+    gap: 0.5rem;
+    align-items: center;
+  }
+
+  .page > #quartz-body .sidebar.left .page-title {
+    font-size: 1.15rem;
+    line-height: 1.2;
+    min-width: 0;
+    overflow-wrap: break-word;
+  }
+
+  .page > #quartz-body .sidebar.left > .spacer.mobile-only {
+    flex: 1 1 0;
+    min-width: 0;
+  }
+
+  .page > #quartz-body .sidebar.left .explorer {
+    align-self: flex-start;
+    margin-top: 0;
+    margin-bottom: 0;
+  }
+
+  .explorer .explorer-content {
+    left: 0;
+    width: 100%;
+    max-width: 100%;
+    padding: 4.25rem 0 2rem;
+  }
+}
