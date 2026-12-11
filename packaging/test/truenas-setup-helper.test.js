@@ -1,9 +1,10 @@
 import { expect, test } from 'bun:test';
 import { spawn } from 'node:child_process';
-import { chmod, copyFile, lstat, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { chmod, copyFile, lstat, mkdir, mkdtemp, readFile, readdir, writeFile } from 'node:fs/promises';
 import net from 'node:net';
 import { userInfo } from 'node:os';
 import path from 'node:path';
+import { removeTree } from '../../apps/owner-alpha/src/safe-remove.js';
 import { PROOF_PATH, token, verifySetupProof } from '../../apps/owner-alpha/src/setup-management.js';
 import { launchIsolatedBrowser } from '../src/setup-browser.js';
 import { installServerRecord, loadPairedSetupRecords, readInstallerRecord } from '../src/setup-record-install.js';
@@ -482,7 +483,7 @@ test.skipIf(process.env.CYBERBASER_TRUENAS_SETUP_TEST !== '1')('installed TrueNA
         'cleanup', `${process.getuid()}:${process.getgid()}`));
       await checked('remove the disposable image', docker('image', 'rm', image));
     }
-    await rm(root, { recursive: true, force: true });
+    await removeTree(root);
     if (cleanupFailed || await checkStatus(docker('network', 'inspect', 'ix-cb-managed-setup_default'))
       || (await checked('verify no fixture containers remain', docker('container', 'ls', '--all', '--quiet',
         '--filter', 'label=com.docker.compose.project=ix-cb-managed-setup')))) throw new Error('Disposable fixture cleanup could not be verified');

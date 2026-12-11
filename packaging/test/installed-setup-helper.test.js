@@ -7,10 +7,11 @@ import { launchIsolatedBrowser } from '../src/setup-browser.js';
 import { loadPairedSetupRecords } from '../src/setup-desktop.js';
 import { startServerSetup } from '../src/setup-session.js';
 import { setupProviders } from '../src/setup-transport.js';
-import { lstat, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, mkdtemp, readdir, readFile, writeFile } from 'node:fs/promises';
 import net from 'node:net';
 import { userInfo } from 'node:os';
 import path from 'node:path';
+import { removeTree } from '../../apps/owner-alpha/src/safe-remove.js';
 import { PROOF_PATH, token, verifySetupProof } from '../../apps/owner-alpha/src/setup-management.js';
 
 const seed = process.env.CYBERBASER_QUARTZ_SEED_ARCHIVE;
@@ -271,6 +272,6 @@ test.skipIf(!enabled)('packaged desktop helper waits for the installed native no
     expect(await nodePid()).not.toBe(before);
   } finally {
     for (const close of cleanup) await close();
-    await rm(root, { recursive: true, force: true });
+    await removeTree(root);
   }
 }, 180_000);

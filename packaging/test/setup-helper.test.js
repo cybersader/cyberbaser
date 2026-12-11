@@ -1,11 +1,12 @@
 import { expect, test } from 'bun:test';
 import { spawn } from 'node:child_process';
-import { lstat, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, mkdtemp, readFile, readdir, writeFile } from 'node:fs/promises';
 import net from 'node:net';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
 import { userInfo } from 'node:os';
 import { PassThrough } from 'node:stream';
+import { removeTree } from '../../apps/owner-alpha/src/safe-remove.js';
 import { runFirstRun } from '../../apps/owner-alpha/src/first-run.js';
 import { startFakeGithub } from '../../apps/owner-alpha/test/fake-github-process.js';
 import { runSetupForgeCli } from '../../apps/owner-alpha/bin/owner-alpha-publisher.js';
@@ -246,7 +247,7 @@ test('pinned SSH, wrong instance, isolated browsers, expiry, callback, reconnect
     expect(ssh.sessions.size).toBe(0);
   } finally {
     for (const close of end) await close();
-    await rm(root, { recursive: true, force: true });
+    await removeTree(root);
   }
 }, 90000);
 
@@ -282,7 +283,7 @@ test('the desktop Chromium worker opens the real Start setup page by private pip
     expect(ssh.sessions.size).toBe(0);
   } finally {
     for (const close of cleanup) await close();
-    await rm(root, { recursive: true, force: true });
+    await removeTree(root);
   }
 }, 30000);
 
@@ -301,7 +302,7 @@ test('private proof is nonce, role, base, mode, generation, key and instance bou
     }
     expect(() => verifySetupProof(frame, s, token())).toThrow();
     expect(await provisionSetupIdentity(s.management)).toEqual({ id: s.id, publicKey: s.publicKey });
-  } finally { await s?.app.stop(true); await rm(root, { recursive: true, force: true }); }
+  } finally { await s?.app.stop(true); await removeTree(root); }
 });
 
 test('the managed renderer can use its workspace but cannot read the identity file', async () => {
@@ -319,7 +320,7 @@ test('the managed renderer can use its workspace but cannot read the identity fi
       'read -r note < "$1" && test "$note" = fixture && ! (exec 3< "$2")', 'sh', note, identity];
     const run = Bun.spawn(command, { stdout: 'ignore', stderr: 'ignore' });
     expect(await run.exited).toBe(0);
-  } finally { await rm(root, { recursive: true, force: true }); }
+  } finally { await removeTree(root); }
 });
 
 test('Tailscale peer and advertised pin must agree; only the exact approval URL is passed', async () => {
@@ -372,5 +373,5 @@ test('Tailscale peer and advertised pin must agree; only the exact approval URL 
     expect(accepted).toBe(true);
     expect(calls).toBe(1);
     await session.close();
-  } finally { child?.kill(); await rm(scratch, { recursive: true, force: true }); }
+  } finally { child?.kill(); await removeTree(scratch); }
 });
