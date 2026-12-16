@@ -1,11 +1,10 @@
 import { expect, test } from 'bun:test';
-import { spawnSync } from 'node:child_process';
 import { lstat } from 'node:fs/promises';
-import jsQR from 'jsqr';
 import path from 'node:path';
 import { AGENT_LABEL, createAgentProposalRehearsal } from '../bin/agent-proposal-rehearsal.js';
 import { agentProcessEnvironment } from '../bin/agent-propose.js';
 import { AGENT_REHEARSAL_DELIVERY_PATH } from '../bin/suggestions-rehearsal-fixture.js';
+import { decodeSvg } from './qr-decode.js';
 
 // Pair a real agent CLI over Iroh, confirm on the owner route, submit a
 // proposal over Iroh into the real queue, revoke, and see the next one refused.
@@ -49,9 +48,7 @@ async function ownerSession(fixture) {
 function decodeQr(qr) {
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${qr.size} ${qr.size}" shape-rendering="crispEdges">`
     + `<rect width="${qr.size}" height="${qr.size}" fill="#fff"/><path fill="#000" d="${qr.path}"/></svg>`;
-  const raster = spawnSync('magick', ['-density', String(96 * 6), 'svg:-', '-depth', '8', 'rgba:-'], { input: svg, maxBuffer: 1 << 26 });
-  const side = qr.size * 6;
-  return jsQR(new Uint8ClampedArray(raster.stdout), side, side)?.data ?? null;
+  return decodeSvg(svg);
 }
 
 function spawn(args) {
@@ -91,7 +88,7 @@ export async function pairSubmitRevoke(relay) {
     expect(started.code.startsWith('cb1.')).toBe(true);
     // The QR carries the obsidian:// link; the agent CLI accepts that link too.
     expect(started.link).toBe(`obsidian://cyberbaser-pair?code=${encodeURIComponent(started.code)}`);
-    expect(decodeQr(started.qr)).toBe(started.link);
+    expect(await decodeQr(started.qr)).toBe(started.link);
     const child = spawn([bin('cyberbaser-pair.js'), started.link, '--state', stateFile]);
     const stdout = new Response(child.stdout).text();
     const pending = await waitFor(async () => {

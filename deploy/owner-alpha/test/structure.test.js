@@ -235,6 +235,7 @@ describe('owner-alpha container structure', () => {
       'packages/proposal-review',
       'packages/account-free-intake',
       'apps/account-free-intake',
+      'apps/obsidian-cyberbaser',
       'apps/owner-alpha',
     ]) expect(workflow).toContain(`bun install --cwd ${packagePath} --frozen-lockfile`);
     expect(workflow).toContain('bunx playwright install --with-deps chromium');
@@ -244,6 +245,7 @@ describe('owner-alpha container structure', () => {
     expect(workflow).toContain('apps/owner-alpha/test/proposal-review-acceptance.test.js');
     for (const watchedPath of [
       'apps/account-free-intake/**',
+      'apps/obsidian-cyberbaser/**',
       'packages/account-free-intake/**',
       'packages/proposal/**',
       'packages/proposal-queue/**',

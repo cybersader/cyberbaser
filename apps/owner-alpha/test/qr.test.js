@@ -1,24 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import { randomBytes } from 'node:crypto';
-import { spawnSync } from 'node:child_process';
-import jsQR from 'jsqr';
 import { qrByteCapacity, qrMatrix, qrPath, qrSvg } from '../src/qr.js';
-
-// The encoder is checked by an independent rasterizer (ImageMagick renders
-// the SVG) and an independent decoder (jsQR, dev-only). Neither shares code
-// with src/qr.js.
-const SCALE = 6;
-
-function decodeSvg(svg) {
-  const size = Number(svg.match(/viewBox="0 0 (\d+) /u)[1]) * SCALE;
-  // librsvg's base density is 96 per inch, so 96 * SCALE gives SCALE pixels per module.
-  const raster = spawnSync('magick', ['-density', String(96 * SCALE), 'svg:-', '-depth', '8', 'rgba:-'],
-    { input: svg, maxBuffer: 64 * 1024 * 1024 });
-  if (raster.status !== 0) throw new Error(`magick failed: ${raster.stderr}`);
-  const pixels = new Uint8ClampedArray(raster.stdout);
-  expect(pixels.length).toBe(size * size * 4);
-  return jsQR(pixels, size, size, { inversionAttempts: 'dontInvert' })?.data ?? null;
-}
+import { decodeSvg } from './qr-decode.js';
 
 const fakeCode = (ticketLength) => {
   const alphabet = 'abcdefghijklmnopqrstuvwxyz234567';
@@ -53,22 +36,22 @@ describe('QR encoder', () => {
     ['longest code the parser accepts', link(fakeCode(1800)).slice(0, 2000)],
   ];
   for (const [name, text] of cases) {
-    test(`round trip through an independent decoder: ${name}`, () => {
+    test(`round trip through an independent decoder: ${name}`, async () => {
       const svg = qrSvg(text);
-      expect(decodeSvg(svg)).toBe(text);
+      expect(await decodeSvg(svg)).toBe(text);
     }, 30_000);
   }
 
-  test('several random pairing links across versions 7 and up decode', () => {
+  test('several random pairing links across versions 7 and up decode', async () => {
     for (const length of [60, 140, 260, 600]) {
       const text = link(fakeCode(length));
       const matrix = qrMatrix(text);
       expect(matrix.version).toBeGreaterThanOrEqual(7);
-      expect(decodeSvg(qrSvg(text))).toBe(text);
+      expect(await decodeSvg(qrSvg(text))).toBe(text);
     }
   }, 60_000);
 
-  test('every mask produces a decodable symbol', () => {
+  test('every mask produces a decodable symbol', async () => {
     const text = link(fakeCode(200));
     for (let mask = 0; mask < 8; mask += 1) {
       const matrix = qrMatrix(text, { mask });
@@ -76,7 +59,7 @@ describe('QR encoder', () => {
       const dimension = matrix.size + 8;
       const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${dimension} ${dimension}" shape-rendering="crispEdges">`
         + `<rect width="${dimension}" height="${dimension}" fill="#fff"/><path fill="#000" d="${qrPath(matrix)}"/></svg>`;
-      expect(decodeSvg(svg)).toBe(text);
+      expect(await decodeSvg(svg)).toBe(text);
     }
   }, 60_000);
 });
