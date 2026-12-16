@@ -31,6 +31,7 @@ import {
   recoverProposalDecisions,
   validateApprovedProposalInput,
 } from '../src/index.js';
+import { expectRejected } from './async-assert.js';
 
 const execFileAsync = promisify(execFile);
 const cleanup = [];
@@ -183,7 +184,7 @@ test('an approved decision prepares one create-once, never-consumable input and 
   const moved = await gitState(fixture.checkout);
   const staleResult = await prepareApprovedProposalInput({ context, config, queueId: checklist.queueId });
   expect(staleResult).toEqual({ prepared: false, replayed: false, input: null, eligibility: { eligible: false, reason: 'source-changed', branchTip: moved.head } });
-  await expect(lstat(approvedProposalInputPath(context, checklist.queueId))).rejects.toMatchObject({ code: 'ENOENT' });
+  await expectRejected(lstat(approvedProposalInputPath(context, checklist.queueId)), { code: 'ENOENT' });
   expect((await listApprovedProposalInputs(context)).map((input) => input.queueId)).toEqual([retention.queueId]);
 
   // The untouched page stays eligible at the new tip; the prepared input is not rewritten.

@@ -11,6 +11,7 @@ import { validateOwnerAlphaConfig } from '../src/config.js';
 import { deriveIntakeConfig } from '../src/suggestions.js';
 import { ACCOUNT_FREE_INTENT_ARTIFACT_TYPE } from '../../../packages/account-free-intake/src/contract.js';
 import { select } from '../../../packages/publish/src/index.js';
+import { expectRejectedToThrow } from './async-assert.js';
 
 const SOURCE_FOLDER = '📁 03 - Curations, Stacks';
 const SOURCE_PAGE = `${SOURCE_FOLDER}/MFA methods.md`;
@@ -133,17 +134,17 @@ describe('suggestions rehearsal fixture (hermetic)', () => {
 
   test('printed copied-page examples stay canonical and short, with home as the first link', () => {
     const fixture = {
-      root: '/owned/throwaway', readerOrigin: 'http://127.0.0.1:49001', ownerOrigin: 'http://127.0.0.1:49000', challenge: null, keep: false,
+      root: '/owned/throwaway', readerOrigin: 'http://127.0.0.1:49001', readerHome: 'http://127.0.0.1:49001/notes-site/', ownerOrigin: 'http://127.0.0.1:49000', challenge: null, keep: false,
       copied: { ref: 'origin/main', commit: 'a'.repeat(40), pages: 8, publishedPages: Array(8), attachments: 0,
         pageLinks: Array.from({ length: 8 }, (_, index) => `${encodeURIComponent('📁-Curations,-Stacks')}/page-${index}`) },
     };
     const output = instructions(fixture);
-    const links = output.match(/http:\/\/127\.0\.0\.1:49001\/cyberbase\/[^\s]*/gu);
+    const links = output.match(/http:\/\/127\.0\.0\.1:49001\/notes-site\/[^\s]*/gu);
     expect(links).toHaveLength(6);
-    expect(links[0]).toBe(`${fixture.readerOrigin}/cyberbase/`);
+    expect(links[0]).toBe(fixture.readerHome);
     expect(links[1]).toContain('%F0%9F%93%81-Curations%2C-Stacks/page-0');
     expect(output).not.toContain('%252C');
-    expect(output).not.toContain('/cyberbase/📁');
+    expect(output).not.toContain('/notes-site/📁');
   });
 
   test('arguments allow bounded ports, one private host and published test modes', () => {
@@ -173,7 +174,7 @@ describe('suggestions rehearsal fixture (hermetic)', () => {
     expect((await lstat(f.root)).mode & 0o777).toBe(0o700);
     expect((await lstat(f.configFile)).mode & 0o777).toBe(0o600);
     expect(JSON.parse(await readFile(f.configFile, 'utf8'))).toEqual(f.config);
-    await expect(f.git(PROJECT_ROOT, ['status'])).rejects.toThrow('containment');
+    await expectRejectedToThrow(f.git(PROJECT_ROOT, ['status']), 'containment');
     const text = instructions(f);
     for (const step of [1, 2, 3, 4, 5, 6]) expect(text).toContain(`\n${step}. `);
     expect(text).toContain(f.readerOrigin);
@@ -181,7 +182,8 @@ describe('suggestions rehearsal fixture (hermetic)', () => {
     expect(text).toContain('simulated');
     expect(text).toContain('2. Tap the Edit button, tap into text and type, then choose Send and Send suggestion.');
     expect(text).not.toContain('Text to replace');
-    expect(text.indexOf(`${f.readerOrigin}/cyberbase/`)).toBeLessThan(text.indexOf(`${f.readerOrigin}/cyberbase/mfa-methods`));
+    expect(f.readerHome).toBe(`${f.readerOrigin}/suggestions-fixture/`);
+    expect(text.indexOf(f.readerHome)).toBeLessThan(text.indexOf(`${f.readerHome}mfa-methods`));
     expect(text).toContain('start from the site home');
     expect(text).toContain(`kill -USR1 ${process.pid}`);
     await f.cleanup();
@@ -262,9 +264,9 @@ describe('suggestions rehearsal fixture (hermetic)', () => {
     expect(index).not.toContain('Private note');
     expect(index).not.toContain('Other private');
     expect(instructions(f)).toContain('All edits go only to the throwaway copy, never the real vault.');
-    expect(instructions(f)).toContain(`/cyberbase/${encodeURIComponent('📁-03---Curations,-Stacks')}/MFA-methods`);
+    expect(instructions(f)).toContain(`${f.readerHome}${encodeURIComponent('📁-03---Curations,-Stacks')}/MFA-methods`);
     expect(instructions(f)).toContain('Tap the Edit button, tap into text and type');
-    expect(instructions(f)).not.toContain('/cyberbase/📁');
+    expect(instructions(f)).not.toContain(`${f.readerHome}📁`);
     expect(instructions(f)).toContain('needs internet access');
     expect(instructions(f)).not.toContain('open MFA methods');
     await f.cleanup();
@@ -285,14 +287,14 @@ describe('suggestions rehearsal fixture (hermetic)', () => {
   test('refuses missing refs/folders, excessive page counts, docs and previous throwaway sources', async () => {
     const source = await sourceVault();
     const before = await sourceSnapshot(source);
-    await expect(createSuggestionsFixture({ from: source, folder: SOURCE_FOLDER, ref: 'missing-ref' })).rejects.toThrow('does not exist as a local commit');
-    await expect(createSuggestionsFixture({ from: source, folder: 'missing-folder' })).rejects.toThrow('does not exist');
-    await expect(createSuggestionsFixture({ from: source, folder: SOURCE_FOLDER, maxPages: 3 })).rejects.toThrow('Raise --max-pages');
+    await expectRejectedToThrow(createSuggestionsFixture({ from: source, folder: SOURCE_FOLDER, ref: 'missing-ref' }), 'does not exist as a local commit');
+    await expectRejectedToThrow(createSuggestionsFixture({ from: source, folder: 'missing-folder' }), 'does not exist');
+    await expectRejectedToThrow(createSuggestionsFixture({ from: source, folder: SOURCE_FOLDER, maxPages: 3 }), 'Raise --max-pages');
     const allowed = await fixture({ from: source, folder: SOURCE_FOLDER, maxPages: 4 });
     expect(allowed.copied.pages).toBe(4);
-    await expect(createSuggestionsFixture({ from: path.join(PROJECT_ROOT, 'docs'), folder: SOURCE_FOLDER })).rejects.toThrow('project docs');
-    await expect(createSuggestionsFixture({ from: path.join(PROJECT_ROOT, 'docs/src'), folder: SOURCE_FOLDER })).rejects.toThrow('project docs');
-    await expect(createSuggestionsFixture({ from: allowed.checkout, folder: SOURCE_FOLDER })).rejects.toThrow('throwaway');
+    await expectRejectedToThrow(createSuggestionsFixture({ from: path.join(PROJECT_ROOT, 'docs'), folder: SOURCE_FOLDER }), 'project docs');
+    await expectRejectedToThrow(createSuggestionsFixture({ from: path.join(PROJECT_ROOT, 'docs/src'), folder: SOURCE_FOLDER }), 'project docs');
+    await expectRejectedToThrow(createSuggestionsFixture({ from: allowed.checkout, folder: SOURCE_FOLDER }), 'throwaway');
     await allowed.cleanup();
     expect(await sourceSnapshot(source)).toEqual(before);
   });
@@ -303,7 +305,7 @@ describe('suggestions rehearsal fixture (hermetic)', () => {
     await sourceGit(source, ['add', `${SOURCE_FOLDER}/Escape.md`]);
     await sourceGit(source, ['commit', '-qm', 'Unsafe source fixture']);
     const before = await sourceSnapshot(source);
-    await expect(createSuggestionsFixture({ from: source, folder: SOURCE_FOLDER, ref: 'HEAD' })).rejects.toThrow('symlink');
+    await expectRejectedToThrow(createSuggestionsFixture({ from: source, folder: SOURCE_FOLDER, ref: 'HEAD' }), 'symlink');
     expect(await sourceSnapshot(source)).toEqual(before);
   });
 
@@ -348,12 +350,12 @@ describe('suggestions rehearsal fixture (hermetic)', () => {
     await sourceGit(source, ['add', '_attachments/nested/diagram.svg', SOURCE_PAGE]);
     await sourceGit(source, ['commit', '-qm', 'Ambiguous source fixture']);
     const before = await sourceSnapshot(source);
-    await expect(createSuggestionsFixture({ from: source, folder: SOURCE_FOLDER, ref: 'HEAD' })).rejects.toThrow('ambiguous');
+    await expectRejectedToThrow(createSuggestionsFixture({ from: source, folder: SOURCE_FOLDER, ref: 'HEAD' }), 'ambiguous');
     expect(await sourceSnapshot(source)).toEqual(before);
   });
 
   test('missing renderer has a plain preparation command, without creating throwaway state', async () => {
-    await expect(assertPrerequisites({ seed: path.join(PROJECT_ROOT, '.workspace/no-such-suggestions-seed') })).rejects.toThrow(PREPARE_COMMAND);
+    await expectRejectedToThrow(assertPrerequisites({ seed: path.join(PROJECT_ROOT, '.workspace/no-such-suggestions-seed') }), PREPARE_COMMAND);
   });
 });
 
@@ -392,7 +394,9 @@ for (const fromSource of [false, true]) realTest(`noninteractive launcher (${fro
     }, 150_000);
     root = output.match(/Owned state: (.+)\n/u)?.[1];
     expect(root).toBeTruthy();
-    const pageUrl = `${reader}/cyberbase/${source ? `${encodeURIComponent('📁-03---Curations,-Stacks')}/MFA-methods` : 'mfa-methods'}`;
+    const home = output.match(/Site home \(start here\): (\S+)/u)?.[1];
+    expect(home).toBe(`${reader}/suggestions-fixture/`);
+    const pageUrl = `${home}${source ? `${encodeURIComponent('📁-03---Curations,-Stacks')}/MFA-methods` : 'mfa-methods'}`;
     const page = await fetch(pageUrl, { signal: AbortSignal.timeout(5000) });
     expect(page.status).toBe(200);
     const html = await page.text();
@@ -471,7 +475,7 @@ for (const fromSource of [false, true]) realTest(`noninteractive launcher (${fro
       expect(await sourceSnapshot(source)).toEqual(sourceBefore);
     }
     for (const origin of [owner, reader, intake]) {
-      await expect(fetch(origin, { signal: AbortSignal.timeout(1000) })).rejects.toThrow();
+      await expectRejectedToThrow(fetch(origin, { signal: AbortSignal.timeout(1000) }));
     }
   } finally {
     // No force-removal: if shutdown cannot settle, preserve evidence rather than

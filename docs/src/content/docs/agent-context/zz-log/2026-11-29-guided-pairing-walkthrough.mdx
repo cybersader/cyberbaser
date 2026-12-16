@@ -1,0 +1,23 @@
+---
+title: Guided computer and phone pairing walkthrough
+description: The built Obsidian plugin pins the first device, approves one exact fixture push, and adds a phone from the rendered QR.
+---
+
+The owner can go from **Add this computer** to a first publishing approval, then add a phone without copying codes or using a terminal. The disposable walkthrough passed. Nothing was installed on the owner's devices or server, and the test site's ring remains unpinned.
+
+## What changed
+
+**Devices and agents** shows one publishing setup card only when the gatekeeper confirms there is no pinned ring. In the Cyberbaser desktop console it offers **Add this computer**. A regular browser points to the app. After the gatekeeper confirms a valid ring, refreshing removes the card without adding a standing success badge. If the check fails, the page asks the owner to retry rather than start setup again. The first-run wizard points to the same computer-first route. **Add a phone** in Devices opens Obsidian without putting a secret in the console link. Obsidian renders the separate, expiring invite QR at a crisp whole-module size.
+
+## What passed
+
+- **First computer, five actions:** open Cyberbaser, select **Add this computer**, set the device PIN, choose **Save recovery kit**, and confirm the save. A trusted click ran the [desktop helper flow](/cyberbaser/agent-context/zz-log/2026-11-29-desktop-pairing-helper/). The ring was still uninitialized before the save. The plugin checked the file it wrote outside the vault and refreshed a signed view of the exact pinned genesis after saving.
+- **One exact push:** the approval sheet showed `red folder` changing to `green binder`. The fixture forge had no pushes before approval. After local unlock, it received one commit changing only `workspace-note.md`, with exactly the expected bytes.
+- **Phone, four actions:** open **Add a phone**, scan and open the code, set the phone PIN, then confirm and unlock on the computer. An independent decoder read the rendered QR from screenshot pixels, not the page's source. The gatekeeper accepted one added signing key on the same ring.
+- **Refusals:** a proof for a different fixture genesis did not pin it; a second first-device claim was refused after pinning; a distinct expired QR left the ring unchanged. The run ended with one push. A synthetic click did not invoke the helper.
+
+The focused suite passed 55 tests and 701 assertions across seven files, including the opt-in Devices browser case. The guided run loaded the built plugin in fresh OpenClast desktop and mobile-emulated sessions over a disposable loopback Iroh relay. Its plugin JavaScript SHA-256 was `1193f0629d7d05b1fe7761a904a42d52e942a0e4e0ffb330f932ab6210c42a82` and its WASM SHA-256 was `9a87539f2f6a089834746bb73763209c584600ad6138982efdcb3c0ad2ca84b4`. The local run record and screenshots are retained under `.workspace/always-on/pairing-walkthrough/run-VYlLa7/`. Run the guided driver from the repo with `heavy-run --unit-slice heavy-builds.slice --max-runtime 330 --label cb-guided-pairing -- node apps/obsidian-cyberbaser/test/harness/phone-step.mjs --guided` after building the plugin, with `OPENCLAST_ROOT` pointing to the local OpenClast checkout.
+
+## What remains unverified
+
+The run used real site app, helper session, local management sockets, plugin, gatekeeper and Git checks, with a disposable file-only forge. The desktop app-menu launch, Obsidian URL dispatch, and system save dialog were simulated. Rendering and deployment were fixtures. This is not evidence for native Obsidian, a phone camera, remote deployment, or owner acceptance.

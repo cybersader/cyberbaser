@@ -1,0 +1,37 @@
+---
+title: TrueNAS test site upgraded to the owner key ring
+slug: agent-context/zz-log/2026-11-29-truenas-ring-upgrade
+description: The always-on TrueNAS test site was upgraded in place from 1dee514 to 8e47983 in owner key ring mode, keeping its GitHub connection, test-repo checkout and private site. The ring is not pinned yet, so publishing is paused until the owner sets up the first device.
+---
+
+**Owner decision.** Asked "Switch the TrueNAS test site (test repo only) to the key ring now?", the owner chose "Upgrade in place (Recommended)": back up the app's data, load the new version, switch to the key ring, and keep GitHub setup, repository and site, with rollback to the backup available. The site had no enrolled owner devices, so the switch lost nothing.
+
+## What changed on the server
+
+- Custom app `cyberbaser` now runs `cyberbaser:8e47983` (exported config `sha256:c19b4bca339338eb352c771096ffe8db2e53f1ac84b86bcd15a47103363897da`) in all three roles. The image's root-owned install record carries `ownerRing: true`, which selects ring authority. No config or UI setting was involved.
+- One new path, `publisher/checkpoint` (`65533:65530`, `0700`), was created non-recursively with TrueNAS filesystem APIs and is mounted only by the publisher. Nothing else in the dataset or on the appliance changed.
+- The resolved Compose differs from the previous one only in the image references and that bind. The reach stays `private-address:100.65.8.18` plus relay.
+- Rollback point: snapshot `personal/cyberbaser@pre-ring-upgrade-8e47983-2026-11-29`, taken non-recursively after stopping only this app. The previous resolved YAML is retained privately, and image `cyberbaser:1dee514` stays loaded on the appliance.
+
+## Evidence
+
+The OPERATE.md read-only preflight passed before any change: TrueNAS 25.10.6, kernel 6.12.99, a synchronized clock, a trivial dataset ACL, matching path metadata, no share, replication or cloud-sync coverage, and no foreign use of the service UIDs. The exact image's no-network launcher probe reported Landlock ABI 6 with exit 0 under the default seccomp and `docker-default` AppArmor. The image was built under heavy-run from a clean HEAD, bundled with `bundle.sh`, and loaded with `docker save`/`docker load` over the pinned admin SSH session. The appliance's inspected ID matched the export. Nothing was pushed to a registry.
+
+The preflight recorded one pre-existing exception. A privileged, host-network `tailscale` app, created on 2026-11-16 before the install, mounts `/mnt/personal`. This is the Tailscale SSH root path the owner accepted as outside the trust boundary on 2026-11-26. It was left untouched.
+
+After `app.update` and start:
+
+- All three roles run the new image ID with unchanged limits and security options, and none has restarted. Only the publisher mounts the checkpoint.
+- TCP listeners are only 127.0.0.1:4517 and :4518. Iroh UDP binds only 100.65.8.18 and `[::1]`. The publisher has no enrollment listener.
+- `ring-site` works for the publisher account and returns the retained gatekeeper identity. Legacy `enroll-code` and an unpinned `ring-import` are refused, and the node account cannot run ring administration.
+- The GitHub App credential for `cybersader/cyberbaser-server-test` survived. The checkout and mirror are at `f34a58f`, and the node rebuilt the private site after start. Unauthenticated owner and reader requests return 403. No role has an OOM event.
+
+No sign-in link, code, cookie or recovery data was printed. The release record is `.workspace/always-on/release-8e47983/VERIFIED.md` (private).
+
+## Limits
+
+The new publisher has made no forge call yet: nothing can publish until the ring is pinned. This exact image did not get its own local appliance-layout rehearsal; the earlier ring rehearsal layered a separate candidate. The appliance's SSH service refuses port forwarding for the admin key, and that setting was left alone. Owner browser sessions therefore use the 2026-11-26 Tailscale SSH forward route. An unused, expired legacy setup-code file remains in publisher state. Ring mode ignores it.
+
+## Next (owner steps, prepared not performed)
+
+A dedicated test vault with the HEAD plugin build and an agent-run helper (forward, sign-in link, pin, stop) are prepared. The owner signs in to the node through the forward and pairs desktop Obsidian from Devices with full access. In **Owner key ring**, they enter the gatekeeper identity, create the first device with a PIN, and save the recovery kit offline. They hand over only the fingerprint and public history. The administrator pins genesis with `ring-import`. The owner then approves one test change to the test repository. Installed Obsidian PIN unlock and a signed publish on the appliance remain unproven until then.

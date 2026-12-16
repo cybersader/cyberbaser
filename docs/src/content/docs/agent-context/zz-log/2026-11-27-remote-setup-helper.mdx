@@ -1,0 +1,21 @@
+---
+title: Set up my server, native Linux first slice
+description: One desktop action, authenticated setup invitations, isolated callbacks, and the remaining live gates.
+---
+
+**Set up my server** opens the existing wizard in a separate browser window. The owner still authorizes the SSH connection if prompted and clicks **Start setup**. **Reconnect** gets a fresh invitation and returns to the saved step; it does not restart the server or reset the wizard. The helper closes the browser and connection after the server confirms it is running. The app-menu entry is packaged for the fixture, not installed by default.
+
+## Boundaries
+
+- A trusted installer provisions a permanent instance key and supplies the desktop pairing record. The fixture uses an owner-only record. Neither DNS, the SSH login alone, nor an HTTP status proves the instance. The pinned OpenSSH provider and Tailscale SSH provider share one typed interface. Tailscale validates the stable peer, tailnet, address and advertised key before attempting pinned SSH; the same connection must return an authenticated response after any browser check. There is no fallback to another provider.
+- Managed setup serves the wizard on a private Unix socket, not a TCP listener. The helper verifies an Ed25519 challenge on that route before asking for an invitation. It challenges each new stream before releasing browser bytes, and binds issuance to the instance and service generation. A separate owner-only Unix admin socket checks Linux peer credentials and issues or revokes one in-memory invitation. No HTTP mint endpoint, journal scraping, restart, or startup bearer is involved. The existing deliberate same-origin Start form spends it once.
+- The Linux helper binds the original callback port inside a private network namespace, launches Chromium with a clean profile and uses a private pipe for navigation. It does not open the setup URL in the default browser. Host loopback is not mapped into the namespace; a limited HTTPS CONNECT bridge is used for GitHub. Setup never forwards the reader or publisher enrollment ports. The managed renderer read allowlist excludes the setup identity directory in addition to the existing no-network launcher.
+- On a drop, close the helper-owned browser, SSH master, bridges and temporary profile. Revoke an unspent invitation when the channel is still available; expiry is the backup. Signed switching and ready states replace the native wizard's unauthenticated ready probe for this route. This slice does not issue normal owner sign-in links or open the private reader.
+
+## Local acceptance and release gates
+
+Run `heavy-run --express --label setup-helper-check -- bun test packaging/test/setup-helper.test.js` from the source checkout. It uses a disposable native setup service, a separate local OpenSSH daemon with generated host and client keys, a headless Chromium in the private network namespace, and a fixture GitHub App. Browser checks cover prefetch, expiration, exact callback and PKCE exchange, saved progress after a dropped connection, the two instances using the same loopback origin with independent sign-ins, and a second click with neither instance restarted. It walks the real wizard to Done and simulates the gap and signed readiness at the normal runtime boundary. A separate headful Chromium smoke opens the real Start page through the desktop private pipe on a disposable display. No live services, account state, GitHub, Tailscale, or publication are used.
+
+Final focused run: **36 passing tests, 464 assertions, no failures** across the helper, setup wizard, setup client, and one-app setup suites. The earlier runs exposed missing fixture cache/temp wiring, an incorrect SSH admin EOF assumption, and browser bytes arriving before the stream proof. The final run exercised the fixes and verified fixture cleanup.
+
+The appliance's authorized container mapping and adoption UI are not part of this native adapter. Real Tailscale authorization, an actual installed setup-to-normal handover and the OS passkey/portal round trip remain release gates. Keep the entry off existing installs until those are proven. The fixture does not establish live GitHub egress compatibility or general renderer parity under the new managed read allowlist.

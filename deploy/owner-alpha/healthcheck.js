@@ -40,10 +40,23 @@ function requestReader(config) {
       timeout: TIMEOUT_MS,
       agent: false,
     }, (response) => {
-      response.resume();
+      const chunks = [];
+      let bytes = 0;
+      response.on('data', (chunk) => {
+        if (bytes < 4096) {
+          chunks.push(Buffer.from(chunk));
+          bytes += chunk.length;
+        }
+      });
       response.once('end', () => {
-        if (response.statusCode !== 200) reject(new Error('reader not ready'));
-        else resolve();
+        if (response.statusCode === 200) { resolve(); return; }
+        if (response.statusCode === 403) {
+          try {
+            const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+            if (parsed?.error?.code === 'owner-session-required') { resolve(); return; }
+          } catch { /* fall through to failure */ }
+        }
+        reject(new Error('reader not ready'));
       });
     });
     request.once('timeout', () => request.destroy(new Error('reader health timeout')));

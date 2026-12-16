@@ -1,0 +1,229 @@
+---
+title: Public deployment of an added site
+description: Design for publishing an added site's public website automatically after the owner approves a change. A site-specific renderer built under the existing isolation, a vendor-neutral public deployment interface held by the publisher, Cloudflare Workers static assets as the first provider, and cyberchief.me as the first target.
+sidebar:
+  order: 40
+status: proposal
+tags: [design, deployment, renderer, multitenant, cyberchief]
+---
+
+**Status:** minimal slice built on 2026-11-30 (branch `owner-edit-publisher-isolation`), tested against a fake Cloudflare only, not released. First target: cyberchief.me. See [what was built and where it differs](#built-2026-11-30) below.
+
+## What this decides
+
+Today an added site (a "cell" such as `cyberchief`) publishes privately: the owner approves, the publisher pushes, the node rebuilds the private site, and "Live" means the node's private reader shows the change. cyberchief.me itself was a one-time manual upload. This design makes the public website follow approved changes automatically, without giving the internet-facing node any deploy credential and without a second content authority.
+
+The one-line shape: **the approved commit is rendered twice from the same projection (once for the private reader, once in public mode), and the publisher uploads the public build to a public deployment provider, then checks it is live.**
+
+## Recommended design
+
+### 1. Renderer: a site renderer package, pinned by digest, installed by the admin
+
+The Cyberchief design already follows the renderer contract (`<renderer>/build <contentDir> <outDir>`, offline, provenance and edit-link modes by environment). The node already runs a configured renderer through `renderer-slot.js` under the same isolation as the bundled Quartz (offline namespace, seccomp, Landlock, private reads, disposable copy per build).
+
+What changes:
+
+- **Per-site renderer selection.** A cell config may carry `renderer` (today only the first site's config is ever given one in practice). The site registry stores the renderer name per site; the admin chooses it on the Sites page.
+- **Source: a renderer package installed into the node's own renderer store, pinned by content digest.** The package is a tarball of the assembled renderer directory (`site/renderer/`: Quartz at the pinned commit, `node_modules` installed from the lockfile, the Cyberchief overrides, the `build` entry). The admin console offers "Add renderer": the admin picks a package; the console shows its name, size and SHA-256; the admin confirms. The node unpacks it read-only into `<site>/renderers/<name>-<digest12>/`, and the config records `renderer.digest` (sha256 over the canonical tree, the same tree digest `updateRendererFingerprint` already computes). Every build re-checks the digest before running, which is stricter than today's "fingerprint list" check.
+- **Two render modes per approved commit.** `createConfiguredRenderer` today hard-codes `CYBERBASER_SOURCE_PROVENANCE=enabled` and `CYBERBASER_EDIT_LINK_MODE=owner`. Add a `mode: 'owner' | 'public'` input. Public mode passes `CYBERBASER_SOURCE_PROVENANCE=disabled` and `CYBERBASER_EDIT_LINK_MODE=public`, with no owner origin, so the output carries no provenance JSON, no owner edit links and no private address. The public build uses the same verified projection (only `publish.yml`-selected bytes), the same isolation and the same disposable copy.
+
+Why digest pinning of an installed package, not the alternatives:
+
+| Source | Supply-chain position | Verdict |
+| --- | --- | --- |
+| Vendored into the Cyberbaser image | Strongest pin (image digest), but every site design change needs a Cyberbaser release, and one site's design lands in every install. Breaks "multitenant, one install". | Rejected for site renderers; kept for the bundled default. |
+| Renderer slot fetched by commit at build time | Needs network and a git client in or near the renderer path, plus `npm ci` (thousands of transitive packages) on the server. A commit pins source, not the installed dependencies. Widest attack surface. | Rejected. |
+| Shipped in the vault | The vault is content anyone the owner approves can change. A note change could change executable renderer code, so approval of a page silently becomes approval of code that runs on the server. Also violates "vault is primary" (the vault would carry build machinery). | Rejected. |
+| **Admin-installed package, pinned by digest** | Dependency install happens once, off the server, in a contained build. The server never fetches code. The digest binds both source and dependencies. Changing a site's design is a deliberate admin act with a visible digest. | **Recommended.** |
+
+The renderer runs offline under the existing isolation, so even a hostile renderer can at worst produce a bad site for its own site. It cannot reach the network, the credentials (held by the publisher, another uid) or other sites' checkouts (Landlock grants only its build paths). The remaining risk is that the renderer emits misleading public HTML for that site; the leak checks below bound what it can emit about private content, because it only ever receives the projection.
+
+### 2. Deploy target: a vendor-neutral public deployment interface in the publisher
+
+The publisher (uid 65533) already holds the forge credential and is the only process that writes outward. It also holds the deployment credential. The node never sees it.
+
+**Interface** (`apps/owner-alpha/src/publisher/public-deploy/index.js`), one provider registry, the same pattern as ForgeAccess and the intake bot check:
+
+```text
+status()                         -> plain status, never a credential
+saveCredential(sealed, target)   -> provider-specific, sealed from the console
+describeTarget()                 -> { provider, target, publicBaseUrl }
+deploy({ artifactDir, commit, artifactDigest }) -> { deploymentId, versionId, previousVersionId }
+current()                        -> { versionId, commit, artifactDigest } as recorded by the provider
+rollback(versionId)              -> re-activate a kept version
+disconnect()
+```
+
+A conformance suite in `packages/` (or `apps/owner-alpha/test/public-deploy-conformance.test.js`) runs against every provider with a fake transport: refuses a non-matching target, never returns a credential, bounded response bodies, idempotent re-deploy of the same digest, rollback to the recorded previous version.
+
+**First provider: Cloudflare Workers static assets** (`providers/cloudflare-workers-assets.js`). It uses the direct-upload API with plain `fetch` (no wrangler, so no CLI auto-configuration of the kind that leaked a home folder on 2026-11-30):
+
+1. `POST /accounts/:account/workers/scripts/:script/assets-upload-session` with the full manifest (path, 32-hex hash, size).
+2. Upload only the buckets Cloudflare asks for, with the session JWT.
+3. Create a new **version** with the completion token and `assets.config` (`html_handling`, `not_found_handling: 404-page`), then deploy that version at 100%.
+
+Unchanged files are not re-uploaded, so a one-post change is small. The Worker stays assets-only, as today.
+
+**Token scope:** an account API token with exactly **Workers Scripts: Edit** on the one account, ideally restricted to the server's egress IP if it is stable. Custom domains are already attached to the Worker `cyberchief`, so no zone or DNS permission is needed. The provider refuses to act on any script name other than the one bound at save time, and checks that the script exists before the first deploy (it never creates a Worker or a route). Cloudflare cannot scope a token to one Worker today; this residual breadth (the token could edit other Workers in that account) is stated in the console. A dedicated Cloudflare account per public site removes it, and is the documented hardening option.
+
+**Entering the token, click not command:** the admin console (Manage server, or the Sites page) gets "Public website" per site: provider picker (Cloudflare first), account ID, Worker name, public address, and a token field. The plugin seals the token to the site's publisher key with the existing `sealFor` (ECDH P-256, HKDF, AES-GCM in `packages/signed-intent/src/admin-intent.js`), the same way invite claims are sealed to a device today, inside a ring-signed admin intent. The node relays the sealed blob; only the publisher opens it. The publisher stores it in `<publisherHome>/sites/<slug>/deploy/` (0600, own uid), verifies it with one read-only call (token verify plus script settings GET), and reports only "connected", the account and the script. The console's token field links to Cloudflare's token page with the permission pre-described. A guided "Create token" link with a pre-filled template is fine; the owner never opens a terminal.
+
+The admin connects the public website, not the site owner. Deploys happen only on owner-approved commits, so this does not give the admin publish authority (the admin still cannot change content).
+
+### 3. Trigger and ordering
+
+New job states after the existing `pushed`, for sites whose publication is `public-site` (a new value beside `private-site`):
+
+```text
+approved -> pushed -> rendering-private -> private-live
+                   -> rendering-public -> public-artifact-ready
+                   -> deploying-public -> public-deployed -> verifying-public -> public-live
+```
+
+- The node renders both builds from the exact pushed commit (the `private-site` provider already refuses a build whose `manifest.source.head` differs). The public artifact is written to a handoff directory the publisher can read (the same private-inode handoff pattern as the renderer output), with a manifest: commit, renderer digest, file list with SHA-256, artifact digest.
+- The node asks the publisher over the publication socket: `deploy-public <jobId>` (fits the 1 KiB frame). The publisher re-reads the job evidence itself, checks that the commit equals what it pushed for an approved job, re-hashes the artifact, runs the leak checks below, then calls the provider.
+- **Live check:** the publisher (or the node, through the existing `confirmLivePage` with `live.baseUrl` = the public address) fetches each changed page from `https://cyberchief.me/...` and compares bytes with the artifact. `live-confirm.js` already does this for GitHub Pages.
+
+**Failure handling:**
+
+- Private and public are independent after the push. A public failure never undoes the private site or the commit. The job ends `public-deploy-failed` with a reason code.
+- Retries: network and 5xx/429 errors retry with backoff, at most 3 attempts in 10 minutes, then stop and show "Public website not updated" with a Retry button. 401/403 never retry; they mark the connection "needs a new token".
+- A later approved commit supersedes a pending public deploy: deploy only the newest pushed commit (the full manifest is always the whole site, so skipping intermediate commits loses nothing).
+- One deploy at a time per site, with a durable lease (reuse `render-lease.js` semantics).
+
+**What is live:** the publisher records `public-state.json` per site: live commit, version ID, artifact digest, deployed and confirmed times, previous version ID. The Sites page and the plugin show nothing when the public site matches the latest approved commit (quiet indicators), and one native-looking mark when it lags or failed, with details on demand.
+
+**Rollback:** Cloudflare keeps every version; the provider records the previous version ID before each deploy. "Restore previous public version" in the console re-activates it without re-uploading. Rolling the content back is a separate, normal approved revert commit; rollback of the public website is an emergency lever only, and the state then shows "public site is behind the notes" until the next deploy.
+
+### 4. What must never go public
+
+Enforced in the publisher before upload, as a refusal (not a warning), with a reason code:
+
+1. **Only projected content.** The public render gets the same verified projection as the private site: `publish.yml` default-deny, `exclude_when` (default `[draft, sample]`). Private notes outside `publish.yml` never reach the renderer.
+2. **Starter policy is explicit, not an accident.** cyberchief.me intentionally shows starter posts. Today 17 Cyberchief notes are `sample: true`, including About and Contact, and the current public upload was built from the raw vault, not the projection. Under this design those pages would disappear on the first automatic deploy. The fix is an explicit owner choice in the vault: `exclude_when: [draft]` in Cyberchief's `publish.yml`, an approved change like any other. The public renderer shows the existing "Sample" pill. The design keeps `[draft, sample]` as the default for every other site.
+3. **No owner or private addresses.** After the public build the publisher scans every text file and refuses the artifact if it contains: `127.0.0.1`, `localhost`, any RFC 1918, CGNAT (100.64/10) or link-local address, `.ts.net` or other configured tailnet suffixes, the owner origin, the node's port block, `cb_owner_` or `cb_setup_` cookie names, `data-cb-node`, `*.provenance.json`, or `CYBERBASER_` strings. The list is a per-install policy in the admin console with these built-in defaults.
+4. **No unexpected file types or paths.** Only files with known web extensions; no dotfiles (except a renderer-declared allowlist such as `.well-known/`), no `.md` source, no files over a size cap; total file count and bytes capped (Cloudflare's own limits: 20,000 files, 25 MiB per file on the free plan).
+5. **Base address check.** The artifact's canonical links must point at the configured public address (`https://cyberchief.me/`) and nothing private.
+
+## Alternatives rejected
+
+- **Node deploys directly.** The node is the internet-facing process; giving it a deploy token widens the blast radius of any node bug. Rejected: the publisher already is the credential holder.
+- **GitHub Actions in the site repo deploys to Cloudflare.** Works for public repos, but puts a Cloudflare token in GitHub secrets, runs an unrelated build path (different renderer source, network installs) and makes "what is live" depend on a third service. Kept as a future provider ("CI runner"), not the first path.
+- **Cloudflare Pages instead of Workers static assets.** The Worker `cyberchief` with custom domains already exists; Pages would need DNS changes and another project. Pages could be a later provider.
+- **wrangler on the server.** A CLI that auto-configures from the working directory caused the 2026-11-30 incident. The REST API with an explicit target is smaller and testable.
+- **One build, used for both private and public.** The private build carries owner edit links and provenance. Stripping them after the fact is fragile. Two renders of one projection is simple and the renderer contract already supports public mode.
+- **Deploy the raw vault build (today's manual path).** Bypasses `publish.yml` and the projection leak test. Rejected.
+
+## How it generalizes
+
+The interface takes a directory of static files plus a commit and returns a version. Any static host fits behind it without changing jobs or the console:
+
+- **GitHub Pages:** a provider that pushes the artifact to a `gh-pages` branch of a dedicated repo, or uses the Pages artifact API; rollback is the previous branch commit. Its live observation already exists in `deployment/github-actions.js`.
+- **Forgejo or any S3-compatible bucket, rsync to a VPS, Netlify-like hosts:** one provider module each, same conformance suite.
+- **Self-hosted:** a provider that writes to a local served directory, swapping a symlink to a versioned folder (rollback is the previous folder).
+
+The console's provider picker lists registered providers; adding one is a PR with a module plus the conformance test, per the pluggable-controls principle.
+
+## Build plan: the minimal slice for cyberchief.me
+
+Prerequisite owner act (one approved vault change): Cyberchief `publish.yml` gets `exclude_when: [draft]` so starters stay public.
+
+| Step | Files | Tests | Size |
+| --- | --- | --- | --- |
+| Public render mode | `renderer-slot.js` (mode input, public env), `site.js` (second render into a public staging dir, manifest records both) | renderer-slot unit: public mode sets disabled provenance and no owner origin; site test: public build has no `.provenance.json` and no owner origin | ~120 lines |
+| Renderer digest pin | `config.js` (`renderer.digest`), `site.js` (verify tree digest before build) | config validation; tampered renderer refused | ~80 |
+| Per-site renderer and `public-site` publication | `sites/host.js`, `sites/registry.js`, `first-run.js` | cell config with renderer and public address validates; site 1 unchanged | ~100 |
+| Public deploy interface plus Cloudflare provider | new `publisher/public-deploy/index.js`, `providers/cloudflare-workers-assets.js` | conformance suite with a fake Cloudflare (session, buckets, version, deploy, rollback, 401, 429); manifest hash vectors | ~450 |
+| Leak gate | new `publisher/public-deploy/leak-check.js` | fixtures with each forbidden pattern refused; clean Cyberchief build accepted | ~150 |
+| Job states and publisher op | `pipeline.js`, `publisher/protocol.js`, `publisher/server.js` | job reaches `public-live`; public failure leaves `private-live` and the commit intact; restart resumes; newer commit supersedes | ~250 |
+| Credential entry | `sites/admin-console.js`, `publisher/forge-control.js` (or a sibling deploy-control socket), plugin "Public website" sheet | sealed token opens only in the publisher; node never holds it; status carries no secret | ~250 plus plugin UI |
+| Status and rollback | Sites page and plugin status, `public-state.json` | quiet when current; mark when behind; rollback restores recorded version | ~120 |
+
+Roughly 1,500 lines plus tests, two to three focused sessions. Gate: a hermetic run against a fake Cloudflare and a synthetic vault, then one real deploy of an unchanged Cyberchief build (same pages as today, compared by file hash with `site/public-cyberchief-me`) before the first content change goes out automatically.
+
+## Built 2026-11-30
+
+The minimal slice exists in code, proven with fakes only (no Cloudflare call, no network). An independent review returned "do not ship"; every finding was fixed the same day, choosing the safer option where a design choice was needed.
+
+- **The publisher builds the public site itself.** It takes a job ID only. It requires a completed job under the public website policy, with push evidence that carries its own signed receipt for that commit, remote and branch, and the commit must be the head of the branch in its own mirror. It reads the commit's tree from that mirror into its own scratch, projects it with `publish.yml`, and renders it in public mode (no provenance, public edit links, no owner origin) with the pinned renderer under render isolation, as its own account. The node never renders, holds or uploads the public build.
+- **One snapshot.** The rendered output is read once, descriptor-relative and without following links, into memory. Those exact bytes are leak-checked, hashed, uploaded and compared on the live check; nothing is reopened from disk.
+- **Renderer pin.** `renderer.digest` (`sha256:` over the whole installed renderer tree, links by their text, the build cache excluded) is checked before every owner or public build.
+- **Interface, conformance, provider.** `publisher/public-deploy/index.js` (status, saveCredential, describeTarget, deploy, current, rollback, reconcile, disconnect), `test/public-deploy-conformance.js` (any provider plus a fake of its host), and `providers/cloudflare-workers-assets.js` (direct upload as documented, versions, deployments; no wrangler). The upload must end with Cloudflare's completion token, or no version is made.
+- **Journaled history.** Before every activation, `public-state.json` records the version that was live and the one about to go live. A lost answer or a crash is settled against Cloudflare (`reconcile`, also on publisher start), so the previous version is never lost, including when the live check fails.
+- **Exact restore.** "Restore previous version" is a ring-signed request naming the target, the version that must be live now and the version to restore; the gatekeeper compares all three with Cloudflare and its record before activating.
+- **Queue.** One deploy runs per site. A request that arrives meanwhile is kept on disk (`queue.json`, newest wins) and run next; the commit is checked against the mirror head again just before activation, so an older job is superseded and never activated over a newer one.
+- **Leak check** on the snapshot (built-in policy; see below).
+- **Credential entry.** Manage server's Public website view seals the token on the device. Site 1's gatekeeper, which the device already trusts, signs a certificate naming the added site's gatekeeper key (the publisher process reads it from that gatekeeper's own state, never from the node). The device requires that certificate, requires the sealing key to be signed by the certified key, and pins the key per site on the device: a different key later is refused before anything is sealed. The gatekeeper re-admits the ring-signed request against site 1's ring and opens the token.
+
+A second independent review also returned "do not ship". Its findings were fixed the same day:
+
+- **The public renderer cannot read what the publisher holds.** A public build always runs with Landlock read confinement, mandatory and fail-closed (the launcher refuses to start without it): the renderer reads only its own workspace (where its projection and its copy of the package are), its output, the system directories and the application code. A test in the two-account harness runs a hostile build script as the publisher's account: it cannot read the deploy credential, the gatekeeper seed, the renderer pin or list the publisher's home; the same script without forced confinement can, so the denial is the confinement's doing.
+- **The renderer pin is the publisher's, and it is checked where it runs.** The public renderer is named by `renderer-pin.json` in the publisher's own state for that site (one private file of its account, written by the administrator's "Add renderer", not built yet), never by node config. A public build without a pin is refused. The installed tree is checked against the pin, and so is the disposable copy that actually executes.
+- **Public eligibility is publisher-held.** When the publisher itself pushes a job's commit (or a page bundle) while the public website is connected, it records a push authorization in its own state: job, commit, its own policy revision and the connected target. A deploy needs that record under the current policy and target. A commit pushed while the site was private, or before a reconnect to another Worker, never becomes a first public upload; the administrator's signed "Publish current version" (`public-deploy-redeploy`, naming the target and the head commit) is the explicit way to publish the current head, for example the first upload of cyberchief.me.
+- **A restore stays in force.** (Since the third review: by restore epoch, see below.) Approvals made before a restore never go live; only a commit pushed after it, or the administrator's redeploy, does.
+- **Queue.** Admission is serialized and checks the job first (evidence, authorization, mirror head), so an invalid request is refused and never displaces waiting work. The waiting job is written with a unique temporary file and synced. Running work is claimed by moving it aside and removed only after it finished, so a newer request is never deleted by the claim and a restart reruns claimed work.
+- **Journal.** Every state write syncs the directory. Reconciliation finalizes only when the live version is the intended one and clears only when it is the one recorded before; split traffic or any other version is refused as ambiguous and the journal is kept.
+- **Retries.** After every backoff the live version is read again: a lost answer found live completes the step, and any other change stops the attempt.
+- **Capacity.** The publisher container has 256 MiB. The public site is read into memory under a 48 MiB budget enforced while reading, with a plain refusal naming the budget.
+- **Leak check.** HTML and SVG are tokenized (a minimal tokenizer, no new dependency): URL-bearing attributes are decoded as a browser decodes them (numeric and named character references; an unknown named reference in such an attribute is refused), inline `style` attributes and style sheets are parsed for `url()`, `image-set()` and `@import` with CSS escapes decoded, and prose (including code samples and comments) is never treated as an address. File metadata is read by structure: JPEG segments, PNG chunks (text chunks other than `Software`), WebP chunks, and PDF `/Author` in literal, hex and `#`-escaped forms, also inside Flate-compressed streams.
+
+A third review confirmed the journal, Landlock and pin fixes and narrowed to five items, fixed the same day:
+
+- **No reads across sites.** Under private reads the launcher no longer grants the whole application root. It grants only the named immutable runtime directories (`apps`, `packages`, `renderers`, `vendor`, `libexec`, `bin`, `node_modules`; a link or file in their place is never granted), plus up to four input trees the caller names (this site's projection when it is outside the workspace). `.workspace`, which holds every site's job records, is never granted, nor is any ancestor. The two-account harness now keeps the job store under the application root, beside another site's record, and the hostile renderer can read neither; a control build without forced confinement can read both. The node's own private-read builds name their projection the same way.
+- **Authority is checked where it counts.** A restore increments a restore epoch before it activates anything, and every push authorization carries the epoch it was made in: a restore withdraws all earlier approvals at once (this replaces the withdrawn-commit ancestry check). Under the deployment lock, at the start of a deploy, before the upload, before activation and after every backoff, the publisher re-reads the authorization (exact provider, account, Worker and address it named, current epoch) and the mirror head. A restore or a reconnect that lands during the build aborts the deploy. Only a fresh signed redeploy for that exact target and commit overrides a restore.
+- **No stranded work.** One lock covers admission, claiming and the drainer going idle. Every admitted job, the first included, is written to `queue.json` before admission answers, and a drainer is guaranteed to run; the drainer can only go idle after finding no work under the lock. Running work stays claimed until it finished. A restart runs every claimed and waiting job, and the node, on restart, asks again for every completed job whose public record is not final (oldest first; the publisher answers older ones "superseded"). Admission answers with the job's own outcome. Interleavings are tested with injected pauses.
+- **Robust parsing.** Image parsers use unsigned sizes, require forward progress and cap their steps. A PDF stream that cannot be inspected (a Flate stream that does not inflate, another filter, a filter chain, encryption, an unterminated stream) fails the check; embedded JPEGs are checked as JPEGs. URL and CSS scanning are single linear passes (no backtracking regular expressions over page content), raw-text elements are found with one forward search, and pathological inputs of about 1 MB finish well within two seconds in tests.
+- **Memory, measured.** A real public render of the Cyberchief site (its pinned Quartz renderer, 108 output files, 3.4 MiB) peaked at about 612 to 645 MiB of anonymous memory for the whole build (publisher plus renderer) and about 1.15 GiB including page cache, in four runs. Hashing the 470 MB renderer package now streams through one buffer (publisher RSS 130 MiB instead of about 500). The TrueNAS publisher limit is raised from 256 MiB to 1280 MiB. The 48 MiB snapshot budget stays.
+
+A fourth review returned "ship after fixes" and confirmed the renderer read grant. Its four findings were fixed the same day:
+
+- **One durable restore generation per site.** The publisher keeps `generation.json` beside, not inside, its deploy state: a monotonic counter that a restore increments before it activates anything, and that nothing else touches. A disconnect, a reconnect to the same or another Worker, or a fresh `public-state.json` never resets it (the earlier restore epoch lived in `public-state.json`, which a reconnect reset). Every push authorization records the generation it was made in and only counts at that generation, so a reconnect after a restore cannot revive withdrawn approvals.
+- **A signed redeploy names the generation too.** The gatekeeper shows its generation in Public website; "Publish current version" signs the target, the commit and that generation (`public-deploy-redeploy` gained `generation`). The generation is checked before the build and, under the deployment lock, before the upload and before every activation attempt: a restore during the redeploy's build aborts it, and a redeploy signed before a restore is refused.
+- **Queue faults keep work.** A queue file that is absent is no work; any other read error is an I/O fault that keeps the file and stops the drainer, which is restarted after a short delay with every waiter still pending, so the job runs and its waiter is answered once the fault clears. A file that reads but is not a valid entry is moved aside (kept, never deleted) so it cannot block the queue. Acknowledgement failures are faults too, not ignored. After a restart the node pages through every completed job with an unfinished public record, not only the newest twenty.
+- **Leak check.** A PDF stream's `/Filter` must be a direct name or an array of names from the known list, with `#` escapes decoded; an indirect reference, an unknown name, or a dictionary that cannot be found within 64 KiB before the stream fails the check. The URL scanner keeps bracketed IPv6 hosts (zone IDs included), and a bracketed host the URL parser rejects is judged by its address text, so private IPv6 addresses in CSS and JS are refused.
+
+A fifth review returned "ship after fixes" and confirmed the reconnect fix. Its items were fixed the same day:
+
+- **The gatekeeper, not the node, names what a redeploy may publish.** "Publish current version" now starts with a challenge the site's gatekeeper issues: one use, five minutes, naming the site, the target, the head commit and the current restore generation, signed with the gatekeeper's key. The node relays it with site 1's certificate for that key. The device verifies the certificate against site 1's gatekeeper, requires the key to match its pin, verifies the challenge's signature, and only then signs exactly what the challenge names (`public-deploy-redeploy` gained `challenge`). The gatekeeper consumes the challenge once, refuses it if anything differs, and refuses it if the generation moved since it was issued. A challenge with a raised generation or a forged signature is refused by the device before it signs; one issued before a restore is refused by the gatekeeper.
+- **Generation file.** Generation 0 is written when a site's public website state is first created. If the counter later disappears while other state exists, every operation fails closed (`publisher-unsafe-deploy-state`) instead of starting over at 0; restoring the file from a backup is an administrator act.
+- **Quarantined queue entries are faults.** When a corrupt queue entry is set aside, every waiter not belonging to a valid waiting or claimed job is answered with `deploy-queue-corrupt`, the set-aside files show in status (`queueFaults`, and a mark in Manage server), and the publisher reconciles waiting work against the node's durable job records: every completed job whose public record is not final is admitted again (newest wins).
+- **Leak check.** PDF stream dictionaries are found by one linear token pass (strings with nesting and escapes, hex strings, comments, nested dictionaries) to the real object boundary, and the `/Filter` value is read at the dictionary's top level as tokens. A stream without a dictionary, an unterminated string or dictionary, or a filter that is an indirect reference, a dictionary or an unknown name fails the check. URL scanning parses the whole authority, `userinfo@` and a bracketed IPv6 host included, in CSS and JS.
+
+A sixth review confirmed the challenge and generation-file fixes. Its remaining items were fixed the same day:
+
+- **Verify, show, then tap.** "Publish current version…" first fetches and verifies the certified challenge (no signature yet) and shows the site, Worker, address and version (short commit plus its subject line from the publisher's mirror, which the challenge now carries). Only the tap on Publish or Check only signs exactly that challenge. If it expired, or the version moved on and the gatekeeper refuses it, the view fetches the current one and asks again. The plugin core splits this into `prepareRedeploy` and `confirmRedeploy`.
+- **Expected artifact digest.** A redeploy may sign `expectArtifactDigest`. The publisher then builds and uploads the version but activates it only if the staged site's digest equals that value; otherwise it answers `artifact-mismatch` with the staged digest, the file list (up to 200 entries; the digest covers all) and the staged version ID, and the live version stays untouched. The same intent with `dryRun: true` builds, leak-checks and reports the digest and file list without uploading anything (one signed challenge each; a check and a digest cannot be combined).
+- **One digest, everywhere.** `"sha256:" + hex(SHA-256(for each file sorted by the UTF-8 bytes of its path: path + "\0" + hex(SHA-256(bytes)) + "\n"))`, paths relative and `/`-separated. The size is no longer part of it. `digestPublicDirectory(directory)` (exported from `apps/owner-alpha/src/public-artifact.js`, CLI `bun apps/owner-alpha/bin/public-artifact-digest.js <directory> [--files]`) computes it for a folder on disk, dotfiles included, links refused. The current manual cyberchief.me upload gives `sha256:2bb756f0d00624d1ae3b603532c694bd6045102486be06b8512450fc5935b33b` over 106 files.
+- **Queue notices.** The job being run keeps its own answer: a quarantine notice never reaches it, and the drainer answers it before it can be notified of anything else.
+- **Leak check.** PDFs are read by one token-aware reader that builds every object (dictionaries as maps, references, arrays) and attaches each stream to the dictionary of its own object; /Author is looked for in every dictionary, nested ones and decoded object streams included, and each stream's /Filter is read from its own dictionary value. Anything unresolved is refused. URL scanning reads each authority twice: by RFC 3986 (userinfo with sub-delims, IP-literals, port), so a valid authority is never cut short, and as code delimits it, so `url(http://10.0.0.1)` is still read as host `10.0.0.1`; both readings are checked.
+
+A seventh review returned "ship after fixes". Its small fixes:
+
+- **The expected digest is compared before any request to Cloudflare.** A mismatch now creates no upload session and no version (a Worker version can be reachable on its own preview address as soon as it exists); the answer is `artifact-mismatch` with the digest and file list, as Check only reports them. A test asserts that a mismatch makes zero requests to the host.
+- **Preview addresses off; workers.dev reported.** On connect and before each upload, the publisher reads the Worker's subdomain settings (`GET .../workers/scripts/:script/subdomain`). If preview URLs are on, it turns them off (`POST` the same endpoint with `previews_enabled: false`, keeping `enabled` as it was), which Cloudflare's API documents as allowed for a Workers Scripts Edit (Workers Scripts Write) token. It leaves workers.dev itself as it is, because turning it off changes how the site is reached, and reports it as the status warning `workers-dev-enabled`; Manage server shows "Public website reachable at another address". Settings that cannot be read, or previews that cannot be turned off, are warnings too (`preview-urls-unknown`, `workers-dev-unknown`, `preview-urls-enabled`), never assumed safe. Turning workers.dev off for cyberchief.me is a one-time owner/admin choice in Cloudflare.
+- **Confirmation.** The confirmation shows the site slug the certified challenge names, not the node's label, and a refresh after an expired or superseded challenge keeps the typed expected digest, so a retry is never unpinned by accident. (The Obsidian view has no automated UI harness; the plugin core it calls is tested.)
+- **Leak check.** The PDF reader caps the objects built per file (200,000 dictionaries and arrays, across decoded object streams) and the bytes inflated per file (32 MiB in total), and treats NUL as whitespace, as the PDF specification does. The URL scanner also reads the host up to the first sub-delimiter after the userinfo, so `'http://a,b@10.0.0.1'` is read with host `10.0.0.1`.
+
+The eighth review cleared a careful first real deploy after three small items: subdomain settings count only as explicit booleans (a missing or malformed `previews_enabled` or `enabled` is unknown, never "off"; previews are only turned off when the workers.dev setting is known, so it is kept exactly; and the POST answer must state previews off and workers.dev as it was, else `preview-urls-unknown` or `workers-dev-changed`); the confirmation title uses the certified slug; and the queue quarantine test waits for the recovering drainer to go idle before cleanup.
+
+Where the code differs from the design above:
+
+- **The publisher renders, not the node** (review blocker). This replaces "the node renders both builds". The node still renders the private site. Consequences: the renderer package must be installed for the publisher's account (the renderer directory check requires its owner) with its pin file, the publisher image needs the render launcher at `libexec/render-offline` and Landlock ABI 6, and the server-wide render lease does not cover publisher builds yet.
+- **Read confinement instead of a separate renderer account.** The safer of the two options the review offered that fits the image without new accounts: Landlock read confinement, mandatory for public builds and fail-closed. The renderer still runs as the publisher's uid; ptrace and procfs access across the boundary are denied by Landlock. The application code directory stays readable (it holds no secrets); the job store under it is readable too (it holds signatures, not secrets).
+- **Memory.** The publisher container's limit is raised to 1280 MiB from a measured Cyberchief render (see below). A much larger site needs a fresh measurement before it is made public.
+- **Restores withdraw by generation, not by commit ancestry.** Safer: a restore withdraws every earlier approval, including ones for newer commits that were approved but not yet live. The generation is per site and outlives credentials.
+- **A corrupt queue entry is set aside, not run.** Its job is not lost silently: the file is kept for inspection, and the node's restart scan asks for that job again.
+- **Page bundles** are authorized by commit (their job is created by the node after the push), edits by job and commit.
+- **Public states are a per-job public record, not job states.** `deploying-public`, `public-queued`, `public-live`, `public-deploy-failed` and `superseded` live in `jobs/<id>/results/public-deploy.json`; the job stays `completed`.
+- **The switch is config, not a new publication value.** `publicSite: { provider }` beside `private-site`, in the policy revision. Both the node's and the publisher's config copies need it.
+- **Leak policy.** Addresses are checked where a page uses them (URL-bearing HTML attributes, inline script and style, CSS, JS, SVG, web manifests), not in prose, so a post that says "localhost" or "192.168.1.1" is published. Search indexes and feeds (JSON, XML, text) are checked for owner markers and origins only, because they carry page prose. Private IPv6, `.local`, `.internal`, `.home.arpa` and `.ts.net` are refused hosts. Paths are checked as given and percent-decoded. Image and PDF metadata (EXIF, XMP, PDF `/Author`) is refused rather than stripped, because stripping would change bytes the owner approved; the owner removes it at the source.
+- **Asset hashes** are SHA-256 over the base64 text and extension, truncated to 32 hex, as in Cloudflare's documented SDK example; wrangler uses BLAKE3, so the first automatic deploy re-uploads every file once.
+- **Token** is an account-owned API token (Workers Scripts: Edit), verified at the account token endpoint; the console links to Cloudflare's account-owned token guide.
+- **Gatekeeper key changes need a deliberate reset.** A replaced added-site gatekeeper is refused by every device that pinned the old key; clearing a pin is not built (today: the device's local storage key `cyberbaser-gatekeeper-pins`).
+- **Not built yet:** "Add renderer" (package install by digest) in the console, a Sites page switch for `publicSite`, a Retry button (a restart retries), per-install leak policy in the console, and the browser Sites page view of public status.
+
+## Open owner decisions
+
+- Should starter posts stay public on cyberchief.me (set `exclude_when: [draft]`), or should automatic publishing hide them until he rewrites them?
+- Who installs the Cyberchief renderer package and connects the Cloudflare token: the admin (you) only, or also the site owner?
+- Is a token that can edit every Worker in your Cloudflare account acceptable, or should cyberchief.me move to its own Cloudflare account?

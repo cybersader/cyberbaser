@@ -13,6 +13,7 @@ import {
 } from '../bin/publication-rehearsal-fixture.js';
 import { rehearsalOptions } from '../bin/publication-rehearsal.js';
 import { safeCheckpoints, safeDirectiveCounts, installCspCounter, colourlessScope, observeRestoration, checkpointFailureClass, recordRehearsalOwnership } from './publication-rehearsal-harness.js';
+import { expectRejectedToThrow } from './async-assert.js';
 
 const owned = [];
 afterEach(async () => { await Promise.all(owned.splice(0).map((fixture) => fixture.cleanup())); });
@@ -90,8 +91,8 @@ test('full-page variations use real preparation, labelled fallback and fixture-o
         expect(previous).toContain(variation === 'table' ? '| Hand tools | 12 |' : '```text');
         expect(html).toContain('<summary>Pinned repository version</summary>');
         expect(html).toContain('<summary>Exact source and review details</summary>');
-        expect(html).toContain('Pinned repository version · exact source');
-        expect(html).toContain('Entire proposed version · exact source');
+        expect(html).toContain('Pinned repository version: exact source');
+        expect(html).toContain('Entire proposed version: exact source');
       }
       if (variation === 'sourceOnly') expect(html).toContain('Source/formatting changed');
       if (variation === 'removedBlock') expect(html).toContain('publication-deleted-block');
@@ -108,7 +109,7 @@ test('cleanup stops only owned fixture servers, removes only its captured temp r
   const root = fixture.root;
   await fixture.cleanup(); await fixture.cleanup();
   expect(server.calls.map((item) => item.stops)).toEqual([1, 1]); expect(existsSync(root)).toBe(false);
-  await expect(fixture.readLocalHead()).rejects.toThrow('rehearsal Git containment refused');
+  await expectRejectedToThrow(fixture.readLocalHead(), 'rehearsal Git containment refused');
   expect(() => fixture.advanceSourceVersion()).toThrow('synthetic source closed');
 });
 
@@ -116,10 +117,10 @@ test('startup failure cleans its own new temp directory and closes a partially s
   const prefix = 'owner-publication-rehearsal-';
   const before = new Set((await readdir(os.tmpdir())).filter((name) => name.startsWith(prefix)));
   let calls = 0; let stops = 0;
-  await expect(createPublicationRehearsal({ port: 46331, serve: () => {
+  await expectRejectedToThrow(createPublicationRehearsal({ port: 46331, serve: () => {
     calls += 1; if (calls === 2) throw new Error('synthetic-reader-bind-refused');
     return { stop() { stops += 1; } };
-  } })).rejects.toThrow('synthetic-reader-bind-refused');
+  } }), 'synthetic-reader-bind-refused');
   expect(stops).toBe(1);
   const added = (await readdir(os.tmpdir())).filter((name) => name.startsWith(prefix) && !before.has(name)); expect(added).toEqual([]);
 });
@@ -129,7 +130,7 @@ test('launcher options validate bounded loopback ports without opening any brows
   expect(rehearsalOptions({ CYBERBASER_PUBLICATION_REHEARSAL_PORT: '46400', CYBERBASER_PUBLICATION_REHEARSAL_NO_OPEN: '1' })).toEqual({ port: 46400, openBrowser: false });
   for (const port of ['0', '1023', '65535', '12.5', 'not-a-number']) expect(() => rehearsalOptions({ CYBERBASER_PUBLICATION_REHEARSAL_PORT: port })).toThrow();
   expect(() => rehearsalOptions({ CYBERBASER_PUBLICATION_REHEARSAL_NO_OPEN: 'yes' })).toThrow();
-  await expect(createPublicationRehearsal({ port: 0 })).rejects.toThrow('rehearsal port');
+  await expectRejectedToThrow(createPublicationRehearsal({ port: 0 }), 'rehearsal port');
 });
 
 test('human launcher uses the native window viewport while retaining isolated sign-in containment', async () => {

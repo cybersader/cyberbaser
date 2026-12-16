@@ -31,7 +31,7 @@ for dir in \
   packages/ofm packages/publish packages/trust packages/projection \
   packages/proposal packages/forgejo-intake packages/proposal-queue \
   packages/proposal-review packages/ledger packages/account-free-intake \
-  apps/account-free-intake apps/owner-alpha \
+  apps/account-free-intake apps/obsidian-cyberbaser apps/owner-alpha \
   spikes/federation-fixture spikes/iroh-proposal-transfer; do
   bun install --cwd "$dir" --frozen-lockfile >/dev/null
 done
