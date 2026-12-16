@@ -75,6 +75,9 @@ docs/.playwright-mcp/
 .claude/scheduled_tasks.lock
 .claude/*.lock
 
+# Owner- or machine-specific agent notes (see CLAUDE.md, Local notes)
+CLAUDE.local.md
+
 # Local starter preview output
 /starter-output/
 /.starter-work.*/
