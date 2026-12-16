@@ -10,7 +10,7 @@
 set -eu
 if [ "${CYBERBASER_TWO_UID:-}" != 1 ]; then
   export CYBERBASER_TWO_UID=1
-  exec unshare --user --map-auto --map-root-user --mount --net -- "$0" "$@"
+  exec unshare --user --map-auto --map-root-user --mount --net -- sh "$0" "$@"
 fi
 umask 022
 repo="$1"; bun="$2"; launcher_source="$3"
