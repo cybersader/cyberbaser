@@ -136,12 +136,19 @@ async function view(handler, cookie, pathname) {
 const refused = { code: 'proposal-submission-refused', message: 'proposal submission was refused', details: {} };
 const unauthorized = { code: 'invalid-session', message: 'a verified owner session is required', details: {} };
 
+// Avoid Bun 1.3.11's synchronous `.rejects` event-loop re-entry while sockets close.
+async function expectRejected(promise, expected) {
+  try { await promise; }
+  catch (error) { expect(error).toMatchObject(expected); return; }
+  throw new Error('expected rejection');
+}
+
 test('signed agent enters the same inbox with escaped identity; only the owner can approve and no source changes', async () => {
   const f = await setup();
   const agent = key('agent-key-0123456789', { id: 'agent-"<verified>', label: '<b>Draft agent</b>' });
   const { commands, owner, issue } = f.clientFor(agent);
   const artifact = proposal(f.revision);
-  await expect(commands.submitProposal(artifact, owner)).rejects.toMatchObject(unauthorized);
+  await expectRejected(commands.submitProposal(artifact, owner), unauthorized);
   const receipt = await issue(agent, 'submitProposal', artifact);
   expect(receipt).toEqual({ queueId: expect.stringMatching(/^Q-/u), acceptedAt: AT, baseBound: true });
   const submitter = { ...agent.entry.actor, keyId: agent.entry.keyId };
@@ -224,13 +231,13 @@ test('proposal grants do not reveal queue, own decisions or publication and cann
     for (const command of ['listProposals', 'readProposal', 'recordDecision', 'readDecision', 'applyProposal',
       'readPublicationStatus', 'readPublicationReceipt', 'readPublicationCurrent', 'readPublicationReview', 'preparePublication', 'publish',
       'readPageSource', 'readJob', 'openRawEdit', 'saveRawEdit', 'stageOwnerDirect', 'inspectOwnerDirect', 'saveOwnerDirect', 'requireGrant']) {
-      await expect(issue(actor, command, { queueId })).rejects.toMatchObject(unauthorized);
+      await expectRejected(issue(actor, command, { queueId }), unauthorized);
     }
   }
-  await expect(issue(noGrant, 'submitProposal', artifact)).rejects.toMatchObject(unauthorized);
-  await expect(issue(agent, 'submitProposal', proposal(f.revision, { identityClaim: {
+  await expectRejected(issue(noGrant, 'submitProposal', artifact), unauthorized);
+  await expectRejected(issue(agent, 'submitProposal', proposal(f.revision, { identityClaim: {
     type: 'agent', issuer: 'https://issuer.example/', subject: 'another-agent',
-  } }))).rejects.toMatchObject(refused);
+  } })), refused);
   const matching = proposal(f.revision, { id: 'owner-device-proposal', identityClaim: {
     type: 'human', issuer: 'https://issuer.example/', subject: device.entry.actor.id,
   } });
@@ -262,7 +269,7 @@ test('stale, wrong digest, unselected or unknown paths and invalid operations sh
     }] }] } },
     { path: SOURCE_PATH, editedText: 'unbounded editing is not the command contract' },
   ]) {
-    await expect(issue(agent, 'submitProposal', artifact)).rejects.toMatchObject(refused);
+    await expectRejected(issue(agent, 'submitProposal', artifact), refused);
     expect(f.intake.stats().pendingEntries).toBe(0);
   }
 }, 20_000);
@@ -283,7 +290,7 @@ test('same key and bytes replay create-once, another key or proposal is separate
   expect(otherKey.queueId).not.toBe(first.queueId);
   await f.setSiteHead('a'.repeat(40));
   expect(await submit(alice, artifact)).toEqual(first);
-  await expect(submit(alice, proposal(f.revision, { id: 'stale-site' }))).rejects.toMatchObject(refused);
+  await expectRejected(submit(alice, proposal(f.revision, { id: 'stale-site' })), refused);
   expect(f.intake.stats().pendingEntries).toBe(3);
 }, 20_000);
 
@@ -293,10 +300,10 @@ test('per-key attempts charge refusals and replays, recover on the window bounda
   const two = key('two');
   const { issue } = f.clientFor(one, two);
   const artifact = proposal(f.revision);
-  await expect(issue(one, 'submitProposal', {})).rejects.toMatchObject(refused);
+  await expectRejected(issue(one, 'submitProposal', {}), refused);
   const receipt = await issue(one, 'submitProposal', artifact);
   for (let n = 2; n < PROPOSAL_BUDGET.attempts; n += 1) expect(await issue(one, 'submitProposal', artifact)).toEqual(receipt);
-  await expect(issue(one, 'submitProposal', artifact)).rejects.toMatchObject({ code: 'proposal-budget-exhausted' });
+  await expectRejected(issue(one, 'submitProposal', artifact), { code: 'proposal-budget-exhausted' });
   expect((await issue(two, 'submitProposal', artifact)).queueId).not.toBe(receipt.queueId);
   f.advance(PROPOSAL_BUDGET.windowMs);
   expect(await issue(one, 'submitProposal', artifact)).toEqual(receipt);
@@ -315,7 +322,7 @@ test('canonical bytes have a separate per-key window cap', async () => {
   const proposalsPerVolume = Math.floor(PROPOSAL_BUDGET.bytes / Buffer.byteLength(serializeChangeSetProposal(artifact)));
   expect(proposalsPerVolume).toBeLessThan(PROPOSAL_BUDGET.attempts);
   for (let i = 0; i < proposalsPerVolume; i++) expect(await issue(actor, 'submitProposal', artifact)).toEqual(receipt);
-  await expect(issue(actor, 'submitProposal', artifact)).rejects.toMatchObject({ code: 'proposal-budget-exhausted' });
+  await expectRejected(issue(actor, 'submitProposal', artifact), { code: 'proposal-budget-exhausted' });
   expect(handoffs).toBe(proposalsPerVolume);
   f.advance(PROPOSAL_BUDGET.windowMs);
   expect(await issue(actor, 'submitProposal', artifact)).toEqual(receipt);
