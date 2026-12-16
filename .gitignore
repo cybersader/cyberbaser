@@ -77,3 +77,7 @@ docs/.playwright-mcp/
 
 # Owner- or machine-specific agent notes (see CLAUDE.md, Local notes)
 CLAUDE.local.md
+
+# Local starter preview output
+/starter-output/
+/.starter-work.*/
