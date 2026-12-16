@@ -24,7 +24,7 @@ beforeAll(async () => {
   const source = fileURLToPath(new URL('../../../deploy/owner-alpha/one-app/render-offline.c', import.meta.url));
   const result = spawnSync('cc', ['-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', source, '-o', launcher]);
   if (result.status !== 0) throw new Error(String(result.stderr || result.error));
-});
+}, 30_000);
 afterAll(() => launcherRoot && rm(launcherRoot, { recursive: true, force: true }));
 
 const configured = (setup) => createConfiguredRenderer(validateOwnerAlphaConfig(setup.config).renderer, { launcher });
