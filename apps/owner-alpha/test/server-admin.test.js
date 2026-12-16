@@ -37,6 +37,14 @@ const example = JSON.parse(await Bun.file(new URL('../owner-alpha.example.json',
 const clean = [];
 afterEach(async () => { for (const dispose of clean.splice(0).reverse()) await dispose(); });
 
+// Bun 1.3.11's native `.rejects`/`.resolves` matcher re-enters the event loop
+// synchronously (`waitForPromise`) and can segfault while Unix sockets close.
+async function expectRejected(promise, expected) {
+  try { await promise; }
+  catch (error) { expect(error).toMatchObject(expected); return; }
+  throw new Error('expected rejection');
+}
+
 function fakeRoots(base) {
   return {
     appRoot: path.join(base, 'opt/cyberbaser'), nodeHome: path.join(base, 'var/lib/cyberbaser'),
@@ -137,12 +145,12 @@ test('the administrator adds, pauses and resumes a site from the plugin, through
   expect(await admin.addSite({ label: 'Cyberchief', repository: 'cybersader/cyberchief', owner: 'Dad' }, 'tap')).toEqual({ site: 'cyberchief' });
   expect((await s.host.list()).find((site) => site.slug === 'cyberchief')).toMatchObject({ state: 'setting-up', mode: 'setup', owners: ['Dad'] });
   // The same refusals the Sites page shows, by name.
-  await expect(admin.addSite({ label: 'Cyberchief', repository: 'someone/else' }, 'tap')).rejects.toMatchObject({ code: 'site-exists' });
+  await expectRejected(admin.addSite({ label: 'Cyberchief', repository: 'someone/else' }, 'tap'), { code: 'site-exists' });
   expect(await admin.pause('cyberchief', 'tap')).toEqual({ site: 'cyberchief', state: 'paused' });
   expect((await s.host.list()).find((site) => site.slug === 'cyberchief').state).toBe('paused');
   expect(await admin.resume('cyberchief', 'tap')).toEqual({ site: 'cyberchief', state: 'ready' });
   // Site 1 is never paused from here.
-  await expect(admin.pause('site-1', 'tap')).rejects.toMatchObject({ code: 'admin-refused' });
+  await expectRejected(admin.pause('site-1', 'tap'), { code: 'admin-refused' });
 });
 
 test('a non-admin device, a site B device and a site B node are refused', async () => {
@@ -150,26 +158,26 @@ test('a non-admin device, a site B device and a site B node are refused', async 
   await s.host.addSite({ label: 'Cyberchief', repository: 'cybersader/cyberchief' });
   // Paired to site 1 but not an owner device that publishes: the generic refusal, before any console work.
   for (const who of [s.principal('agent', ['propose']), s.principal('owner-device', ['read'])]) {
-    await expect(s.commands.readServerAdmin({ sites: true }, who)).rejects.toMatchObject({ code: 'invalid-session' });
-    await expect(s.commands.readAdminChallenge({ admin: true }, who)).rejects.toMatchObject({ code: 'invalid-session' });
+    await expectRejected(s.commands.readServerAdmin({ sites: true }, who), { code: 'invalid-session' });
+    await expectRejected(s.commands.readAdminChallenge({ admin: true }, who), { code: 'invalid-session' });
   }
   // Site B's own node has no admin console at all.
-  await expect(s.commandsFor(null).readServerAdmin({ sites: true }, s.principal())).rejects.toMatchObject({ code: 'admin-unavailable' });
+  await expectRejected(s.commandsFor(null).readServerAdmin({ sites: true }, s.principal()), { code: 'admin-unavailable' });
   // A device of site B's ring: its plugin sees a different server and signs nothing.
   const siteBRing = await createFirstOwnerRing({ sites: [s.siteB.ownerKeys.publisher] });
   const siteBIdentity = { joined: true, publisher: s.siteB.ownerKeys.publisher, keyId: siteBRing.device.keyId };
   let signedBy = 0;
   const wrongServer = s.client({ ring: { identity: async () => siteBIdentity, signAdmin: async () => { signedBy += 1; return 'x'; } } });
-  await expect(wrongServer.pause('cyberchief', 'tap')).rejects.toMatchObject({ reason: 'admin-wrong-server' });
+  await expectRejected(wrongServer.pause('cyberchief', 'tap'), { reason: 'admin-wrong-server' });
   expect(signedBy).toBe(0);
   // Even when it signs for site 1 deliberately, site 1's ring does not hold its key.
   const challenge = await s.commands.readAdminChallenge({ admin: true }, s.principal());
   const intent = { v: 1, kind: 'site-pause', admin: challenge.admin, keyId: siteBRing.device.keyId, nonce: challenge.nonce,
     issuedAt: challenge.issuedAt, expiresAt: challenge.expiresAt, subject: { site: 'cyberchief' } };
-  await expect(s.commands.submitAdminRequest({ intent, signature: await signAdminIntent(siteBRing.device.privateKey, intent) }, s.principal()))
-    .rejects.toMatchObject({ code: 'admin-refused' });
+  await expectRejected(s.commands.submitAdminRequest({ intent, signature: await signAdminIntent(siteBRing.device.privateKey, intent) }, s.principal()),
+    { code: 'admin-refused' });
   // No unsigned path: a request without a signature is refused too.
-  await expect(s.commands.submitAdminRequest({ intent }, s.principal())).rejects.toMatchObject({ code: 'admin-refused' });
+  await expectRejected(s.commands.submitAdminRequest({ intent }, s.principal()), { code: 'admin-refused' });
   expect((await s.host.list()).find((site) => site.slug === 'cyberchief').state).toBe('setting-up');
 });
 
@@ -179,19 +187,19 @@ test('a replayed admin intent is refused by the node and by the added site gatek
   await s.client().pause('cyberchief', 'tap');
   const first = s.sent.find((entry) => entry.name === 'submitAdminRequest' && entry.input).input;
   await s.host.setPaused('cyberchief', false);
-  await expect(s.commands.submitAdminRequest(first, s.principal())).rejects.toMatchObject({ code: 'admin-refused' });
+  await expectRejected(s.commands.submitAdminRequest(first, s.principal()), { code: 'admin-refused' });
   expect((await s.host.list()).find((site) => site.slug === 'cyberchief').state).toBe('ready');
   // The invitation request: the gatekeeper opens a claim once per signed request.
   await s.client().inviteOwner('cyberchief', 'tap');
   const invite = s.sent.filter((entry) => entry.name === 'submitAdminRequest' && entry.input).at(-1).input;
-  await expect(s.commands.submitAdminRequest(invite, s.principal())).rejects.toMatchObject({ code: 'admin-refused' });
-  await expect(s.siteB.ownerKeys.adminClaimOpen(invite)).rejects.toMatchObject({ details: { reason: 'admin-replay' } });
+  await expectRejected(s.commands.submitAdminRequest(invite, s.principal()), { code: 'admin-refused' });
+  await expectRejected(s.siteB.ownerKeys.adminClaimOpen(invite), { details: { reason: 'admin-replay' } });
   // Signed for another site: this gatekeeper refuses it.
   const challenge = await s.commands.readAdminChallenge({ admin: true }, s.principal());
   const other = { ...invite.intent, nonce: challenge.nonce, issuedAt: challenge.issuedAt, expiresAt: challenge.expiresAt,
     subject: { ...invite.intent.subject, site: 'other-notes' } };
-  await expect(s.siteB.ownerKeys.adminClaimOpen({ intent: other, signature: await signAdminIntent(s.adminRing.device.privateKey, other) }))
-    .rejects.toMatchObject({ details: { reason: 'admin-wrong-site' } });
+  await expectRejected(s.siteB.ownerKeys.adminClaimOpen({ intent: other, signature: await signAdminIntent(s.adminRing.device.privateKey, other) }),
+    { details: { reason: 'admin-wrong-site' } });
 });
 
 test('Invite owner from the plugin returns a usable link while logging nothing; the administrator cannot publish there', async () => {
@@ -228,14 +236,14 @@ test('Invite owner from the plugin returns a usable link while logging nothing; 
   await s.siteB.ownerKeys.claimRing(owner.publicHandoff.history, mac);
   expect((await s.siteB.ownerKeys.status()).ringState).toBe('pinned');
   // Once the site has its owner, no further invitation is made.
-  await expect(s.client().inviteOwner('cyberchief', 'tap')).rejects.toMatchObject({ code: 'site-has-owner' });
+  await expectRejected(s.client().inviteOwner('cyberchief', 'tap'), { code: 'site-has-owner' });
 
   // The administrator's ring key cannot publish to the added site: an admin
   // record is no publish approval, and the admin key is not in site B's ring.
   const adminRecord = s.sent.find((entry) => entry.name === 'submitAdminRequest' && entry.input).input;
   const target = { remote: 'https://github.com/cybersader/cyberchief.git', branch: 'main' };
-  await expect(s.siteB.ownerKeys.admitPublish({ intent: adminRecord.intent, approval: { type: 'ed25519', signature: adminRecord.signature } }, target))
-    .rejects.toMatchObject({ code: 'owner-approval-invalid' });
+  await expectRejected(s.siteB.ownerKeys.admitPublish({ intent: adminRecord.intent, approval: { type: 'ed25519', signature: adminRecord.signature } }, target),
+    { code: 'owner-approval-invalid' });
   const challenge = await s.siteB.ownerKeys.challenge();
   const person = { name: 'Admin', email: 'admin@example.invalid', time: 1_800_000_000, tz: '+0000' };
   const publish = { v: 1, kind: 'publish', publisher: s.siteB.ownerKeys.publisher, keyId: s.adminRing.device.keyId, nonce: challenge.nonce,
@@ -243,8 +251,8 @@ test('Invite owner from the plugin returns a usable link while logging nothing; 
     commit: { author: person, committer: person, message: 'Edit a.md\n' },
     changes: [{ path: 'a.md', before: null, after: { mode: '100644', sha256: 'c'.repeat(64) } }] };
   const approval = await approvalFor(s.adminRing.device.privateKey, await intentDigest(publish));
-  await expect(s.siteB.ownerKeys.admitPublish({ intent: publish, approval }, target))
-    .rejects.toMatchObject({ code: 'owner-approval-invalid', details: { reason: 'unknown-key' } });
+  await expectRejected(s.siteB.ownerKeys.admitPublish({ intent: publish, approval }, target),
+    { code: 'owner-approval-invalid', details: { reason: 'unknown-key' } });
 });
 
 const claimFile = (s) => path.join(s.siteBOptions.owners.checkpointDirectory, 'first-device-claim.json');
@@ -261,11 +269,11 @@ test('Cancel invitation and a failed invitation both close the gatekeeper claim'
   // The cancelled link cannot claim the site any more.
   const link = setupFromLink(Object.fromEntries(new URL(invite.links.app).searchParams), false);
   const owner = await createFirstOwnerRing({ sites: [link.publisher] });
-  await expect(s.siteB.ownerKeys.claimRing(owner.publicHandoff.history,
-    await ringClaimMac(link.claim, link.publisher, owner.publicHandoff.fingerprint))).rejects.toMatchObject({ details: { reason: 'claim-not-open' } });
+  await expectRejected(s.siteB.ownerKeys.claimRing(owner.publicHandoff.history,
+    await ringClaimMac(link.claim, link.publisher, owner.publicHandoff.fingerprint)), { details: { reason: 'claim-not-open' } });
   // The pairing code half fails after the claim opened: the claim is closed again.
   s.failNextInvite.value = true;
-  await expect(admin.inviteOwner('cyberchief', 'tap')).rejects.toMatchObject({ code: 'admin-refused' });
+  await expectRejected(admin.inviteOwner('cyberchief', 'tap'), { code: 'admin-refused' });
   expect(await exists(claimFile(s))).toBe(false);
   // A close token or revoke for another claim closes nothing it should not.
   expect(await s.siteB.ownerKeys.adminClaimClose({ closeToken: 'a'.repeat(64) })).toEqual({ closed: false });
@@ -283,7 +291,7 @@ test('the added gatekeeper reads site 1 read only, keeps used requests across a 
   expect(await Promise.all(before.map((file) => readFile(file).catch(() => null)))).toEqual(beforeBytes);
   // A missing ring is refused without creating anything.
   const ghost = { directory: path.join(s.root, 'ghost-owners'), checkpointDirectory: path.join(s.root, 'ghost-checkpoint') };
-  await expect(readRingReadOnly(ghost)).rejects.toMatchObject({ details: { reason: 'admin-ring-unavailable' } });
+  await expectRejected(readRingReadOnly(ghost), { details: { reason: 'admin-ring-unavailable' } });
   expect(await exists(ghost.directory) || await exists(ghost.checkpointDirectory)).toBe(false);
 
   // Used requests survive a gatekeeper restart.
@@ -291,7 +299,7 @@ test('the added gatekeeper reads site 1 read only, keeps used requests across a 
   await s.siteB.close();
   const restarted = await startOwnerServices(s.siteBOptions);
   clean.push(() => restarted.close());
-  await expect(restarted.ownerKeys.adminClaimOpen(record)).rejects.toMatchObject({ details: { reason: 'admin-replay' } });
+  await expectRejected(restarted.ownerKeys.adminClaimOpen(record), { details: { reason: 'admin-replay' } });
 
   // A pending recovery the checkpoint never observed: refused, as publishing is.
   const checkpointPath = path.join(s.site1Owners.checkpointDirectory, RING_FILES.checkpoint);
@@ -307,8 +315,8 @@ test('the added gatekeeper reads site 1 read only, keeps used requests across a 
   expect((await readRingReadOnly(s.site1Owners)).state.pendingRecovery).not.toBeNull();
   const checkpoint = JSON.parse(await readFile(checkpointPath, 'utf8'));
   await writePrivate(checkpointPath, { ...checkpoint, observations: [] });
-  await expect(readRingReadOnly(s.site1Owners)).rejects.toMatchObject({ details: { reason: 'admin-ring-observation-missing' } });
-  await expect(s.site1.ownerKeys.status()).resolves.toMatchObject({ ringState: 'unavailable' });
+  await expectRejected(readRingReadOnly(s.site1Owners), { details: { reason: 'admin-ring-observation-missing' } });
+  expect(await s.site1.ownerKeys.status()).toMatchObject({ ringState: 'unavailable' });
 });
 
 test('once the owner pins, Manage server shows their key ring fingerprint for the administrator to compare', async () => {
@@ -376,13 +384,13 @@ test('the administrator connects a site\'s public website: the token is sealed t
   expect((await service.status()).connection).toBe('connected');
   expect(JSON.stringify(s.sent)).not.toContain(fake.token);
   const record = s.sent.filter((entry) => entry.name === 'submitAdminRequest' && entry.input).at(-1).input;
-  await expect(s.commands.submitAdminRequest(record, s.principal())).rejects.toMatchObject({ code: 'admin-refused' });
+  await expectRejected(s.commands.submitAdminRequest(record, s.principal()), { code: 'admin-refused' });
   const outsider = await createFirstOwnerRing({ sites: [s.site1.ownerKeys.publisher] });
   const forged = { ...record.intent, keyId: outsider.device.keyId };
-  await expect(deployRequest({ socketPath: s.siteBSocket, op: 'connect',
-    record: { intent: forged, signature: await signAdminIntent(outsider.device.privateKey, forged) } })).rejects.toMatchObject({ code: 'deploy-refused' });
+  await expectRejected(deployRequest({ socketPath: s.siteBSocket, op: 'connect',
+    record: { intent: forged, signature: await signAdminIntent(outsider.device.privateKey, forged) } }), { code: 'deploy-refused' });
   await admin.disconnectPublicWebsite('cyberchief', 'tap');
-  await expect(admin.connectPublicWebsite('cyberchief', { ...choice, token: 'W'.repeat(40) }, 'tap')).rejects.toMatchObject({ code: 'public-deploy-unauthorized' });
+  await expectRejected(admin.connectPublicWebsite('cyberchief', { ...choice, token: 'W'.repeat(40) }, 'tap'), { code: 'public-deploy-unauthorized' });
 });
 
 test('first use: a node that substitutes its own sealing key, with or without a certificate, gets nothing sealed', async () => {
@@ -391,17 +399,17 @@ test('first use: a node that substitutes its own sealing key, with or without a 
   const ring = { identity: async () => s.adminIdentity, signAdmin: (intent) => { signs += 1; return signAdminIntent(s.adminRing.device.privateKey, intent); } };
   // Self-signed substitute, keeping site 1's real certificate for the real key.
   const keepCertificate = s.client({ ring, request: substituting(s, (reply) => ({ ...reply, statement: forgedStatement(reply).statement })) });
-  await expect(keepCertificate.connectPublicWebsite('cyberchief', choice, 'tap')).rejects.toMatchObject({ reason: 'public-website-unverified' });
+  await expectRejected(keepCertificate.connectPublicWebsite('cyberchief', choice, 'tap'), { reason: 'public-website-unverified' });
   // Self-signed substitute with a matching self-made "certificate".
   const selfCertified = s.client({ ring, request: substituting(s, (reply) => {
     const forged = forgedStatement(reply);
     const certificate = { ...reply.certificate.body, publisher: forged.publisher };
     return { statement: forged.statement, certificate: { body: certificate, signature: signStatement(certificate, forged.seed) } };
   }) });
-  await expect(selfCertified.connectPublicWebsite('cyberchief', choice, 'tap')).rejects.toMatchObject({ reason: 'public-website-unverified' });
+  await expectRejected(selfCertified.connectPublicWebsite('cyberchief', choice, 'tap'), { reason: 'public-website-unverified' });
   // No certificate at all.
   const none = s.client({ ring, request: substituting(s, (reply) => ({ statement: reply.statement })) });
-  await expect(none.connectPublicWebsite('cyberchief', choice, 'tap')).rejects.toMatchObject({ reason: 'public-website-unverified' });
+  await expectRejected(none.connectPublicWebsite('cyberchief', choice, 'tap'), { reason: 'public-website-unverified' });
   expect(signs).toBe(0);
 });
 
@@ -414,14 +422,14 @@ test('reconnect: a changed gatekeeper key is refused even when site 1 certifies 
   const connected = signs;
   // The node offers a different, self-signed key on the next connect.
   const substitute = s.client({ ring, pins, request: substituting(s, (reply) => ({ ...reply, statement: forgedStatement(reply).statement })) });
-  await expect(substitute.connectPublicWebsite('cyberchief', choice, 'tap')).rejects.toMatchObject({ reason: 'public-website-unverified' });
+  await expectRejected(substitute.connectPublicWebsite('cyberchief', choice, 'tap'), { reason: 'public-website-unverified' });
   // Site 1 now certifies another key for the site (a replaced gatekeeper): this device still refuses until its pin is cleared.
   const changed = s.client({ ring, pins, request: substituting(s, (reply) => {
     const forged = forgedStatement(reply);
     const certificate = { ...reply.certificate.body, publisher: forged.publisher };
     return { statement: forged.statement, certificate: { body: certificate, signature: s.site1.ownerKeys.signStatement(certificate) } };
   }) });
-  await expect(changed.connectPublicWebsite('cyberchief', choice, 'tap')).rejects.toMatchObject({ reason: 'public-website-key-changed' });
+  await expectRejected(changed.connectPublicWebsite('cyberchief', choice, 'tap'), { reason: 'public-website-key-changed' });
   expect(signs).toBe(connected);
 });
 
@@ -435,14 +443,14 @@ test('Publish current version signs only a challenge from the certified, pinned 
   // A node that raises the generation in the challenge, keeping the real signature: refused before signing.
   const raised = s.client({ ring, pins, request: substitutingChallenge(s, (reply) => ({ ...reply,
     challenge: { ...reply.challenge, body: { ...reply.challenge.body, generation: reply.challenge.body.generation + 1 } } })) });
-  await expect(raised.publishCurrentVersion('cyberchief', 'tap')).rejects.toMatchObject({ reason: 'public-website-unverified' });
+  await expectRejected(raised.publishCurrentVersion('cyberchief', 'tap'), { reason: 'public-website-unverified' });
   // A node that forges the whole challenge with its own key: refused before signing.
   const forged = s.client({ ring, pins, request: substitutingChallenge(s, (reply) => {
     const seed = randomBytes(32);
     const body = { ...reply.challenge.body, publisher: Buffer.from(ed25519FromSeed(seed).publicKey).toString('hex'), generation: 7 };
     return { ...reply, challenge: { body, signature: signStatement(body, seed) } };
   }) });
-  await expect(forged.publishCurrentVersion('cyberchief', 'tap')).rejects.toMatchObject({ reason: 'public-website-unverified' });
+  await expectRejected(forged.publishCurrentVersion('cyberchief', 'tap'), { reason: 'public-website-unverified' });
   expect(signs).toBe(connected);
   // The genuine challenge: signed, used once.
   const reply = await s.client({ ring, pins }).publishCurrentVersion('cyberchief', 'tap');
@@ -450,14 +458,14 @@ test('Publish current version signs only a challenge from the certified, pinned 
   expect(redeploys).toEqual([{ commit: head, target: { provider: 'cloudflare-workers-assets', target: fake.target,
     publicBaseUrl: 'https://cyberchief.example/' }, generation: 0 }]);
   const record = s.sent.filter((entry) => entry.name === 'submitAdminRequest' && entry.input).at(-1).input;
-  await expect(deployRequest({ socketPath: s.siteBSocket, op: 'redeploy', record })).rejects.toMatchObject({ code: 'deploy-refused' });
+  await expectRejected(deployRequest({ socketPath: s.siteBSocket, op: 'redeploy', record }), { code: 'deploy-refused' });
   // A challenge issued before a restore is refused when it arrives after it.
   const stale = await deployRequest({ socketPath: s.siteBSocket, op: 'redeploy-challenge' });
   await service.deploy({ snapshot: [{ path: 'index.html', bytes: Buffer.from('<html>1</html>') }], commit: 'a'.repeat(40), expectedBaseUrl: choice.publicBaseUrl });
   const second = await service.deploy({ snapshot: [{ path: 'index.html', bytes: Buffer.from('<html>2</html>') }], commit: 'b'.repeat(40), expectedBaseUrl: choice.publicBaseUrl });
   await service.rollback({ target: fake.target, expectedActive: second.versionId, restore: (await service.status()).previous.versionId });
   const late = s.client({ ring, pins, request: substitutingChallenge(s, (current) => ({ ...current, challenge: stale })) });
-  await expect(late.publishCurrentVersion('cyberchief', 'tap')).rejects.toMatchObject({ code: 'public-deploy-withdrawn' });
+  await expectRejected(late.publishCurrentVersion('cyberchief', 'tap'), { code: 'public-deploy-withdrawn' });
   expect(redeploys).toHaveLength(1);
 });
 
@@ -485,19 +493,19 @@ test('Publish current version: the certified version is fetched and shown before
   // Check only, then an expected digest: both signed into exactly the prepared challenge (one use each).
   expect(await admin.confirmRedeploy(prepared, { dryRun: true }, 'tap')).toMatchObject({ state: 'checked', fileCount: 3 });
   expect(redeploys.at(-1).options).toEqual({ expectArtifactDigest: null, dryRun: true });
-  await expect(admin.confirmRedeploy(prepared, {}, 'tap')).rejects.toMatchObject({ code: 'deploy-refused' });
+  await expectRejected(admin.confirmRedeploy(prepared, {}, 'tap'), { code: 'deploy-refused' });
   const again = await admin.prepareRedeploy('cyberchief');
   await admin.confirmRedeploy(again, { expectArtifactDigest: `sha256:${'e'.repeat(64)}` }, 'tap');
   expect(redeploys.at(-1).options).toEqual({ expectArtifactDigest: `sha256:${'e'.repeat(64)}`, dryRun: false });
   // The head moves after the version was shown: the tap signs the shown commit, which is refused; prepare again.
   const shown = await admin.prepareRedeploy('cyberchief');
   branch.head = 'f'.repeat(40);
-  await expect(admin.confirmRedeploy(shown, {}, 'tap')).rejects.toMatchObject({ code: 'public-deploy-superseded' });
+  await expectRejected(admin.confirmRedeploy(shown, {}, 'tap'), { code: 'public-deploy-superseded' });
   expect((await admin.prepareRedeploy('cyberchief')).display.commit).toBe('f'.repeat(12));
   // An expired confirmation is refused before anything is signed.
   const old = await admin.prepareRedeploy('cyberchief');
   const signed = signs;
-  await expect(admin.confirmRedeploy(old, {}, 'tap', old.challenge.expiresAt + 1)).rejects.toMatchObject({ reason: 'public-redeploy-expired' });
-  await expect(admin.confirmRedeploy(old, { expectArtifactDigest: 'sha256:nope' }, 'tap')).rejects.toMatchObject({ reason: 'public-deploy-digest-invalid' });
+  await expectRejected(admin.confirmRedeploy(old, {}, 'tap', old.challenge.expiresAt + 1), { reason: 'public-redeploy-expired' });
+  await expectRejected(admin.confirmRedeploy(old, { expectArtifactDigest: 'sha256:nope' }, 'tap'), { reason: 'public-deploy-digest-invalid' });
   expect(signs).toBe(signed);
 });
