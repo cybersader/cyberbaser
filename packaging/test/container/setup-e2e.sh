@@ -145,9 +145,10 @@ browser step continue /tmp/owner.cookie | grep -q '"step":"agent"' && pass "on t
 browser pair-start /setup agent propose 'My agent' /tmp/owner.cookie > /tmp/pair.out
 PAIR_CODE=$(json_field code < /tmp/pair.out); PAIR_ID=$(json_field enrollmentId < /tmp/pair.out)
 useradd -m synthetic-agent
-systemd-run --quiet --unit=test-agent-pair --uid=synthetic-agent -E HOME=/home/synthetic-agent /opt/cyberbaser/bin/cyberbaser pair "$PAIR_CODE" --state /home/synthetic-agent/agent-pairing.json
+AGENT_HOME=$(getent passwd synthetic-agent | cut -d: -f6)
+systemd-run --quiet --unit=test-agent-pair --uid=synthetic-agent -E "HOME=$AGENT_HOME" /opt/cyberbaser/bin/cyberbaser pair "$PAIR_CODE" --state "$AGENT_HOME/agent-pairing.json"
 browser pair-confirm /setup "$PAIR_ID" /tmp/owner.cookie | grep -q '"ok":true' && pass "the agent paired after the owner compared words" || fail "agent pair confirm"
-check "the agent kept its pairing" bash -c 'for _ in $(seq 1 60); do test -s /home/synthetic-agent/agent-pairing.json && exit 0; sleep 0.5; done; exit 1'
+check "the agent kept its pairing" bash -c 'for _ in $(seq 1 60); do test -s "$1/agent-pairing.json" && exit 0; sleep 0.5; done; exit 1' _ "$AGENT_HOME"
 browser step continue /tmp/owner.cookie | tee /tmp/done.out | grep -q '"step":"done"' && pass "setup ran start to Done" || { fail "Done"; cat /tmp/done.out; }
 sleep 2
 browser devices /tmp/owner.cookie > /tmp/devices.out
