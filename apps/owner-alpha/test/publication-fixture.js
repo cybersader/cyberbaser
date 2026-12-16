@@ -134,9 +134,9 @@ export async function publicationFixture({ trust = 'trusted: [example]\n', overr
       ...(version === undefined ? {} : { version }), ...(attribution === undefined ? {} : { attribution }), text, bytesBase64: bytes.toString('base64'), byteLength: bytes.length,
       digest: `sha-256=:${createHash('sha256').update(bytes).digest('base64')}:` };
   };
-  const renderGate = deferred(); const completions = []; let renderCalls = 0;
+  const renderGate = deferred(); const renderEntered = deferred(); const completions = []; let renderCalls = 0;
   const dependencies = { assertCheckoutReady: (value) => assertCheckoutReady(value, { git }),
-    runPreApplyChecks: async () => { renderCalls += 1; return renderGate.promise; },
+    runPreApplyChecks: async () => { renderCalls += 1; renderEntered.resolve(); return renderGate.promise; },
     revalidateSource: createPublicationSourceGuard({ config, context, readNote }),
     ...(localGit ? localGitEffects(remote, actualGit) : {}), ...overrides };
   const pipeline = createSaveHandler({ config, context, projectRoot: root, dependencies });
@@ -147,7 +147,7 @@ export async function publicationFixture({ trust = 'trusted: [example]\n', overr
     ...(localGit ? { git: actualGit } : {}),
     checkoutReady: dependencies.assertCheckoutReady,
     onCompletion: (outcome) => { completions.push(outcome); } });
-  return { root, tempRoot, remote, actualGit, config, context, head, git, mapping, readNote, runtime, pipeline, dependencies, renderGate, completions,
+  return { root, tempRoot, remote, actualGit, config, context, head, git, mapping, readNote, runtime, pipeline, dependencies, renderGate, renderEntered, completions,
     prepare: () => runtime.prepare({ mappingId: MAPPING.id }),
     setSource(value = EDITED, nextVersion = 8) { text = value; version = nextVersion; },
     omitVersion() { version = undefined; },

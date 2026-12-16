@@ -244,6 +244,7 @@ test('Publish returns actual durable acceptance and normal job progress, with tr
   const data = await publicationFixture(); const app = await handler(data); const { draft } = await data.prepare();
   const accepted = await app.post('/api/publication/publish', { draftId: draft.draftId, csrf: CSRF }); expect(accepted.status).toBe(202);
   const text = await accepted.text(); privateAbsent(text); const receipt = JSON.parse(text);
+  await data.renderEntered.promise;
   const job = await app.fetch(request(receipt.statusUrl, { cookie: app.cookie })); const html = await job.text(); privateAbsent(html); expect(html).toContain('class="publication-shell publication-job"'); expect(html).toContain('<h1>Page</h1>');
   const json = await app.fetch(request(`/api/jobs/${draft.jobId}`, { cookie: app.cookie })); const safe = await json.text(); privateAbsent(safe); expect(JSON.parse(safe).origin).toEqual({ type: 'owner-publication', relativePath: MAPPING.relativePath });
   data.setSource(EDITED.replace('new', 'next'), 7); data.renderGate.resolve({ ok: true }); await data.completion;

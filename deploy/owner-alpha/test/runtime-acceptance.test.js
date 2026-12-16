@@ -224,7 +224,8 @@ async function startFixtureContainer({ name, volume, vault, config, script, port
   ]);
   await waitForHealth(name);
   const reader = await request(port + 1, '/cyberbase/');
-  expect(reader.status).toBe(200);
+  expect(reader.status).toBe(403);
+  expect(JSON.parse(reader.body)).toEqual({ error: { code: 'owner-session-required' } });
 }
 
 afterEach(async () => {
