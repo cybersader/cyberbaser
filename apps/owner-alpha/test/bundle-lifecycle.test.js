@@ -12,6 +12,7 @@ import { createSaveHandler, getOwnerAlphaJob } from '../src/pipeline.js';
 import { gitIn } from '../src/signed-publish.js';
 import { defineStoreContext, loadDurableJob, validateOwnerAlphaConfig } from '../src/index.js';
 import { createDeviceCommands } from '../src/server.js';
+import { expectRejected } from './async-assert.js';
 
 // A pushed page bundle follows the same after-push lifecycle as an edit: one
 // durable job from its push through deployment, a live check for each new page
@@ -120,7 +121,7 @@ test('pushed bundle: pushed -> deploying -> live, then the note status reads Liv
   // Recording the same bundle again only resumes; a different one for the same job is refused.
   expect((await pipeline.trackBundle(f.evidence)).state).toBe('completed');
   const other = { ...f.evidence, pushed: { ...f.evidence.pushed, commit: 'f'.repeat(40) } };
-  await expect(pipeline.trackBundle(other)).rejects.toMatchObject({ code: 'pipeline-artifact-mismatch' });
+  await expectRejected(pipeline.trackBundle(other), { code: 'pipeline-artifact-mismatch' });
 });
 
 test('pushed bundle: a failed deployment stops at deployment-failed and never reads Live', async () => {
@@ -177,10 +178,10 @@ test('pushed bundle: a live check that does not match leaves the job retryable a
 
 test('pushed bundle evidence: refuses a publisher answer for another commit or branch', async () => {
   const f = await fixture();
-  await expect(pushedBundleEvidence({ config: f.config, record: f.record, git: gitIn(f.root),
-    result: { branch: 'main', commit: 'a'.repeat(40) } })).rejects.toMatchObject({ code: 'publisher-receipt-mismatch' });
-  await expect(pushedBundleEvidence({ config: f.config, record: f.record, git: gitIn(f.root),
-    result: { branch: 'other', commit: f.commit } })).rejects.toMatchObject({ code: 'publisher-receipt-mismatch' });
+  await expectRejected(pushedBundleEvidence({ config: f.config, record: f.record, git: gitIn(f.root),
+    result: { branch: 'main', commit: 'a'.repeat(40) } }), { code: 'publisher-receipt-mismatch' });
+  await expectRejected(pushedBundleEvidence({ config: f.config, record: f.record, git: gitIn(f.root),
+    result: { branch: 'other', commit: f.commit } }), { code: 'publisher-receipt-mismatch' });
 });
 
 // The device's progress view (readPageBundle over Iroh) reads the bundle's own
@@ -224,7 +225,7 @@ test('device progress: a failed deployment reads failed; a job for another bundl
   const { pipeline: other } = handler(g, { jobId: bundleJobId(g.record.bundleId) });
   await other.trackBundle(g.evidence);
   const wrongJob = async () => other.getJob(bundleJobId(g.record.bundleId));
-  await expect(deviceView(f, { lookupJob: wrongJob })()).rejects.toMatchObject({ code: 'bundle-job-mismatch' });
+  await expectRejected(deviceView(f, { lookupJob: wrongJob })(), { code: 'bundle-job-mismatch' });
 });
 
 test('device progress: an unreadable job record is a refusal, never Live from the note status', async () => {
@@ -235,5 +236,5 @@ test('device progress: an unreadable job record is a refusal, never Live from th
   const noteStatus = createNoteStatus({ config: f.config, context: f.context });
   expect((await noteStatus.status(NOTE)).live?.commit).toBe(f.commit);
   const unreadable = async () => { throw new OwnerAlphaError('unsafe-artifact', 'state.json must be one regular file'); };
-  await expect(deviceView(f, { lookupJob: unreadable, noteStatus })()).rejects.toMatchObject({ code: 'bundle-progress-unavailable' });
+  await expectRejected(deviceView(f, { lookupJob: unreadable, noteStatus })(), { code: 'bundle-progress-unavailable' });
 });

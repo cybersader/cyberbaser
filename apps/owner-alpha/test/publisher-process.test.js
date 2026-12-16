@@ -21,6 +21,7 @@ import { createDevice, enroll, signPublish, verifyReceipt } from './signed-devic
 import { requestPublication } from '../src/publisher/client.js';
 import { startPublisher } from '../src/publisher/server.js';
 import { prepareStore, storeContextFromConfig } from '../src/store.js';
+import { expectRejected } from './async-assert.js';
 
 const APP = path.resolve(import.meta.dir, '..');
 const EXAMPLE = path.join(APP, 'owner-alpha.example.json');
@@ -294,7 +295,7 @@ afterEach(async () => {
   await Promise.all([...children].map((child) => stopChild(child, 'SIGKILL')));
   const roots = paths.splice(0);
   try {
-    for (const root of roots) await expect(lstat(path.join(root, 'git.log.violation'))).rejects.toMatchObject({ code: 'ENOENT' });
+    for (const root of roots) await expectRejected(lstat(path.join(root, 'git.log.violation')), { code: 'ENOENT' });
   } finally {
     await Promise.all(roots.map((target) => rm(target, { recursive: true, force: true })));
   }
@@ -321,7 +322,7 @@ test('Save invokes Git push only in the publisher process and leaves a bound rec
   expect(await containsInArtifacts(fx.context.storeRoot, fx.secret)).toBe(false);
   expect([response, app.stdout, app.stderr, publisher.stdout, publisher.stderr].some((text) => text.includes(fx.secret))).toBe(false);
   expect(await stopChild(publisher)).toEqual({ code: 0, signal: null });
-  await expect(lstat(fx.socketPath)).rejects.toMatchObject({ code: 'ENOENT' });
+  await expectRejected(lstat(fx.socketPath), { code: 'ENOENT' });
 }, 15_000);
 
 test('refuses malformed, unauthorized, buffered extra data and slow requests without a push', async () => {
@@ -431,7 +432,7 @@ test('after publisher SIGKILL, a durable receipt proves idempotent replay and ap
   expect(await pushes(fx)).toHaveLength(1);
   expect(await git(fx.remote, 'rev-parse', 'refs/heads/main')).toBe((await receipt(fx, jobId)).result.commit);
   expect(await stopChild(second, 'SIGINT')).toEqual({ code: 0, signal: null });
-  await expect(lstat(fx.socketPath)).rejects.toMatchObject({ code: 'ENOENT' });
+  await expectRejected(lstat(fx.socketPath), { code: 'ENOENT' });
 }, 15_000);
 
 test('refuses open or symlinked parents and occupied non-stale socket paths', async () => {

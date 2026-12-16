@@ -16,6 +16,7 @@ import { pipelineArtifactPaths } from '../src/pipeline.js';
 import { createEditSession } from '../src/source.js';
 import { resolveStorePath } from '../src/store.js';
 import { BASE, EDITED, MAPPING, cleanup, deferred, publicationFixture } from './publication-fixture.js';
+import { expectRejected } from './async-assert.js';
 
 const example = JSON.parse(await readFile(new URL('../owner-alpha.example.json', import.meta.url), 'utf8'));
 const audience = 'synthetic-owner-node';
@@ -342,8 +343,8 @@ test('a signed owner-direct inspection cannot be saved by a different device key
   } });
   const signed = (key, command, input) => executeSigned(commands, devicePrincipalAdapter, envelope(key, command, input));
   const { editId } = await signed(a, 'inspectOwnerDirect', staged);
-  await expect(signed(b, 'saveOwnerDirect', { editId })).rejects.toHaveProperty('code', 'owner-handoff-expired');
-  await expect(commands.saveOwnerDirect({ editId }, bootstrap)).rejects.toHaveProperty('code', 'owner-handoff-expired');
+  expect(await expectRejected(signed(b, 'saveOwnerDirect', { editId }))).toHaveProperty('code', 'owner-handoff-expired');
+  expect(await expectRejected(commands.saveOwnerDirect({ editId }, bootstrap))).toHaveProperty('code', 'owner-handoff-expired');
   expect(saves).toEqual([]);
   expect(await signed(a, 'saveOwnerDirect', { editId })).toEqual({ jobId, state: 'accepted' });
   expect(saves).toEqual([jobId]);
@@ -355,8 +356,8 @@ test('an enrolled owner key cannot bypass disabled features or borrow another ke
   const { run } = commandFixture([reader, publisher]);
   await refused(run(envelope(reader, 'publish', draft)));
   await refused(run(envelope(publisher, 'readPublicationStatus', mapping)));
-  await expect(run(envelope(reader, 'readPublicationStatus', mapping))).rejects.toHaveProperty('code', 'publication-disabled');
-  await expect(run(envelope(publisher, 'publish', draft))).rejects.toHaveProperty('code', 'publication-disabled');
+  expect(await expectRejected(run(envelope(reader, 'readPublicationStatus', mapping)))).toHaveProperty('code', 'publication-disabled');
+  expect(await expectRejected(run(envelope(publisher, 'publish', draft)))).toHaveProperty('code', 'publication-disabled');
 });
 
 test('a full replay cache fails closed, then evicts only when no accepted envelope is still fresh', async () => {

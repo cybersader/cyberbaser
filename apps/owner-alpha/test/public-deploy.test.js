@@ -29,6 +29,7 @@ import { ed25519FromSeed, receiptBody, signStatement } from '../../../packages/s
 import { verifyPublisherStatement } from '../../../packages/signed-intent/src/webcrypto.js';
 import { createFakeCloudflare } from './fake-cloudflare.js';
 import { CLEAN_SITE, expectCode, publicDeployConformance, snapshotOf } from './public-deploy-conformance.js';
+import { expectRejected } from './async-assert.js';
 
 const EXAMPLE = new URL('../owner-alpha.example.json', import.meta.url);
 const cleanup = [];
@@ -674,7 +675,7 @@ describe('the publisher builds the public site itself from the approved, pushed 
       for (let i = 0; i < 1000 && await readFile(path.join(root, 'deploy', 'queue.json'), 'utf8').catch(() => null) === null; i += 1) await Bun.sleep(10);
       expect(JSON.parse(await readFile(path.join(root, 'deploy', 'queue.json'), 'utf8')).jobId).toBe('OA-b');
       pause.release();
-      await expect(first).rejects.toMatchObject({ code: 'public-deploy-superseded' });
+      await expectRejected(first, { code: 'public-deploy-superseded' });
       expect(await queued).toMatchObject({ state: 'public-live', commit: second });
       await allDone;
       expect((await p.service.status()).live).toMatchObject({ commit: second });
@@ -797,11 +798,11 @@ describe('the publisher builds the public site itself from the approved, pushed 
       for (let i = 0; i < 1000 && await readFile(queueFile, 'utf8').catch(() => null) === null; i += 1) await Bun.sleep(10);
       // A later request for a job that is not eligible is refused and leaves the queue alone.
       await completedJob(root, p.config, p.keys, second, { jobId: 'OA-forged' });
-      await expect(ask('OA-forged')).rejects.toMatchObject({ code: 'public-deploy-not-authorized' });
-      await expect(ask('OA-nope')).rejects.toMatchObject({ code: 'publisher-job-not-admitted' });
+      await expectRejected(ask('OA-forged'), { code: 'public-deploy-not-authorized' });
+      await expectRejected(ask('OA-nope'), { code: 'publisher-job-not-admitted' });
       expect(JSON.parse(await readFile(queueFile, 'utf8'))).toMatchObject({ jobId: 'OA-b', commit: second });
       pause.release();
-      await expect(first).rejects.toMatchObject({ code: 'public-deploy-superseded' });
+      await expectRejected(first, { code: 'public-deploy-superseded' });
       expect(await waiting).toMatchObject({ state: 'public-live', commit: second });
       await allDone;
       expect((await p.service.status()).live.commit).toBe(second);
@@ -816,7 +817,7 @@ describe('the publisher builds the public site itself from the approved, pushed 
     try {
       await allDone;
       expect((await p.service.status()).live.commit).toBe(third);
-      await expect(readFile(path.join(root, 'deploy', 'queue.claim.json'))).rejects.toMatchObject({ code: 'ENOENT' });
+      await expectRejected(readFile(path.join(root, 'deploy', 'queue.claim.json')), { code: 'ENOENT' });
     } finally { await control.close(); }
   }, 60_000);
 
@@ -939,8 +940,8 @@ describe('the publisher builds the public site itself from the approved, pushed 
     try {
       await allDone;
       expect((await p.service.status()).live.commit).toBe(g);
-      await expect(readFile(claimFile)).rejects.toMatchObject({ code: 'ENOENT' });
-      await expect(readFile(queueFile)).rejects.toMatchObject({ code: 'ENOENT' });
+      await expectRejected(readFile(claimFile), { code: 'ENOENT' });
+      await expectRejected(readFile(queueFile), { code: 'ENOENT' });
     } finally { await control.close(); }
   }, 90_000);
 
@@ -997,7 +998,7 @@ describe('the publisher builds the public site itself from the approved, pushed 
       for (let i = 0; i < 200 && faults < 2; i += 1) await Bun.sleep(10);
       expect(faults).toBeGreaterThanOrEqual(2);
       // Nothing was deleted: the unreadable claim and the admitted job are both still there.
-      expect((await import('node:fs/promises')).stat(claimFile)).resolves.toBeDefined();
+      expect(await (await import('node:fs/promises')).stat(claimFile)).toBeDefined();
       expect(JSON.parse(await readFile(queueFile, 'utf8')).jobId).toBe('OA-a');
       // The fault clears; the next scheduled drainer runs the job and answers the waiter.
       await rm(claimFile, { recursive: true });
@@ -1067,7 +1068,7 @@ describe('the publisher builds the public site itself from the approved, pushed 
       for (let i = 0; i < 1500 && (drainedCount < 2 || control.draining()); i += 1) await Bun.sleep(10);
       expect(drainedCount).toBeGreaterThanOrEqual(2);
       expect(control.draining()).toBe(false);
-      await expect(readFile(path.join(root, 'deploy', 'queue.claim.json'))).rejects.toMatchObject({ code: 'ENOENT' });
+      await expectRejected(readFile(path.join(root, 'deploy', 'queue.claim.json')), { code: 'ENOENT' });
     } finally { await control.close(); }
   }, 60_000);
 

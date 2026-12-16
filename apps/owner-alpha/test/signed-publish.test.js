@@ -15,6 +15,7 @@ import { loopbackPeerUid, ownerRequest, startEnrollPage } from '../src/publisher
 import { OWNER_FILES, createOwnerKeys, issueEnrollmentCode, resetOwners } from '../src/publisher/owner-keys.js';
 import { startOwnerServices } from '../src/publisher/owner-services.js';
 import { changeKeys, createDevice, enroll, recover, signPublish, verifyReceipt } from './signed-device.js';
+import { expectRejectedToThrow } from './async-assert.js';
 
 const roots = [];
 const closers = [];
@@ -106,8 +107,8 @@ describe('first device', () => {
     await refusedWith(enroll(phone, { socketPath: fx.socketPath, code: formatCode(Buffer.alloc(20, 1)) }), 'owner-enrollment-refused');
     expect(phone.publisher).toBeNull();
     // A scanned code naming another publisher key is refused by the device itself.
-    await expect(enroll(phone, { socketPath: fx.socketPath, code: fx.code, uri: `obsidian://cyberbaser-enrol?publisher=${'b'.repeat(64)}&code=x` }))
-      .rejects.toThrow('publisher key differs');
+    await expectRejectedToThrow(enroll(phone, { socketPath: fx.socketPath, code: fx.code, uri: `obsidian://cyberbaser-enrol?publisher=${'b'.repeat(64)}&code=x` }),
+      'publisher key differs');
   });
 
   test('administrator commands: a fresh code and a one-time recovery code; reset removes every device', async () => {

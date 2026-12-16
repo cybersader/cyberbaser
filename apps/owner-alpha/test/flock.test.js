@@ -10,6 +10,7 @@ import {
   resolveStorePath,
   withFileLock,
 } from '../src/index.js';
+import { expectRejected } from './async-assert.js';
 
 const cleanup = [];
 
@@ -96,9 +97,9 @@ describe('child-held flock', () => {
   test('releases the child-held lock when the protected action throws', async () => {
     const { context } = await fixture();
     const marker = new Error('action failed');
-    await expect(withFileLock(context, 'locks/job.lock', async () => {
+    expect(await expectRejected(withFileLock(context, 'locks/job.lock', async () => {
       throw marker;
-    })).rejects.toBe(marker);
+    }))).toBe(marker);
 
     const lock = await acquireFileLock(context, 'locks/job.lock');
     await lock.release();

@@ -11,6 +11,7 @@ import { PIPELINE_SCHEMA_VERSION, pipelineArtifactPaths } from '../src/pipeline.
 import { createEditSession } from '../src/source.js';
 import { resolveStorePath } from '../src/store.js';
 import { BASE, EDITED, MAPPING, PRIVATE_ID, PRIVATE_PATH, cleanup, deferred, publicationFixture } from './publication-fixture.js';
+import { expectRejected } from './async-assert.js';
 
 const page = { mappingId: MAPPING.id };
 const digest = (text) => `sha-256=:${createHash('sha256').update(text).digest('base64')}:`;
@@ -209,14 +210,14 @@ test('headless receipt and status distinguish an unchanged render from a text tr
 test('only digest expectations refuse capture and Publish refuses changed prepared text', async () => {
   const f = await fixture();
   const client = f.client();
-  await expect(client.prepare({ expectedDigest: digest(BASE) })).rejects.toHaveProperty('code', 'publication-expected-source-mismatch');
-  await expect(readdir(resolveStorePath(f.context, 'owner-publication'))).rejects.toHaveProperty('code', 'ENOENT');
+  expect(await expectRejected(client.prepare({ expectedDigest: digest(BASE) }))).toHaveProperty('code', 'publication-expected-source-mismatch');
+  expect(await expectRejected(readdir(resolveStorePath(f.context, 'owner-publication')))).toHaveProperty('code', 'ENOENT');
   expect(await client.status()).toEqual({ ...page, selected: true, live: null, latest: null });
   const { summary: { draftId, jobId } } = await client.prepare({ expectedVersion: 6, expectedDigest: digest(EDITED) });
   f.setSource(secondText, 7); // Same version, different text.
-  await expect(client.publish(draftId)).rejects.toHaveProperty('code', 'authoring-source-stale');
+  expect(await expectRejected(client.publish(draftId))).toHaveProperty('code', 'authoring-source-stale');
   expect(await readdir(resolveStorePath(f.context, 'owner-publication/authorizations'))).toEqual([]);
-  await expect(loadDurableJob(f.context, jobId)).rejects.toHaveProperty('code', 'artifact-not-found');
+  expect(await expectRejected(loadDurableJob(f.context, jobId))).toHaveProperty('code', 'artifact-not-found');
   expect(f.starts).toEqual([]);
   expect(await client.receipt(draftId)).toEqual(expectedReceipt(draftId, 7, EDITED, null, 'prepared', false));
 });
@@ -230,21 +231,21 @@ test('status and receipt require the owner publication grant before inspecting o
   const untouchable = new Proxy({}, { getPrototypeOf() { throw new Error('input inspected before grant'); } });
   for (const principal of [undefined, { ...client.owner }, otherOwner]) {
     for (const input of [page, { mappingId: 'unknown-mapping' }, untouchable]) {
-      await expect(client.commands.readPublicationStatus(input, principal)).rejects.toHaveProperty('code', 'invalid-session');
+      expect(await expectRejected(client.commands.readPublicationStatus(input, principal))).toHaveProperty('code', 'invalid-session');
     }
     for (const input of [{ draftId }, { draftId: missingDraft }, untouchable]) {
-      await expect(client.commands.readPublicationReceipt(input, principal)).rejects.toHaveProperty('code', 'invalid-session');
+      expect(await expectRejected(client.commands.readPublicationReceipt(input, principal))).toHaveProperty('code', 'invalid-session');
     }
   }
   const disabled = f.client({ ...f.config, ownerPublication: { enabled: false } });
   for (const input of [page, { mappingId: 'unknown-mapping' }]) {
-    await expect(disabled.commands.readPublicationStatus(input, disabled.owner)).rejects.toHaveProperty('code', 'publication-disabled');
+    expect(await expectRejected(disabled.commands.readPublicationStatus(input, disabled.owner))).toHaveProperty('code', 'publication-disabled');
   }
   for (const id of [draftId, missingDraft]) {
-    await expect(disabled.receipt(id)).rejects.toHaveProperty('code', 'publication-disabled');
+    expect(await expectRejected(disabled.receipt(id))).toHaveProperty('code', 'publication-disabled');
   }
-  await expect(client.commands.readPublicationStatus({ mappingId: 'unknown-mapping' }, client.owner)).rejects.toHaveProperty('code', 'publication-mapping-not-found');
-  await expect(client.receipt(missingDraft)).rejects.toHaveProperty('code', 'publication-draft-not-found');
+  expect(await expectRejected(client.commands.readPublicationStatus({ mappingId: 'unknown-mapping' }, client.owner))).toHaveProperty('code', 'publication-mapping-not-found');
+  expect(await expectRejected(client.receipt(missingDraft))).toHaveProperty('code', 'publication-draft-not-found');
 });
 
 test('headless input shapes are closed and identifiers, versions, and digests are validated inside the core', async () => {
@@ -265,7 +266,7 @@ test('headless input shapes are closed and identifiers, versions, and digests ar
     ['publish', { draftId, another: true }, 'invalid-command-input'],
     ['readJob', { jobId: '../other' }, 'invalid-job-id'],
     ['readJob', { jobId: 'OA-other', another: true }, 'invalid-command-input'],
-  ]) await expect(commands[name](input, owner)).rejects.toHaveProperty('code', code);
+  ]) expect(await expectRejected(commands[name](input, owner))).toHaveProperty('code', code);
 });
 
 test('history remains readable for the same mapping across unrelated policy revisions without reauthorizing Publish', async () => {
@@ -279,10 +280,10 @@ test('history remains readable for the same mapping across unrelated policy revi
   const revised = f.client({ ...f.config, limits: { ...f.config.limits, maxChangedLines: f.config.limits.maxChangedLines - 1 } });
   expect(await revised.receipt(draftId)).toEqual(await client.receipt(draftId));
   expect(await revised.status()).toEqual(await client.status());
-  await expect(revised.publish(draftId)).rejects.toHaveProperty('code', 'publication-draft-policy-mismatch');
+  expect(await expectRejected(revised.publish(draftId))).toHaveProperty('code', 'publication-draft-policy-mismatch');
   const unrelated = f.client({ ...f.config, ownerPublication: { enabled: true, mappings: [{ ...MAPPING, slug: 'Notes/other' }] } });
   expect(await unrelated.status()).toEqual({ ...page, selected: true, live: null, latest: null });
-  await expect(unrelated.receipt(draftId)).rejects.toHaveProperty('code', 'publication-draft-not-found');
+  expect(await expectRejected(unrelated.receipt(draftId))).toHaveProperty('code', 'publication-draft-not-found');
 });
 
 test('the client state table classifies every durable job state exactly once', () => {

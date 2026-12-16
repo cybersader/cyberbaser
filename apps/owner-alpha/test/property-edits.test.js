@@ -15,6 +15,7 @@ import { foldedWorkspaceDigest, prepareOwnerPublication } from '../src/owner-pub
 import { deriveProposalApplication } from '../src/proposal-application.js';
 import { createEditSession } from '../src/source.js';
 import { cleanup, publicationFixture } from './publication-fixture.js';
+import { expectRejected } from './async-assert.js';
 
 const base = [
   '---', 'cb-publish: true', 'slug: Notes/page', 'title: Old heading', 'tags: [original, steady]',
@@ -90,7 +91,7 @@ for (const route of ['raw', 'direct', 'workspace']) {
   test(`${route}: property opt-in off keeps the existing refusal`, async () => {
     const f = await setup({ allowProperties: false });
     const operation = span(base, 'old setting', 'new setting');
-    await expect(derive(f, route, base.replace(operation.expected, operation.replacement), [operation])).rejects.toHaveProperty('code', 'frontmatter-edit-rejected');
+    expect(await expectRejected(derive(f, route, base.replace(operation.expected, operation.replacement), [operation]))).toHaveProperty('code', 'frontmatter-edit-rejected');
     await expectUnchanged(f);
   });
 
@@ -124,7 +125,7 @@ test('computed checks reject public or private transitions and address changes, 
     [f, base.replace('slug: Notes/page', 'slug: Notes/moved'), 'address-map-changed'],
   ]) {
     const derived = await derive(fixture, 'raw', candidate);
-    await expect(check(fixture, derived)).rejects.toHaveProperty('code', code);
+    expect(await expectRejected(check(fixture, derived))).toHaveProperty('code', code);
     await expectUnchanged(fixture, derived.source.toString('utf8'));
   }
 });
@@ -137,12 +138,12 @@ test('malformed, missing, duplicated and fence-like property blocks are not appl
   const f = await setup();
   for (const edited of [body, unclosed, fenceLike, broken, base.replace('title: Old heading', 'title: Old heading\ntitle: Duplicate'),
     base.replace('\n\nStable body text.', '\n\n---\nextra: duplicate block\n---\n\nStable body text.'), '---\n[]\n---\nStable body text.\n']) {
-    await expect(derive(f, 'raw', edited)).rejects.toHaveProperty('code', 'frontmatter-edit-rejected');
+    expect(await expectRejected(derive(f, 'raw', edited))).toHaveProperty('code', 'frontmatter-edit-rejected');
     await expectUnchanged(f);
   }
   for (const before of [body, fenceLike, broken]) {
     const other = await setup({ base: before });
-    await expect(derive(other, 'raw', base)).rejects.toHaveProperty('code', 'frontmatter-edit-rejected');
+    expect(await expectRejected(derive(other, 'raw', base))).toHaveProperty('code', 'frontmatter-edit-rejected');
     await expectUnchanged(other, before);
   }
 });
@@ -159,8 +160,8 @@ test('combined property/body change set uses a text witness; an invisible body e
   expect((await check(f, bodyOnly)).rendered.witnesses.kind ?? 'text').toBe('text');
   const hidden = base.replace('Stable body text.', 'Stable body text. <!-- old comment -->');
   const other = await setup({ base: hidden });
-  await expect(check(other, await derive(other, 'raw', hidden.replace('<!-- old comment -->', '<!-- new comment -->'))))
-    .rejects.toHaveProperty('code', 'rendered-operation-witness-missing');
+  expect(await expectRejected(check(other, await derive(other, 'raw', hidden.replace('<!-- old comment -->', '<!-- new comment -->')))))
+    .toHaveProperty('code', 'rendered-operation-witness-missing');
   await expectUnchanged(f);
   await expectUnchanged(other, hidden);
 });

@@ -5,6 +5,7 @@ import { AGENT_LABEL, createAgentProposalRehearsal } from '../bin/agent-proposal
 import { agentProcessEnvironment } from '../bin/agent-propose.js';
 import { AGENT_REHEARSAL_DELIVERY_PATH } from '../bin/suggestions-rehearsal-fixture.js';
 import { decodeSvg } from './qr-decode.js';
+import { expectRejectedToThrow } from './async-assert.js';
 
 // Pair a real agent CLI over Iroh, confirm on the owner route, submit a
 // proposal over Iroh into the real queue, revoke, and see the next one refused.
@@ -97,7 +98,7 @@ export async function pairSubmitRevoke(relay) {
     });
     timings.attemptMs = Math.round(performance.now() - t);
     // Nothing is enrolled before Confirm.
-    await expect(lstat(stateFile)).rejects.toThrow();
+    await expectRejectedToThrow(lstat(stateFile));
     expect((await (await call('/owner/devices/state')).json()).devices.some((d) => d.label === 'Iroh agent')).toBe(false);
     // Confirm requires the session's CSRF and accepts no grants.
     expect((await call('/owner/devices/confirm', { enrollmentId: started.enrollmentId, words: pending.words, grants: ['publish'], csrf })).status).toBe(400);

@@ -14,6 +14,7 @@ import { assertRendererDirectory, createConfiguredRenderer, rendererIdentity, re
 import { loadSitePage } from '../src/site-review-page.js';
 import { createReaderHandler } from '../src/server.js';
 import { OWNER_SITE_MANIFEST_FILENAME, renderPublicSnapshot, ensureOwnerSite, rebuildOwnerSite, reuseOwnerSite } from '../src/site.js';
+import { expectRejected } from './async-assert.js';
 
 const cleanup = [];
 let launcherRoot;
@@ -250,7 +251,7 @@ exit 1
         { assertCheckoutReady: ready(setup.checkout), createBuildId: () => `build-descendant-${mode}` });
       const pid = Number(await readFile(path.join(result.rendererWorkspace, 'descendant.pid'), 'utf8'));
       expect(pid).toBeGreaterThan(1);
-      await expect(lstat(`/proc/${pid}`)).rejects.toHaveProperty('code', 'ENOENT');
+      expect(await expectRejected(lstat(`/proc/${pid}`))).toHaveProperty('code', 'ENOENT');
 
       const siteRoot = siteRootOf(setup);
       const config = validateOwnerAlphaConfig(setup.config);
@@ -317,7 +318,7 @@ printf 'patch applied' >> "$copy/quartz.config.ts"
       { assertCheckoutReady: ready(setup.checkout), createBuildId: () => 'build-self' });
     expect(site.ok).toBe(true);
     expect(await readFile(original)).toEqual(bytes);
-    await expect(lstat(path.join(setup.rendererRoot, 'quartz', '.quartz-cache'))).rejects.toHaveProperty('code', 'ENOENT');
+    expect(await expectRejected(lstat(path.join(setup.rendererRoot, 'quartz', '.quartz-cache')))).toHaveProperty('code', 'ENOENT');
     expect((await readdir(site.rendererWorkspace)).filter((name) => name.startsWith('renderer-copy-'))).toEqual([]);
   });
 
@@ -363,7 +364,7 @@ describe('public render mode and the renderer pin (design/public-deployment.mdx)
     expect(env).toContain('offline=true\n');
     // No network inside the build.
     expect((await readFile(path.join(workRoot, 'renderer-workspace', 'build-net.txt'), 'utf8')).trim().split('\n')).toEqual(['lo']);
-    await expect(lstat(siteRootOf(setup))).rejects.toHaveProperty('code', 'ENOENT');
+    expect(await expectRejected(lstat(siteRootOf(setup)))).toHaveProperty('code', 'ENOENT');
   });
 
   test('a public build refuses existing scratch and an owner origin', async () => {

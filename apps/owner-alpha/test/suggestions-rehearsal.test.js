@@ -11,6 +11,7 @@ import { validateOwnerAlphaConfig } from '../src/config.js';
 import { deriveIntakeConfig } from '../src/suggestions.js';
 import { ACCOUNT_FREE_INTENT_ARTIFACT_TYPE } from '../../../packages/account-free-intake/src/contract.js';
 import { select } from '../../../packages/publish/src/index.js';
+import { expectRejectedToThrow } from './async-assert.js';
 
 const SOURCE_FOLDER = '📁 03 - Curations, Stacks';
 const SOURCE_PAGE = `${SOURCE_FOLDER}/MFA methods.md`;
@@ -173,7 +174,7 @@ describe('suggestions rehearsal fixture (hermetic)', () => {
     expect((await lstat(f.root)).mode & 0o777).toBe(0o700);
     expect((await lstat(f.configFile)).mode & 0o777).toBe(0o600);
     expect(JSON.parse(await readFile(f.configFile, 'utf8'))).toEqual(f.config);
-    await expect(f.git(PROJECT_ROOT, ['status'])).rejects.toThrow('containment');
+    await expectRejectedToThrow(f.git(PROJECT_ROOT, ['status']), 'containment');
     const text = instructions(f);
     for (const step of [1, 2, 3, 4, 5, 6]) expect(text).toContain(`\n${step}. `);
     expect(text).toContain(f.readerOrigin);
@@ -286,14 +287,14 @@ describe('suggestions rehearsal fixture (hermetic)', () => {
   test('refuses missing refs/folders, excessive page counts, docs and previous throwaway sources', async () => {
     const source = await sourceVault();
     const before = await sourceSnapshot(source);
-    await expect(createSuggestionsFixture({ from: source, folder: SOURCE_FOLDER, ref: 'missing-ref' })).rejects.toThrow('does not exist as a local commit');
-    await expect(createSuggestionsFixture({ from: source, folder: 'missing-folder' })).rejects.toThrow('does not exist');
-    await expect(createSuggestionsFixture({ from: source, folder: SOURCE_FOLDER, maxPages: 3 })).rejects.toThrow('Raise --max-pages');
+    await expectRejectedToThrow(createSuggestionsFixture({ from: source, folder: SOURCE_FOLDER, ref: 'missing-ref' }), 'does not exist as a local commit');
+    await expectRejectedToThrow(createSuggestionsFixture({ from: source, folder: 'missing-folder' }), 'does not exist');
+    await expectRejectedToThrow(createSuggestionsFixture({ from: source, folder: SOURCE_FOLDER, maxPages: 3 }), 'Raise --max-pages');
     const allowed = await fixture({ from: source, folder: SOURCE_FOLDER, maxPages: 4 });
     expect(allowed.copied.pages).toBe(4);
-    await expect(createSuggestionsFixture({ from: path.join(PROJECT_ROOT, 'docs'), folder: SOURCE_FOLDER })).rejects.toThrow('project docs');
-    await expect(createSuggestionsFixture({ from: path.join(PROJECT_ROOT, 'docs/src'), folder: SOURCE_FOLDER })).rejects.toThrow('project docs');
-    await expect(createSuggestionsFixture({ from: allowed.checkout, folder: SOURCE_FOLDER })).rejects.toThrow('throwaway');
+    await expectRejectedToThrow(createSuggestionsFixture({ from: path.join(PROJECT_ROOT, 'docs'), folder: SOURCE_FOLDER }), 'project docs');
+    await expectRejectedToThrow(createSuggestionsFixture({ from: path.join(PROJECT_ROOT, 'docs/src'), folder: SOURCE_FOLDER }), 'project docs');
+    await expectRejectedToThrow(createSuggestionsFixture({ from: allowed.checkout, folder: SOURCE_FOLDER }), 'throwaway');
     await allowed.cleanup();
     expect(await sourceSnapshot(source)).toEqual(before);
   });
@@ -304,7 +305,7 @@ describe('suggestions rehearsal fixture (hermetic)', () => {
     await sourceGit(source, ['add', `${SOURCE_FOLDER}/Escape.md`]);
     await sourceGit(source, ['commit', '-qm', 'Unsafe source fixture']);
     const before = await sourceSnapshot(source);
-    await expect(createSuggestionsFixture({ from: source, folder: SOURCE_FOLDER, ref: 'HEAD' })).rejects.toThrow('symlink');
+    await expectRejectedToThrow(createSuggestionsFixture({ from: source, folder: SOURCE_FOLDER, ref: 'HEAD' }), 'symlink');
     expect(await sourceSnapshot(source)).toEqual(before);
   });
 
@@ -349,12 +350,12 @@ describe('suggestions rehearsal fixture (hermetic)', () => {
     await sourceGit(source, ['add', '_attachments/nested/diagram.svg', SOURCE_PAGE]);
     await sourceGit(source, ['commit', '-qm', 'Ambiguous source fixture']);
     const before = await sourceSnapshot(source);
-    await expect(createSuggestionsFixture({ from: source, folder: SOURCE_FOLDER, ref: 'HEAD' })).rejects.toThrow('ambiguous');
+    await expectRejectedToThrow(createSuggestionsFixture({ from: source, folder: SOURCE_FOLDER, ref: 'HEAD' }), 'ambiguous');
     expect(await sourceSnapshot(source)).toEqual(before);
   });
 
   test('missing renderer has a plain preparation command, without creating throwaway state', async () => {
-    await expect(assertPrerequisites({ seed: path.join(PROJECT_ROOT, '.workspace/no-such-suggestions-seed') })).rejects.toThrow(PREPARE_COMMAND);
+    await expectRejectedToThrow(assertPrerequisites({ seed: path.join(PROJECT_ROOT, '.workspace/no-such-suggestions-seed') }), PREPARE_COMMAND);
   });
 });
 
@@ -474,7 +475,7 @@ for (const fromSource of [false, true]) realTest(`noninteractive launcher (${fro
       expect(await sourceSnapshot(source)).toEqual(sourceBefore);
     }
     for (const origin of [owner, reader, intake]) {
-      await expect(fetch(origin, { signal: AbortSignal.timeout(1000) })).rejects.toThrow();
+      await expectRejectedToThrow(fetch(origin, { signal: AbortSignal.timeout(1000) }));
     }
   } finally {
     // No force-removal: if shutdown cannot settle, preserve evidence rather than

@@ -27,6 +27,7 @@ import { createOwnerKeys } from '../src/publisher/owner-keys.js';
 import { gitIn } from '../src/signed-publish.js';
 import { bundleProgress } from '../src/bundle-lifecycle.js';
 import { bundleVault, gitSync, REMOTE_URL, VAULT } from './bundle-fixture.js';
+import { expectRejected } from './async-assert.js';
 
 const fingerTaps = new WeakSet();
 const finger = () => { const tap = { finger: true }; fingerTaps.add(tap); return tap; };
@@ -231,11 +232,11 @@ test('the device refuses when the node lies about what goes public', async () =>
   const real = world.relay.read({ requestId });
   const signingRecord = { keyId: 'device-phone', publisher: real.intent.publisher };
   const prepare = (request, publishYml = PUBLISH_YML) => signing.prepareApproval({ request, signing: signingRecord, now: Date.now(), publishYml });
-  await expect(prepare({ ...real, publicAdditions: [{ path: 'topic/second.md', address: '/elsewhere' }] })).rejects.toMatchObject({ reason: 'approval-public-mismatch' });
-  await expect(prepare({ ...real, publicAdditions: [] })).rejects.toMatchObject({ reason: 'approval-public-mismatch' });
+  await expectRejected(prepare({ ...real, publicAdditions: [{ path: 'topic/second.md', address: '/elsewhere' }] }), { reason: 'approval-public-mismatch' });
+  await expectRejected(prepare({ ...real, publicAdditions: [] }), { reason: 'approval-public-mismatch' });
   // This device's publish.yml keeps topic/ private: it will not sign a public note there.
-  await expect(prepare(real, 'allow:\n  - "other/**"\n')).rejects.toMatchObject({ reason: 'approval-private-note' });
-  await expect(prepare(real, null)).rejects.toMatchObject({ reason: 'approval-public-unknown' });
+  await expectRejected(prepare(real, 'allow:\n  - "other/**"\n'), { reason: 'approval-private-note' });
+  await expectRejected(prepare(real, null), { reason: 'approval-public-unknown' });
   // The honest request passes.
   expect((await prepare(real)).summary.newPages).toEqual([{ path: 'topic/second.md', address: '/topic/second' }]);
   await controller.decline(requestId).catch(() => world.relay.decline({ requestId }));
@@ -323,14 +324,14 @@ test('withdraw before approval: the waiting approval is taken back, a signature 
   const prepared = await controller.readApproval(requestId, { publishYml: PUBLISH_YML });
 
   // Another device cannot withdraw it.
-  await expect(desk.withdraw(sent.bundleId, 'someone-else')).rejects.toMatchObject({ code: 'bundle-not-found' });
+  await expectRejected(desk.withdraw(sent.bundleId, 'someone-else'), { code: 'bundle-not-found' });
   expect(await controller.withdraw(sent.bundleId)).toEqual({ bundleId: sent.bundleId, state: 'withdrawn' });
   expect(await desk.load(sent.bundleId)).toMatchObject({ state: 'declined', reason: 'withdrawn' });
   expect(await controller.bundleProgress(sent.bundleId)).toMatchObject({ step: 'withdrawn' });
   // Gone from every signing device, and a sheet still open cannot approve it.
   expect(await relay.list()).toEqual([]);
-  await expect(controller.approve(prepared, finger())).rejects.toMatchObject({ code: 'approval-not-found' });
-  await expect(controller.readApproval(requestId, { publishYml: PUBLISH_YML })).rejects.toMatchObject({ code: 'approval-not-found' });
+  await expectRejected(controller.approve(prepared, finger()), { code: 'approval-not-found' });
+  await expectRejected(controller.readApproval(requestId, { publishYml: PUBLISH_YML }), { code: 'approval-not-found' });
   // Never offered again; withdrawing twice is harmless; nothing was pushed.
   await world.offers.refresh(relay);
   expect(await relay.list()).toEqual([]);

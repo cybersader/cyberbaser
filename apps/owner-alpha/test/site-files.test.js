@@ -4,6 +4,7 @@ import { chmod, link, mkdir, mkdtemp, readFile, rename, rm, stat, symlink, write
 import os from 'node:os';
 import path from 'node:path';
 import { copySiteOutput, readSiteFile } from '../src/site-files.js';
+import { expectRejected } from './async-assert.js';
 
 const roots = [];
 afterEach(() => Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true }))));
@@ -44,8 +45,8 @@ test.each(['symlink', 'directory symlink', 'fifo', 'hardlink'])('refuses a %s in
   if (kind === 'directory symlink') await symlink(root, target);
   if (kind === 'fifo') expect(spawnSync('/usr/bin/mkfifo', [target]).status).toBe(0);
   if (kind === 'hardlink') await link(file, target);
-  await expect(copySiteOutput(staging, candidate)).rejects.toHaveProperty('code', 'site-output-copy-failed');
-  await expect(readSiteFile(staging, ['assets', 'entry'])).rejects.toHaveProperty('code', 'EINVAL');
+  expect(await expectRejected(copySiteOutput(staging, candidate))).toHaveProperty('code', 'site-output-copy-failed');
+  expect(await expectRejected(readSiteFile(staging, ['assets', 'entry']))).toHaveProperty('code', 'EINVAL');
 });
 
 test.each([
@@ -57,8 +58,8 @@ test.each([
   const { staging, candidate } = await fixture();
   await writeFile(path.join(staging, 'assets', 'one'), 'abc');
   await writeFile(path.join(staging, 'assets', 'two'), 'xyz');
-  await expect(copySiteOutput(staging, candidate, { fileBytes: 10, bytes: 10, entries: 10, depth: 10, ...threshold }))
-    .rejects.toHaveProperty('code', 'site-output-limit');
+  expect(await expectRejected(copySiteOutput(staging, candidate, { fileBytes: 10, bytes: 10, entries: 10, depth: 10, ...threshold })))
+    .toHaveProperty('code', 'site-output-limit');
 });
 
 test('reader never follows an ancestor swapped to a symlink during a read', async () => {
@@ -99,7 +100,7 @@ test('opens a site under a search-only ancestor and rejects a non-searchable anc
     expect((await readSiteFile(staging, ['page.html'])).toString()).toBe('approved site bytes');
     if (process.getuid() !== 0) {
       await chmod(root, 0o400);
-      await expect(readSiteFile(staging, ['page.html'])).rejects.toHaveProperty('code', 'EACCES');
+      expect(await expectRejected(readSiteFile(staging, ['page.html']))).toHaveProperty('code', 'EACCES');
     }
   } finally {
     await chmod(root, 0o700);

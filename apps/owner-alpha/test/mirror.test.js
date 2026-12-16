@@ -10,6 +10,7 @@ import { forgeRequest } from '../src/publisher/forge-control.js';
 import { STARTER_COMMIT_MESSAGE, starterPublishYml } from '../src/starter-publish.js';
 import { createUpstream, syncCheckoutFromMirror } from '../src/upstream.js';
 import { FAKE_CLIENT_ID, startFakeGithub } from './fake-github-process.js';
+import { expectRejected } from './async-assert.js';
 
 // A private repository through the setup-mode publisher: the fake GitHub
 // refuses it without the token; the publisher (its own process) fetches it into
@@ -114,7 +115,7 @@ await runSetupForgeCli({ socketPath, stateDirectory, clientId, mirror, checkout,
 
   // Sign in and pick, as the setup page does.
   const ask = (op, extra = {}) => forgeRequest({ socketPath, op, ...extra });
-  await expect(ask('fetch')).rejects.toMatchObject({ code: 'revoked' });
+  await expectRejected(ask('fetch'), { code: 'revoked' });
   await ask('start');
   let status;
   for (let i = 0; i < 600; i++) {
@@ -168,7 +169,7 @@ await runSetupForgeCli({ socketPath, stateDirectory, clientId, mirror, checkout,
     git(scratch, 'commit', '-q', '-m', STARTER_COMMIT_MESSAGE);
     const commit = git(scratch, 'rev-parse', 'HEAD');
     git(scratch, 'push', '-q', checkout, `${commit}:refs/heads/tamper`);
-    await expect(relay.publishStarter(commit)).rejects.toMatchObject({ code: 'starter-refused' });
+    await expectRejected(relay.publishStarter(commit), { code: 'starter-refused' });
     git(checkout, 'branch', '-D', 'tamper');
     expect(git(checkout, 'rev-parse', 'HEAD')).toBe(head);
   };
@@ -189,7 +190,7 @@ await runSetupForgeCli({ socketPath, stateDirectory, clientId, mirror, checkout,
   report = await fake.report();
   expect(report.pushes).toHaveLength(1);
   // A second starter is refused: the repository now has one.
-  await expect(starter.publish({ repository: 'cybersader/cyberbase', folders: ['Journal'] })).rejects.toMatchObject({ code: 'starter-refused' });
+  await expectRejected(starter.publish({ repository: 'cybersader/cyberbase', folders: ['Journal'] }), { code: 'starter-refused' });
 
   // The node's checkout is ready against the mirror, with no network question.
   const raw = JSON.parse(await readFile(path.join(APP, 'owner-alpha.example.json'), 'utf8'));

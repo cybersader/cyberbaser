@@ -13,6 +13,7 @@ import {
 } from '../src/publisher/github-app-manifest.js';
 import { ownerHttpTools } from '../src/server.js';
 import { startFakeGithub } from './fake-github-process.js';
+import { expectRejected } from './async-assert.js';
 
 // The GitHub App manifest flow: the manifest, the one-use states, the
 // conversion (private key and webhook secret dropped, bytes zeroed), the web
@@ -141,8 +142,8 @@ describe('the publisher against the fake GitHub', () => {
     await fake.scenario({ installations: 'exact', repository: 'cybersader/cyberchief', requireInstall: true });
     const { access: app, stateDirectory } = access();
     expect(await app.status()).toEqual({ provider: 'github-app', state: 'no-app' });
-    await expect(app.startSignIn()).rejects.toMatchObject({ code: 'no-app' });
-    await expect(app.newApp('http://192.168.1.5:4317')).rejects.toMatchObject({ code: 'app-state-invalid' });
+    await expectRejected(app.startSignIn(), { code: 'no-app' });
+    await expectRejected(app.newApp('http://192.168.1.5:4317'), { code: 'app-state-invalid' });
 
     const form = await app.newApp(ORIGIN);
     expect(new URL(form.action).pathname).toBe('/settings/apps/new');
@@ -150,7 +151,7 @@ describe('the publisher against the fake GitHub', () => {
     expect(created.origin + created.pathname).toBe(`${ORIGIN}${CALLBACK_PATHS.created}`);
     const code = created.searchParams.get('code');
     const state = created.searchParams.get('state');
-    await expect(app.appCreated(code, 'A'.repeat(43))).rejects.toMatchObject({ code: 'app-state-invalid' });
+    await expectRejected(app.appCreated(code, 'A'.repeat(43)), { code: 'app-state-invalid' });
     // A wrong state consumed the outstanding one: the owner starts again.
     const form2 = await app.newApp(ORIGIN);
     const created2 = await clickThrough(await postManifest(form2));
@@ -158,8 +159,8 @@ describe('the publisher against the fake GitHub', () => {
     expect(result.app).toMatchObject({ createdBy: 'manifest', signIn: 'web' });
     expect(result.app.clientId).toMatch(/^Iv23li/u);
     expect(JSON.stringify(result)).not.toMatch(/cbsCANARY|clientSecret/u);
-    await expect(app.appCreated(created2.searchParams.get('code'), created2.searchParams.get('state'))).rejects.toMatchObject({ code: 'app-state-invalid' });
-    await expect(app.newApp(ORIGIN)).rejects.toMatchObject({ code: 'app-exists' });
+    await expectRejected(app.appCreated(created2.searchParams.get('code'), created2.searchParams.get('state')), { code: 'app-state-invalid' });
+    await expectRejected(app.newApp(ORIGIN), { code: 'app-exists' });
     expect(code).not.toBe(created2.searchParams.get('code'));
     expect(state).not.toBe(created2.searchParams.get('state'));
 
@@ -172,23 +173,23 @@ describe('the publisher against the fake GitHub', () => {
     const status = await app.status();
     expect(status).toMatchObject({ state: 'not-connected', app: { signIn: 'web', clientId: result.app.clientId } });
     expect(JSON.stringify(status)).not.toMatch(/cbsCANARY/u);
-    await expect(app.startSignIn()).rejects.toMatchObject({ code: 'web-sign-in-only' });
+    await expectRejected(app.startSignIn(), { code: 'web-sign-in-only' });
 
     // Back from GitHub's setup URL without an install click: refused.
-    await expect(app.appInstalled(ORIGIN)).rejects.toMatchObject({ code: 'app-state-invalid' });
+    await expectRejected(app.appInstalled(ORIGIN), { code: 'app-state-invalid' });
     const install = await app.installApp(ORIGIN);
     const back = await clickThrough(await fetch(install.url, { redirect: 'manual' }));
     expect(back.origin + back.pathname).toBe(`${ORIGIN}${CALLBACK_PATHS.installed}`);
-    await expect(app.appInstalled('http://127.0.0.1:1234')).rejects.toMatchObject({ code: 'app-state-invalid' });
+    await expectRejected(app.appInstalled('http://127.0.0.1:1234'), { code: 'app-state-invalid' });
     await app.installApp(ORIGIN);
     const authorize = await app.appInstalled(ORIGIN);
-    await expect(app.appInstalled(ORIGIN)).rejects.toMatchObject({ code: 'app-state-invalid' });
+    await expectRejected(app.appInstalled(ORIGIN), { code: 'app-state-invalid' });
     const authorizeUrl = new URL(authorize.url);
     expect(authorizeUrl.searchParams.get('code_challenge_method')).toBe('S256');
     expect(authorizeUrl.searchParams.get('redirect_uri')).toBe(`${ORIGIN}${CALLBACK_PATHS.authorized}`);
     expect(authorize.url).not.toMatch(/cbsCANARY/u);
     const authorized = await clickThrough(await fetch(authorize.url, { redirect: 'manual' }));
-    await expect(app.appAuthorized(authorized.searchParams.get('code'), 'B'.repeat(43))).rejects.toMatchObject({ code: 'app-state-invalid' });
+    await expectRejected(app.appAuthorized(authorized.searchParams.get('code'), 'B'.repeat(43)), { code: 'app-state-invalid' });
     // That consumed the state too; sign in again.
     const again = await app.webSignIn(ORIGIN);
     const authorized2 = await clickThrough(await fetch(again.url, { redirect: 'manual' }));
@@ -214,24 +215,24 @@ describe('the publisher against the fake GitHub', () => {
     const code = created.searchParams.get('code');
     // Someone else converts the code first (GitHub codes are one-use).
     expect((await fetch(`${fake.origin}/app-manifests/${code}/conversions`, { method: 'POST' })).status).toBe(201);
-    await expect(app.appCreated(code, created.searchParams.get('state'))).rejects.toMatchObject({ code: 'app-conversion-failed' });
+    await expectRejected(app.appCreated(code, created.searchParams.get('state')), { code: 'app-conversion-failed' });
     expect(await app.status()).toEqual({ provider: 'github-app', state: 'no-app' });
-    await expect(readFile(path.join(stateDirectory, REGISTRATION_FILE))).rejects.toMatchObject({ code: 'ENOENT' });
+    await expectRejected(readFile(path.join(stateDirectory, REGISTRATION_FILE)), { code: 'ENOENT' });
     app.close();
   });
 
   test('a configured device-flow client keeps the device flow and has no web sign-in', async () => {
     const { access: app } = access({ clientId: 'Iv23liFAKEcyberbaser' });
     expect(await app.status()).toMatchObject({ state: 'not-connected', app: { signIn: 'device' } });
-    await expect(app.webSignIn(ORIGIN)).rejects.toMatchObject({ code: 'device-flow-only' });
-    await expect(app.newApp(ORIGIN)).rejects.toMatchObject({ code: 'app-exists' });
+    await expectRejected(app.webSignIn(ORIGIN), { code: 'device-flow-only' });
+    await expectRejected(app.newApp(ORIGIN), { code: 'app-exists' });
     app.close();
   });
 
   test('the control socket refuses a non-loopback origin or a malformed code before sending', async () => {
-    await expect(forgeRequest({ socketPath: '/tmp/none.sock', op: 'new-app', origin: 'https://evil.example' })).rejects.toMatchObject({ code: 'forge-invalid-request' });
-    await expect(forgeRequest({ socketPath: '/tmp/none.sock', op: 'app-created', code: '../../x', state: 'A'.repeat(43) })).rejects.toMatchObject({ code: 'forge-invalid-request' });
-    await expect(forgeRequest({ socketPath: '/tmp/none.sock', op: 'app-authorized', code: 'abcdefgh1234', state: 'short' })).rejects.toMatchObject({ code: 'forge-invalid-request' });
+    await expectRejected(forgeRequest({ socketPath: '/tmp/none.sock', op: 'new-app', origin: 'https://evil.example' }), { code: 'forge-invalid-request' });
+    await expectRejected(forgeRequest({ socketPath: '/tmp/none.sock', op: 'app-created', code: '../../x', state: 'A'.repeat(43) }), { code: 'forge-invalid-request' });
+    await expectRejected(forgeRequest({ socketPath: '/tmp/none.sock', op: 'app-authorized', code: 'abcdefgh1234', state: 'short' }), { code: 'forge-invalid-request' });
   });
 });
 

@@ -15,6 +15,7 @@ import { forwardToSite, siteSetupLayout, startSiteHost } from '../src/sites/host
 import { openSiteRegistry, siteLayout, slugFromLabel, validateRegistry } from '../src/sites/registry.js';
 import { storeContextFromConfig } from '../src/store.js';
 import { ownerConfigFromSetup } from '../src/first-run.js';
+import { expectRejected, expectRejectedToThrow } from './async-assert.js';
 
 const example = JSON.parse(await readFile(new URL('../owner-alpha.example.json', import.meta.url), 'utf8'));
 const roots = [];
@@ -60,19 +61,19 @@ test('migration writes site 1 once, in place, and keeps it unchanged when sites 
   const again = await registry.migrateLegacy({ port: 4517, repository: 'https://github.com/CyberSader/Test-Site' });
   expect(again.sites[0]).toEqual(first.sites[0]);
   expect(again.sites.map((s) => s.slug)).toEqual(['site-1', 'cyberchief', 'second']);
-  await expect(registry.migrateLegacy({ port: 4517, repository: 'https://github.com/cybersader/elsewhere.git' })).rejects.toMatchObject({ code: 'legacy-repository-changed' });
-  await expect(registry.migrateLegacy({ port: 4600 })).rejects.toMatchObject({ code: 'legacy-port-changed' });
-  await expect(registry.addSite({ label: 'Cyberchief', repository: 'x/y' })).rejects.toMatchObject({ code: 'site-exists' });
-  await expect(registry.addSite({ label: 'Other', repository: 'cybersader/cyberchief' })).rejects.toMatchObject({ code: 'repository-in-use' });
+  await expectRejected(registry.migrateLegacy({ port: 4517, repository: 'https://github.com/cybersader/elsewhere.git' }), { code: 'legacy-repository-changed' });
+  await expectRejected(registry.migrateLegacy({ port: 4600 }), { code: 'legacy-port-changed' });
+  await expectRejected(registry.addSite({ label: 'Cyberchief', repository: 'x/y' }), { code: 'site-exists' });
+  await expectRejected(registry.addSite({ label: 'Other', repository: 'cybersader/cyberchief' }), { code: 'repository-in-use' });
   // Case-normalised: neither site 1's repository nor an added site's, in any letter case.
-  await expect(registry.addSite({ label: 'Other', repository: 'CyberSader/CyberChief' })).rejects.toMatchObject({ code: 'repository-in-use' });
-  await expect(registry.addSite({ label: 'Other', repository: 'CYBERSADER/test-site' })).rejects.toMatchObject({ code: 'repository-in-use' });
-  await expect(registry.addSite({ label: 'Other' })).rejects.toMatchObject({ code: 'invalid-repository' });
+  await expectRejected(registry.addSite({ label: 'Other', repository: 'CyberSader/CyberChief' }), { code: 'repository-in-use' });
+  await expectRejected(registry.addSite({ label: 'Other', repository: 'CYBERSADER/test-site' }), { code: 'repository-in-use' });
+  await expectRejected(registry.addSite({ label: 'Other' }), { code: 'invalid-repository' });
   const current = await registry.read();
   expect(() => validateRegistry({ ...current, sites: [current.sites[0], { ...current.sites[1], repository: 'cybersader/TEST-SITE' }, current.sites[2]] })).toThrow();
   // Overlapping port blocks are refused too.
   expect(() => validateRegistry({ ...current, sites: [current.sites[0], { ...current.sites[1], ports: { owner: 4519, reader: 4520 } }, current.sites[2]] })).toThrow();
-  await expect(registry.setState('site-1', 'removed')).rejects.toMatchObject({ code: 'legacy-site-kept' });
+  await expectRejected(registry.setState('site-1', 'removed'), { code: 'legacy-site-kept' });
   expect(slugFromLabel('Café Notes')).toBe('cafe-notes');
   expect(() => validateRegistry({ v: 1, nextPort: 4525, sites: [first.sites[0], { ...added, ports: { owner: 4517, reader: 4518 } }] })).toThrow();
 });
@@ -89,7 +90,7 @@ test('an older registry gets site 1 repository on its next start, unless an adde
   const other = openSiteRegistry({ file: path.join(root, 'b.json'), clock: () => 1 });
   await other.migrateLegacy({ port: 4517 });
   await other.addSite({ label: 'Taken', repository: 'cybersader/test-site' });
-  await expect(other.migrateLegacy({ port: 4517, repository: 'https://github.com/cybersader/test-site.git' })).rejects.toMatchObject({ code: 'invalid-site-registry' });
+  await expectRejected(other.migrateLegacy({ port: 4517, repository: 'https://github.com/cybersader/test-site.git' }), { code: 'invalid-site-registry' });
 });
 
 test('two sites never share a job store, cookie, Iroh identity, device registry or files', () => {
@@ -213,7 +214,7 @@ test('renders on the whole server run one at a time, in request order', async ()
   expect(order).toEqual(['start site-a', 'end site-a', 'start site-c', 'end site-c']);
   expect(waits).toEqual(['b']);
   // A failed render releases the lease.
-  await expect(withRenderLease(async () => { throw new Error('boom'); })).rejects.toThrow('boom');
+  await expectRejectedToThrow(withRenderLease(async () => { throw new Error('boom'); }), 'boom');
   expect(await withRenderLease(async () => 'after')).toBe('after');
   expect(renderLeaseState()).toEqual({ active: 0, waiting: 0 });
 });
@@ -293,11 +294,11 @@ test('the host starts each added site beside site 1 and routes by its own addres
     expect(fixture.live.size).toBe(0);
     // Once the site's gatekeeper trusts an owner, no pairing code is made at all.
     fixture.ringStates.set('cyberchief', 'pinned');
-    await expect(host.inviteOwner('cyberchief')).rejects.toMatchObject({ code: 'site-has-owner' });
+    await expectRejected(host.inviteOwner('cyberchief'), { code: 'site-has-owner' });
     expect(fixture.live.size).toBe(0);
     fixture.ringStates.delete('cyberchief');
     expect((await registry.site('cyberchief')).state).toBe('waiting-for-owner');
-    await expect(host.inviteOwner('site-1')).rejects.toMatchObject({ code: 'site-not-running' });
+    await expectRejected(host.inviteOwner('site-1'), { code: 'site-not-running' });
     // A request naming an added site's own address reaches that site unchanged.
     const target = host.siteForHost(new URL(servers[0].url).host);
     expect(target).not.toBeNull();
@@ -437,7 +438,7 @@ test('a broken added site never stops site 1 or the other sites, and shows as fa
   // A registry that cannot be migrated fails the host only; the caller keeps site 1 (server.js).
   await writeFile(path.join(roots.nodeConfig, 'sites.json'), JSON.stringify({ v: 1, nextPort: 4521, sites: [{ slug: 'site-1', label: 'First site', layout: 'legacy',
     state: 'ready', ports: { owner: 4517, reader: 4518 }, publisher: null, owners: [], runner: 'node-render', repository: null, createdAt: 1 }] }), { mode: 0o600 });
-  await expect(startSiteHost({ firstPort: 4600, registry, startSite, roots })).rejects.toMatchObject({ code: 'legacy-port-changed' });
+  await expectRejected(startSiteHost({ firstPort: 4600, registry, startSite, roots }), { code: 'legacy-port-changed' });
 });
 
 test('the administrator holds no owner session on an added site', async () => {

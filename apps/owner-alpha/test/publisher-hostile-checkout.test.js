@@ -11,6 +11,7 @@ import { validateOwnerAlphaConfig } from '../src/config.js';
 import { pipelineArtifactPaths } from '../src/pipeline.js';
 import { requestPublication } from '../src/publisher/client.js';
 import { prepareStore, storeContextFromConfig } from '../src/store.js';
+import { expectRejected } from './async-assert.js';
 
 const APP = path.resolve(import.meta.dir, '..');
 const CLI = path.join(APP, 'bin/owner-alpha-publisher.js');
@@ -186,7 +187,7 @@ process.stdout.write(JSON.stringify(result));
     await appExited;
     const violation = path.join(root, 'publisher-git.jsonl.violation');
     try {
-      await expect(lstat(violation)).rejects.toMatchObject({ code: 'ENOENT' });
+      await expectRejected(lstat(violation), { code: 'ENOENT' });
     } finally {
       fixtureRoots.delete(root);
       await rm(root, { recursive: true, force: true });
@@ -201,9 +202,9 @@ async function checkOutcome(fx, { refused = false } = {}) {
   const wanted = refused ? fx.base : fx.bound;
   expect(git(fx.primary, 'for-each-ref', '--format=%(objectname) %(refname)')).toBe(`${wanted} refs/heads/main`);
   expect(git(fx.second, 'for-each-ref')).toBe('');
-  if (refused) await expect(lstat(fx.receipt)).rejects.toMatchObject({ code: 'ENOENT' });
+  if (refused) await expectRejected(lstat(fx.receipt), { code: 'ENOENT' });
   else expect(JSON.parse(await readFile(fx.receipt, 'utf8')).result.commit).toBe(wanted);
-  await expect(lstat(fx.canary)).rejects.toMatchObject({ code: 'ENOENT' });
+  await expectRejected(lstat(fx.canary), { code: 'ENOENT' });
   const calls = (await readFile(fx.log, 'utf8')).trim().split('\n').map(JSON.parse);
   for (const { args, cwd, nosystem, global, prompt, configCount } of calls) {
     expect(args.slice(0, 2)).toEqual(['--git-dir', fx.repo]);

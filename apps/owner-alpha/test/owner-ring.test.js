@@ -13,6 +13,7 @@ import { ownerRequest } from '../src/publisher/owner-control.js';
 import { RING_FILES } from '../src/publisher/owner-ring.js';
 import { startOwnerServices } from '../src/publisher/owner-services.js';
 import { createDevice } from './signed-device.js';
+import { expectRejected } from './async-assert.js';
 
 const clean = [];
 afterEach(async () => {
@@ -88,7 +89,7 @@ async function fixture({ strength = DEFAULT_RING_POLICY.approvalStrength } = {})
   return { service, start, socketPath, owners, clock, logs, phone, tablet, kit, policy, genesis, bootstrap, signPublish };
 }
 
-const refuses = (task, reason) => expect(task).rejects.toMatchObject({ details: { reason } });
+const refuses = (task, reason) => expectRejected(task, { details: { reason } });
 
 test('public client bootstrap pins one genesis and never sends a recovery secret', async () => {
   const f = await fixture();
@@ -113,7 +114,7 @@ test('first-device claim is private, expiring, replaceable and cannot be used fo
   expect(await ownerRequest({ socketPath: f.socketPath, op: 'status' })).toMatchObject({ identity: 'ring', ringState: 'uninitialized' });
   const stamp = async (claim, history = f.genesis) => ringClaimMac(claim, ring.publisher, await ringEntryHash(history[0]));
   const replace = (policy) => append([], f.tablet, 'genesis', { device: f.tablet.ringKey, recoveryKey: f.kit.ringKey.publicKey, policy });
-  await expect(ownerRequest({ socketPath: f.socketPath, op: 'ring-claim-open' })).rejects.toMatchObject({ code: 'owner-invalid-request' });
+  await expectRejected(ownerRequest({ socketPath: f.socketPath, op: 'ring-claim-open' }), { code: 'owner-invalid-request' });
   const old = await ring.openClaim();
   expect(old.expiresAt).toBe(START + 30 * 60_000);
   expect((await stat(path.join(f.owners.checkpointDirectory, 'first-device-claim.json'))).mode & 0o777).toBe(0o600);
@@ -135,7 +136,7 @@ test('first-device claim is private, expiring, replaceable and cannot be used fo
   const last = await ring.openClaim();
   const pin = await ringEntryHash(f.genesis[0]);
   expect(await ring.claimRing(f.genesis, await stamp(last.claim))).toMatchObject({ head: { ringId: pin, seq: 0 } });
-  await expect(stat(path.join(f.owners.checkpointDirectory, 'first-device-claim.json'))).rejects.toMatchObject({ code: 'ENOENT' });
+  await expectRejected(stat(path.join(f.owners.checkpointDirectory, 'first-device-claim.json')), { code: 'ENOENT' });
   await refuses(ring.openClaim(), 'genesis-already-pinned');
   await refuses(ring.claimRing(f.genesis, await stamp(last.claim)), 'genesis-already-pinned');
   expect(f.logs.join('\n')).not.toContain(last.claim);
@@ -199,8 +200,8 @@ test('a signature for a nonce issued under a previous policy cannot authorize a 
   expect(proof.body).toMatchObject({ kind: 'owner-ring-view', challenge, nonce: record.intent.nonce, head: { seq: 1 } });
   const changed = await append(unlocked, f.phone, 'policy', f.policy);
   await f.service.ownerKeys.importHistory(changed);
-  await expect(ownerRequest({ socketPath: f.socketPath, op: 'ring-view', challenge, nonce: record.intent.nonce }))
-    .rejects.toMatchObject({ code: 'owner-approval-expired' });
+  await expectRejected(ownerRequest({ socketPath: f.socketPath, op: 'ring-view', challenge, nonce: record.intent.nonce }),
+    { code: 'owner-approval-expired' });
   await refuses(f.service.gate.authorize(record, TARGET), 'nonce-unknown-or-used');
   expect((await f.service.gate.authorize(await f.signPublish(), TARGET)).admitted.keyId).toBe(f.phone.keyId);
 });
@@ -255,8 +256,8 @@ test('only a gatekeeper-observed recovery start counts, across retry and restart
 });
 
 test('installed launch and copied config reject report-only approval', async () => {
-  await expect(startOwnerServices({ owners: { mode: 'report' } })).rejects.toMatchObject({ code: 'invalid-config' });
-  await expect(runSetupForgeCli({ owners: { mode: 'report' } })).rejects.toMatchObject({ code: 'invalid-config' });
+  await expectRejected(startOwnerServices({ owners: { mode: 'report' } }), { code: 'invalid-config' });
+  await expectRejected(runSetupForgeCli({ owners: { mode: 'report' } }), { code: 'invalid-config' });
   const config = JSON.parse(await readFile(path.resolve(import.meta.dir, '../owner-alpha.example.json'), 'utf8'));
   expect(() => validateOwnerAlphaConfig({ ...config, owners: { mode: 'report' } })).toThrow();
   expect(() => validateOwnerAlphaConfig({ ...config, publisher: { ...config.publisher, mode: 'report' } })).toThrow();

@@ -18,6 +18,7 @@ import {
   startOwnerAlphaServer,
   startReaderServer,
 } from '../src/server.js';
+import { expectRejected, expectRejectedToThrow } from './async-assert.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -1289,7 +1290,7 @@ describe('owner-alpha runtime startup', () => {
     const save = gate.wrapAsync(async ({ jobId }) => ({ jobId }));
     expect(gate.recovering()).toBe('running');
     expect(() => start({ jobId: 'a' })).toThrow(expect.objectContaining({ code: 'recovery-in-progress' }));
-    await expect(save({ jobId: 'a' })).rejects.toHaveProperty('code', 'recovery-in-progress');
+    expect(await expectRejected(save({ jobId: 'a' }))).toHaveProperty('code', 'recovery-in-progress');
     gate.settle(true);
     expect(gate.recovering()).toBe(false);
     // Publication needs its durable acceptance handle back at once, not a promise.
@@ -1358,7 +1359,7 @@ describe('owner-alpha runtime startup', () => {
     expect(await refused.json()).toEqual({ error: { code: 'recovery-in-progress',
       message: 'Finishing an earlier publish. Try again in a moment.' } });
     // Paired devices and the signed socket reach the same pipeline entry.
-    await expect(gatedSave({ jobId: 'job-device' })).rejects.toHaveProperty('code', 'recovery-in-progress');
+    expect(await expectRejected(gatedSave({ jobId: 'job-device' }))).toHaveProperty('code', 'recovery-in-progress');
     expect(saves).toEqual([]);
 
     if (outcome === 'settles') {
@@ -1369,11 +1370,11 @@ describe('owner-alpha runtime startup', () => {
       expect(saves).toEqual(['job-runtime']);
     } else {
       finish.reject(new Error('resume failed'));
-      await expect(started.recovery).rejects.toThrow('resume failed');
+      await expectRejectedToThrow(started.recovery, 'resume failed');
       const stillRefused = await saveRequest(ownerFetch, opened, { editedText: '# Updated\n' });
       expect(stillRefused.status).toBe(503);
       expect((await stillRefused.json()).error.code).toBe('recovery-failed');
-      await expect(gatedSave({ jobId: 'job-device' })).rejects.toHaveProperty('code', 'recovery-failed');
+      expect(await expectRejected(gatedSave({ jobId: 'job-device' }))).toHaveProperty('code', 'recovery-failed');
       expect(saves).toEqual([]);
       const reading = await ownerFetch(request('/api/jobs/job-runtime', { headers: { Cookie: opened.cookie } }));
       expect(reading.status).toBe(200);

@@ -20,6 +20,7 @@ import { createOwnerProposalReviewService } from '../src/proposal-review-service
 import { createOwnerAlphaHandler } from '../src/server.js';
 import { OWNER_SITE_ARTIFACT_TYPE, OWNER_SITE_MANIFEST_FILENAME } from '../src/site.js';
 import { storeContextFromConfig, prepareStore } from '../src/store.js';
+import { expectRejected } from './async-assert.js';
 
 const example = JSON.parse(await readFile(new URL('../owner-alpha.example.json', import.meta.url), 'utf8'));
 const START = Date.parse('2026-11-21T10:00:00Z');
@@ -135,13 +136,6 @@ async function view(handler, cookie, pathname) {
 
 const refused = { code: 'proposal-submission-refused', message: 'proposal submission was refused', details: {} };
 const unauthorized = { code: 'invalid-session', message: 'a verified owner session is required', details: {} };
-
-// Avoid Bun 1.3.11's synchronous `.rejects` event-loop re-entry while sockets close.
-async function expectRejected(promise, expected) {
-  try { await promise; }
-  catch (error) { expect(error).toMatchObject(expected); return; }
-  throw new Error('expected rejection');
-}
 
 test('signed agent enters the same inbox with escaped identity; only the owner can approve and no source changes', async () => {
   const f = await setup();

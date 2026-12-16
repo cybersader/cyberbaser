@@ -14,6 +14,7 @@ import { createDevicePrincipalAdapter } from '../src/core/principal.js';
 import { PROPOSAL_BUDGET } from '../src/core/proposal-submission.js';
 import { signedInputDigest, signedRequestBytes } from '../src/core/signed-request.js';
 import { bindEndpoint, CMD_ALPN, IROH_COMMANDS, irohAudience, PAIR_ALPN, sendSignedRequestOverIroh, startIrohCarrier } from '../src/iroh-carrier.js';
+import { expectRejected } from './async-assert.js';
 
 // A paired phone sends the note it has open (path + text); the node binds it
 // to the committed vault text and queues an ordinary proposal. A full-access
@@ -143,7 +144,7 @@ test('submitCapture: queues as the paired device with the propose grant and shar
   for (let i = 2; i < PROPOSAL_BUDGET.attempts; i += 1) {
     await run('submitCapture', { path: 'Notes/Garden.md', text: BASE.replace('daily', `day ${i}`) });
   }
-  await expect(run('submitCapture', { path: 'Notes/Garden.md', text: BASE.replace('daily', 'more') })).rejects.toHaveProperty('code', 'proposal-budget-exhausted');
+  expect(await expectRejected(run('submitCapture', { path: 'Notes/Garden.md', text: BASE.replace('daily', 'more') }))).toHaveProperty('code', 'proposal-budget-exhausted');
   expect(submitted.length).toBe(PROPOSAL_BUDGET.attempts - 1);
 });
 
@@ -152,9 +153,9 @@ test('submitCapture and readNoteStatus refuse devices without the grant; propose
   const config = configFor(checkout);
   // A device without propose cannot capture.
   const reader = commandsFor({ config, grants: ['read'] });
-  await expect(reader.run('submitCapture', { path: 'garden.md', text: 'x' })).rejects.toHaveProperty('code', 'invalid-session');
+  expect(await expectRejected(reader.run('submitCapture', { path: 'garden.md', text: 'x' }))).toHaveProperty('code', 'invalid-session');
   // A device without propose or publication gets no status at all.
-  await expect(reader.run('readNoteStatus', { path: 'garden.md' })).rejects.toHaveProperty('code', 'invalid-session');
+  expect(await expectRejected(reader.run('readNoteStatus', { path: 'garden.md' }))).toHaveProperty('code', 'invalid-session');
   // A propose-only phone or agent gets only the public tier: no drafts, no
   // mapping, no publishing (here the node has no selection, so not public).
   const proposer = commandsFor({ config, grants: ['propose'] });
@@ -164,7 +165,7 @@ test('submitCapture and readNoteStatus refuse devices without the grant; propose
   // Paths outside the vault policy are refused before any Git read.
   let reads = 0;
   const counted = commandsFor({ config, grants: ['propose'], readCaptureBase: async (input) => { reads += 1; return readCommittedDelivery(input); } });
-  await expect(counted.run('submitCapture', { path: '.workspace/x.md', text: 'x' })).rejects.toHaveProperty('code', 'capture-path-refused');
+  expect(await expectRejected(counted.run('submitCapture', { path: '.workspace/x.md', text: 'x' }))).toHaveProperty('code', 'capture-path-refused');
   expect(reads).toBe(0);
 });
 

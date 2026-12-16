@@ -1,4 +1,5 @@
 import { expect, test } from 'bun:test';
+import { expectRejectedToThrow } from './async-assert.js';
 
 /** Register a carrier against the ingress contract. The adapter returns actual
  * bound numeric socket addresses, not a copy of its input selection. */
@@ -28,9 +29,9 @@ export function checkReachConformance(name, open, { localIPv4, absentIPv4 }) {
   }
 
   test(`${name}: an unavailable address fails instead of falling back`, async () => {
-    await expect((async () => {
+    await expectRejectedToThrow((async () => {
       const binding = await open(`private-address:${absentIPv4}`);
       await binding.close();
-    })()).rejects.toThrow();
+    })());
   });
 }

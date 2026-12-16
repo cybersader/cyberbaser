@@ -10,6 +10,7 @@ import { createSaveHandler, pipelineArtifactPaths } from '../src/pipeline.js';
 import { runOwnerAlphaServer } from '../src/server.js';
 import { assertCheckoutReady } from '../src/source.js';
 import { storeContextFromConfig } from '../src/store.js';
+import { expectRejected } from './async-assert.js';
 
 const cleanup = [];
 afterEach(async () => {
@@ -92,7 +93,7 @@ test('node startup recovers the exact local commit without rendering or requesti
   const f = await fixture();
   const before = await loadDurableJob(f.context, jobId);
   expect(f.notes('rev-parse', 'HEAD^')).toBe(f.base);
-  await expect(assertCheckoutReady(f.config)).rejects.toMatchObject({ code: 'checkout-not-at-origin-branch' });
+  await expectRejected(assertCheckoutReady(f.config), { code: 'checkout-not-at-origin-branch' });
   const runtime = await f.start();
   expect(await runtime.recovery).toMatchObject([{ jobId, state: 'awaiting-approval' }]);
   expect(await loadDurableJob(f.context, jobId)).toEqual(before);
@@ -104,7 +105,7 @@ test('node startup recovers the exact local commit without rendering or requesti
 
 test('node startup still refuses an unrecorded local commit', async () => {
   const f = await fixture({ pending: false });
-  await expect(f.start()).rejects.toMatchObject({ code: 'checkout-not-at-origin-branch' });
+  await expectRejected(f.start(), { code: 'checkout-not-at-origin-branch' });
   expect(f.notes('rev-parse', 'HEAD')).toBe(f.head);
   expect(f.mirrorHead()).toBe(f.base);
   expect(f.requests()).toBe(0);
@@ -114,7 +115,7 @@ test('node startup refuses another local commit stacked on the pending one', asy
   const f = await fixture();
   f.notes('commit', '-qm', 'Extra local commit', '--allow-empty');
   const head = f.notes('rev-parse', 'HEAD');
-  await expect(f.start()).rejects.toMatchObject({ code: 'checkout-not-at-origin-branch' });
+  await expectRejected(f.start(), { code: 'checkout-not-at-origin-branch' });
   expect(f.notes('rev-parse', 'HEAD')).toBe(head);
   expect(f.notes('rev-parse', 'HEAD^')).toBe(f.head);
   expect(f.mirrorHead()).toBe(f.base);
@@ -124,7 +125,7 @@ test('node startup does not conceal local changes on top of a pending commit', a
   const f = await fixture();
   const dirty = '# Note\n\nUncommitted changes.\n';
   await writeFile(f.source, dirty);
-  await expect(f.start()).rejects.toMatchObject({ code: 'checkout-not-at-origin-branch' });
+  await expectRejected(f.start(), { code: 'checkout-not-at-origin-branch' });
   expect(await readFile(f.source, 'utf8')).toBe(dirty);
   expect(f.requests()).toBe(1);
 });
@@ -133,7 +134,7 @@ test('node startup refuses a recorded commit when the mirror moved', async () =>
   const f = await fixture();
   const different = f.notes('commit-tree', f.notes('rev-parse', `${f.base}^{tree}`), '-p', f.base, '-m', 'Mirror advanced independently');
   f.notes('push', '-q', '--', f.mirror, `${different}:refs/heads/main`);
-  await expect(f.start()).rejects.toMatchObject({ code: 'checkout-not-at-origin-branch' });
+  await expectRejected(f.start(), { code: 'checkout-not-at-origin-branch' });
   expect(f.notes('rev-parse', 'HEAD')).toBe(f.head);
   expect(f.mirrorHead()).toBe(different);
   expect(f.requests()).toBe(1);
@@ -142,7 +143,7 @@ test('node startup refuses a recorded commit when the mirror moved', async () =>
 test('node startup refuses a recorded commit when the job was cancelled', async () => {
   const f = await fixture();
   await transitionDurableJob(f.context, jobId, 'cancelled', { at: new Date().toISOString(), reason: 'fixture-cancelled' });
-  await expect(f.start()).rejects.toMatchObject({ code: 'checkout-not-at-origin-branch' });
+  await expectRejected(f.start(), { code: 'checkout-not-at-origin-branch' });
   expect(f.notes('rev-parse', 'HEAD')).toBe(f.head);
   expect(f.requests()).toBe(1);
 });
@@ -158,7 +159,7 @@ test('node startup refuses a commit whose tree disagrees with the durable exact 
   effect.result.commit = head;
   effect.result.verification.commit = head;
   await writeFile(file, JSON.stringify(effect));
-  await expect(f.start()).rejects.toMatchObject({ code: 'checkout-not-at-origin-branch' });
+  await expectRejected(f.start(), { code: 'checkout-not-at-origin-branch' });
   expect(f.notes('rev-parse', 'HEAD')).toBe(head);
   expect(f.requests()).toBe(1);
 });

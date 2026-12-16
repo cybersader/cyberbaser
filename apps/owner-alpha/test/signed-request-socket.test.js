@@ -14,6 +14,7 @@ import { signedInputDigest, signedRequestBytes } from '../src/core/signed-reques
 import { canonicalJson } from '../src/json.js';
 import { runOwnerAlphaServer } from '../src/server.js';
 import { sendSignedRequest, signedSocketAudience, SIGNED_REQUEST_MAX_BYTES, startSignedRequestSocket } from '../src/signed-request-socket.js';
+import { expectRejected } from './async-assert.js';
 
 const example = JSON.parse(await readFile(new URL('../owner-alpha.example.json', import.meta.url), 'utf8'));
 const keyCli = new URL('../bin/owner-alpha-keys.js', import.meta.url).pathname;
@@ -74,21 +75,21 @@ test('registry is optional, policy-stable, and refused before startup effects if
     expect(await git.exited).toBe(0);
     await writeFile(path.join(root, '.gitignore'), '.workspace/\n');
     await start();
-    await expect(start(file)).rejects.toMatchObject({ code: 'device-registry-invalid' });
+    await expectRejected(start(file), { code: 'device-registry-invalid' });
     const entry = JSON.parse((await child(['generate', 'Agent', '--agent', '--grant', 'propose', '--out', path.join(root, 'key')])).stdout);
     const registry = { ownerId: data.owner.identity, entries: [entry] };
     await writeFile(file, JSON.stringify(registry), { mode: 0o600 });
     await start(file);
     await chmod(file, 0o644);
-    await expect(start(file)).rejects.toMatchObject({ code: 'device-registry-invalid' });
+    await expectRejected(start(file), { code: 'device-registry-invalid' });
     await chmod(file, 0o600);
     await symlink(file, link);
-    await expect(start(link)).rejects.toMatchObject({ code: 'device-registry-invalid' });
+    await expectRejected(start(link), { code: 'device-registry-invalid' });
     const inVault = path.join(checkout, 'keys.json');
     await writeFile(inVault, JSON.stringify(registry), { mode: 0o600 });
-    await expect(start(inVault)).rejects.toMatchObject({ code: 'device-registry-invalid' });
+    await expectRejected(start(inVault), { code: 'device-registry-invalid' });
     await writeFile(file, JSON.stringify({ ...registry, entries: [{ ...entry, grants: ['apply'] }] }));
-    await expect(start(file)).rejects.toMatchObject({ code: 'device-registry-invalid' });
+    await expectRejected(start(file), { code: 'device-registry-invalid' });
     expect(siteStarts).toBe(2);
   } finally { await rm(root, { recursive: true, force: true }); }
 });
@@ -147,14 +148,14 @@ test('private signed socket accepts one verified command; all bad requests have 
   try {
     const args = { socketPath, commands, verifier };
     await chmod(root, 0o755);
-    await expect(startSignedRequestSocket(args)).rejects.toMatchObject({ code: 'signed-socket-unsafe' });
+    await expectRejected(startSignedRequestSocket(args), { code: 'signed-socket-unsafe' });
     await chmod(root, 0o700);
     await mkdir(path.join(root, 'real'), { mode: 0o700 });
     await symlink(path.join(root, 'real'), path.join(root, 'alias'));
-    await expect(startSignedRequestSocket({ ...args, socketPath: path.join(root, 'alias', 'signed.sock') })).rejects.toMatchObject({ code: 'signed-socket-unsafe' });
+    await expectRejected(startSignedRequestSocket({ ...args, socketPath: path.join(root, 'alias', 'signed.sock') }), { code: 'signed-socket-unsafe' });
     const occupied = path.join(root, 'occupied.sock');
     await writeFile(occupied, 'keep');
-    await expect(startSignedRequestSocket({ ...args, socketPath: occupied })).rejects.toMatchObject({ code: 'signed-socket-unsafe' });
+    await expectRejected(startSignedRequestSocket({ ...args, socketPath: occupied }), { code: 'signed-socket-unsafe' });
     expect(await readFile(occupied, 'utf8')).toBe('keep');
     service = await startSignedRequestSocket(args);
     expect((await lstat(socketPath)).mode & 0o7777).toBe(0o600);

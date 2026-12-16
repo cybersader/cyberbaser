@@ -6,6 +6,7 @@ import { createEditSession, defaultGitRunner } from '../src/source.js';
 import { changeSetCorrection } from '../src/change-set-operation.js';
 import { deriveProposalApplication } from '../src/proposal-application.js';
 import { prepareApprovedProposalInput } from '../src/approved-proposal.js';
+import { expectRejected } from './async-assert.js';
 
 export function registerV2ApplicationCases(api) {
   const { test, expect, cleanup, createFixture, git, path, mkdir, writeFile, readFile, ownerRuntime,
@@ -120,7 +121,7 @@ export function registerV2ApplicationCases(api) {
     const stale = await request('/owner/stage', { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ changeSet: JSON.stringify(handoff) }).toString() });
     expect((await request(stale.headers.get('location'), { headers: { Cookie: cookie } })).status).toBe(409);
     await unlink(path.join(runtime.context.storeRoot, 'owner-direct/OA-owner-direct-atomic.json'));
-    await expect(runtime.handler.resumeJob({ jobId: 'OA-owner-direct-atomic' })).rejects.toHaveProperty('code', 'artifact-not-found');
+    expect(await expectRejected(runtime.handler.resumeJob({ jobId: 'OA-owner-direct-atomic' }))).toHaveProperty('code', 'artifact-not-found');
     expect(await gitState(item.checkout)).toEqual(after);
   });
 

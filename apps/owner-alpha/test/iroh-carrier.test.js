@@ -13,6 +13,7 @@ import { createDevicePrincipalAdapter } from '../src/core/principal.js';
 import { signedInputDigest, signedRequestBytes } from '../src/core/signed-request.js';
 import { bindEndpoint, CMD_ALPN, connectToNode, exchange, irohAudience, irohChannelBinding, loadNodeSecret, PAIR_ALPN,
   sendSignedRequestOverIroh, startIrohCarrier } from '../src/iroh-carrier.js';
+import { expectRejectedToThrow } from './async-assert.js';
 
 const example = await Bun.file(new URL('../owner-alpha.example.json', import.meta.url)).json();
 const cleanup = [];
@@ -86,10 +87,10 @@ test('enrol and revoke persist as create-once private records and revoked keys n
   const { keyId } = await store.enrol({ kind: 'agent', label: 'Agent one', grants: ['propose'], publicKey: key.publicKey, irohNodeId: peer });
   expect(store.registry.find(keyId).irohNodeId).toBe(peer);
   // An agent may hold only propose; owner devices only owner grants.
-  await expect(store.enrol({ kind: 'agent', label: 'Greedy', grants: ['propose', 'publish'], publicKey: deviceKey().publicKey, irohNodeId: nodeIdOf() })).rejects.toThrow();
-  await expect(store.enrol({ kind: 'owner-device', label: 'Odd', grants: ['root'], publicKey: deviceKey().publicKey, irohNodeId: nodeIdOf() })).rejects.toThrow();
+  await expectRejectedToThrow(store.enrol({ kind: 'agent', label: 'Greedy', grants: ['propose', 'publish'], publicKey: deviceKey().publicKey, irohNodeId: nodeIdOf() }));
+  await expectRejectedToThrow(store.enrol({ kind: 'owner-device', label: 'Odd', grants: ['root'], publicKey: deviceKey().publicKey, irohNodeId: nodeIdOf() }));
   // The same public key cannot be enrolled twice.
-  await expect(store.enrol({ kind: 'agent', label: 'Again', grants: ['propose'], publicKey: key.publicKey, irohNodeId: nodeIdOf() })).rejects.toThrow();
+  await expectRejectedToThrow(store.enrol({ kind: 'agent', label: 'Again', grants: ['propose'], publicKey: key.publicKey, irohNodeId: nodeIdOf() }));
   const reopened = await openDeviceStore({ directory, ownerId: 'cybersader', parentDirectory: root });
   expect(reopened.registry.find(keyId)?.revoked).toBe(false);
   await reopened.revoke(keyId);
@@ -107,7 +108,7 @@ test('enrol and revoke persist as create-once private records and revoked keys n
   const loose = path.join(root, 'loose');
   await mkdir(loose, { mode: 0o755 });
   await chmod(loose, 0o755);
-  await expect(openDeviceStore({ directory: loose, ownerId: 'cybersader' })).rejects.toThrow();
+  await expectRejectedToThrow(openDeviceStore({ directory: loose, ownerId: 'cybersader' }));
 });
 
 // ---- Pairing rules (no network) ----
@@ -137,8 +138,8 @@ test('pairing: words match, Confirm enrols exactly the picked grants once', asyn
   expect(await manager.confirm({ enrollmentId: started.enrollmentId, words })).toEqual({ keyId: 'agent-1' });
   expect(await waiting).toEqual({ ok: true, keyId: 'agent-1', grants: ['propose'] });
   expect(enrolled).toEqual([{ kind: 'agent', label: 'Writer', grants: ['propose'], publicKey: message.devicePublicKey, irohNodeId: clientEndpointId }]);
-  await expect(manager.confirm({ enrollmentId: started.enrollmentId, words })).rejects.toThrow();
-  await expect(manager.attempt(clientEndpointId, message)).rejects.toThrow();
+  await expectRejectedToThrow(manager.confirm({ enrollmentId: started.enrollmentId, words }));
+  await expectRejectedToThrow(manager.attempt(clientEndpointId, message));
 });
 
 test('pairing: expired, reused, wrong-secret, wrong-word, unconfirmed and tampered attempts enrol nothing', async () => {
@@ -150,29 +151,29 @@ test('pairing: expired, reused, wrong-secret, wrong-word, unconfirmed and tamper
   const expired = manager.start({ kind: 'agent', access: 'propose', label: 'Late' });
   at.now += PAIRING_CODE_TTL_MS;
   const late = attempt(expired);
-  await expect(manager.attempt(late.clientEndpointId, late.message)).rejects.toThrow();
+  await expectRejectedToThrow(manager.attempt(late.clientEndpointId, late.message));
   // Wrong secret uses the code up; the right one afterwards is refused.
   const used = manager.start({ kind: 'agent', access: 'propose', label: 'Used' });
   const forged = attempt(used, { secret: randomBytes(32) });
-  await expect(manager.attempt(forged.clientEndpointId, forged.message)).rejects.toThrow();
+  await expectRejectedToThrow(manager.attempt(forged.clientEndpointId, forged.message));
   const genuine = attempt(used);
-  await expect(manager.attempt(genuine.clientEndpointId, genuine.message)).rejects.toThrow();
+  await expectRejectedToThrow(manager.attempt(genuine.clientEndpointId, genuine.message));
   // Grant tampering: the device message is closed, so it cannot carry grants.
   const tamper = manager.start({ kind: 'agent', access: 'propose', label: 'Tamper' });
   const t = attempt(tamper);
-  await expect(manager.attempt(t.clientEndpointId, { ...t.message, grants: ['publish'] })).rejects.toThrow();
+  await expectRejectedToThrow(manager.attempt(t.clientEndpointId, { ...t.message, grants: ['publish'] }));
   // Wrong words at Confirm close the attempt.
   const words = manager.start({ kind: 'agent', access: 'propose', label: 'Words' });
   const w = attempt(words);
   await manager.attempt(w.clientEndpointId, w.message);
-  await expect(manager.confirm({ enrollmentId: words.enrollmentId, words: ['acorn', 'amber', 'anchor', 'apple'] })).rejects.toThrow();
-  await expect(manager.confirm({ enrollmentId: words.enrollmentId, words: w.words })).rejects.toThrow();
+  await expectRejectedToThrow(manager.confirm({ enrollmentId: words.enrollmentId, words: ['acorn', 'amber', 'anchor', 'apple'] }));
+  await expectRejectedToThrow(manager.confirm({ enrollmentId: words.enrollmentId, words: w.words }));
   // No Confirm within the window.
   const idle = manager.start({ kind: 'agent', access: 'propose', label: 'Idle' });
   const i = attempt(idle);
   await manager.attempt(i.clientEndpointId, i.message);
   at.now += PAIRING_CODE_TTL_MS + 1;
-  await expect(manager.confirm({ enrollmentId: idle.enrollmentId, words: i.words })).rejects.toThrow();
+  await expectRejectedToThrow(manager.confirm({ enrollmentId: idle.enrollmentId, words: i.words }));
   expect(await manager.result(idle.enrollmentId, i.clientEndpointId)).toEqual({ ok: false });
   expect(enrolled).toEqual([]);
 });

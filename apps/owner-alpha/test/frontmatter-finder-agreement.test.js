@@ -10,6 +10,7 @@ import { applyEditorOperation, deriveEditorOperation } from '../src/operation.js
 import { assertFoldedWorkspaceNote } from '../src/owner-publication.js';
 import { deriveProposalApplication } from '../src/proposal-application.js';
 import { createEditSession, detectYamlFrontmatterRange } from '../src/source.js';
+import { expectRejected } from './async-assert.js';
 
 const relativePath = 'Fixture.md';
 const slug = 'fixture';
@@ -146,7 +147,7 @@ test('CRLF: every reader sees properties; browser still refuses the source, work
   const note = fixtureText('---\r\n', '\r\n');
   expectFinders(note, 'frontmatter');
   await withFixture(note.before, async ({ config, sessionFor }) => {
-    await expect(sessionFor()).rejects.toMatchObject({ code: 'source-not-lf-only' });
+    await expectRejected(sessionFor(), { code: 'source-not-lf-only' });
     const workspacePublication = true;
     expectPropertyRefusal({ session: await sessionFor({ workspacePublication }), editedText: note.after, config, workspacePublication });
   });

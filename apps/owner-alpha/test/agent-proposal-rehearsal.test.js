@@ -6,6 +6,7 @@ import { applyChangeSetProposal } from '@cyberbaser/proposal';
 import { AGENT_LABEL, createAgentProposalRehearsal, runAgentChild } from '../bin/agent-proposal-rehearsal.js';
 import { generateKey } from '../bin/owner-alpha-keys.js';
 import { AGENT_REHEARSAL_DELIVERY_PATH, createSuggestionsFixture, startSuggestionsRehearsal } from '../bin/suggestions-rehearsal-fixture.js';
+import { expectRejected, expectRejectedToThrow } from './async-assert.js';
 
 const projectRoot = path.resolve(import.meta.dir, '../../..');
 const capture = (text) => ({ source: 'workspace-fixture', path: 'draft.md', text });
@@ -100,7 +101,7 @@ test('agent child reaches real inbox; unchanged and wrong keys cannot add work; 
     expect(jobHtml).toContain('Local rehearsal complete');
     expect(jobHtml).toContain('Simulating live confirmation');
   } finally { await fixture.cleanup(); }
-  await expect(lstat(fixture.root)).rejects.toMatchObject({ code: 'ENOENT' });
+  await expectRejected(lstat(fixture.root), { code: 'ENOENT' });
 }, 20_000);
 
 test('LF workspace capture applied to a CRLF base produces only exact CRLF changes', async () => {
@@ -135,10 +136,10 @@ test('agent rehearsal refuses an external configured socket or Git destination b
   try {
     const config = { ...fixture.config, signedRequestSocket: '/tmp/outside-rehearsal.sock' };
     await writeFile(fixture.configFile, JSON.stringify(config));
-    await expect(startSuggestionsRehearsal(fixture, { simulatedRender: true })).rejects.toThrow('socket containment refused');
+    await expectRejectedToThrow(startSuggestionsRehearsal(fixture, { simulatedRender: true }), 'socket containment refused');
     config.signedRequestSocket = path.join(fixture.root, 'signed.sock');
     await writeFile(fixture.configFile, JSON.stringify(config));
     await fixture.git(fixture.checkout, ['remote', 'set-url', '--push', 'origin', '/tmp/outside-rehearsal.git']);
-    await expect(startSuggestionsRehearsal(fixture, { simulatedRender: true })).rejects.toThrow('remote containment refused');
+    await expectRejectedToThrow(startSuggestionsRehearsal(fixture, { simulatedRender: true }), 'remote containment refused');
   } finally { await fixture.cleanup(); }
 });

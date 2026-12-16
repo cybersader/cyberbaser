@@ -10,6 +10,7 @@ import { applyEditorOperation } from '../src/operation.js';
 import { createOwnerHandoffStore, guardOwnerDirect } from '../src/owner-direct.js';
 import { createEditSession } from '../src/source.js';
 import { BASE, EDITED, MAPPING, cleanup, publicationFixture } from './publication-fixture.js';
+import { expectRejected } from './async-assert.js';
 
 const example = JSON.parse(await readFile(new URL('../owner-alpha.example.json', import.meta.url), 'utf8'));
 const reviewEnabled = { ...example.proposalReview, enabled: true, socketPath: '/tmp/core-review.sock' };
@@ -45,9 +46,9 @@ test.each(protectedCommands)('%s refuses an absent or invalid principal before r
   const commands = fixtureCommands();
   const untouchable = new Proxy({}, { get() { throw new Error('input read before authorization'); } });
   for (const rejected of unverified) {
-    const result = commands[command](untouchable, rejected);
-    await expect(result).rejects.toBeInstanceOf(OwnerAlphaError);
-    await expect(result).rejects.toHaveProperty('code', 'invalid-session');
+    const error = await expectRejected(commands[command](untouchable, rejected));
+    expect(error).toBeInstanceOf(OwnerAlphaError);
+    expect(error).toHaveProperty('code', 'invalid-session');
   }
 });
 
@@ -79,7 +80,7 @@ test('a verified owner can read and Save raw source and separately inspect and S
   expect(raw.session).toEqual(source);
   expect(await commands.saveRawEdit({ editSessionId: raw.editSessionId, editedText: EDITED }, owner)).toEqual({ jobId: rawJobId, state: 'accepted' });
   expect(saves[0]).toEqual({ jobId: rawJobId, session: source, editedText: EDITED });
-  await expect(commands.saveRawEdit({ editSessionId: raw.editSessionId, editedText: EDITED }, owner)).rejects.toHaveProperty('code', 'edit-session-expired');
+  expect(await expectRejected(commands.saveRawEdit({ editSessionId: raw.editSessionId, editedText: EDITED }, owner))).toHaveProperty('code', 'edit-session-expired');
 
   const bytes = Buffer.from(BASE);
   const offset = bytes.indexOf('old');
@@ -90,21 +91,21 @@ test('a verified owner can read and Save raw source and separately inspect and S
     operations: [{ operationId: 'change-old', start: offset, end: offset + 3, expected: 'old', replacement: 'new' }],
   };
   // Staging alone is the intentionally unauthenticated exception.
-  await expect(commands.stageOwnerDirect({ handoff: {} })).rejects.toHaveProperty('code', 'invalid-owner-handoff');
+  expect(await expectRejected(commands.stageOwnerDirect({ handoff: {} }))).toHaveProperty('code', 'invalid-owner-handoff');
   const staged = await commands.stageOwnerDirect({ handoff });
   const review = await commands.inspectOwnerDirect(staged, owner);
   expect(review.session).toEqual(source);
   expect(review.operationCount).toBe(1);
   const authorizationPath = `owner-direct/${directJobId}.json`;
-  await expect(readJsonArtifact(f.context, authorizationPath)).rejects.toHaveProperty('code', 'artifact-not-found');
+  expect(await expectRejected(readJsonArtifact(f.context, authorizationPath))).toHaveProperty('code', 'artifact-not-found');
   const directSave = { editId: review.editId };
-  await expect(commands.saveOwnerDirect(directSave, otherDevice)).rejects.toHaveProperty('code', 'owner-handoff-expired');
+  expect(await expectRejected(commands.saveOwnerDirect(directSave, otherDevice))).toHaveProperty('code', 'owner-handoff-expired');
   expect(saves).toHaveLength(1);
   expect(await commands.saveOwnerDirect(directSave, owner)).toEqual({ jobId: directJobId, state: 'accepted' });
   expect(saves).toHaveLength(2);
   expect(applyEditorOperation(saves[1].session, saves[1].operation).toString()).toBe(EDITED);
   expect((await readJsonArtifact(f.context, authorizationPath)).authority).toBe('owner-direct');
-  await expect(commands.inspectOwnerDirect(staged, owner)).rejects.toHaveProperty('code', 'owner-handoff-expired');
+  expect(await expectRejected(commands.inspectOwnerDirect(staged, owner))).toHaveProperty('code', 'owner-handoff-expired');
 });
 
 test('a verified owner can list, inspect, decide, read a receipt, and apply an approved proposal', async () => {
@@ -152,13 +153,13 @@ test('a verified owner can prepare and read publication reviews, publish, and re
 
 test('valid principals do not bypass disabled, unavailable, or read-only grants', async () => {
   const disabled = fixtureCommands({ config: example });
-  await expect(disabled.listProposals({}, principal)).rejects.toHaveProperty('code', 'proposal-review-disabled');
-  await expect(disabled.applyProposal({ queueId }, principal)).rejects.toHaveProperty('code', 'proposal-review-disabled');
-  await expect(disabled.preparePublication({}, principal)).rejects.toHaveProperty('code', 'publication-disabled');
-  await expect(disabled.publish({}, principal)).rejects.toHaveProperty('code', 'publication-disabled');
+  expect(await expectRejected(disabled.listProposals({}, principal))).toHaveProperty('code', 'proposal-review-disabled');
+  expect(await expectRejected(disabled.applyProposal({ queueId }, principal))).toHaveProperty('code', 'proposal-review-disabled');
+  expect(await expectRejected(disabled.preparePublication({}, principal))).toHaveProperty('code', 'publication-disabled');
+  expect(await expectRejected(disabled.publish({}, principal))).toHaveProperty('code', 'publication-disabled');
   const unavailable = fixtureCommands({ proposalReview: { applicationAvailable: false }, publication: { publishAvailable: false } });
-  await expect(unavailable.applyProposal({ queueId }, principal)).rejects.toHaveProperty('code', 'application-unavailable');
-  await expect(unavailable.publish({ draftId }, principal)).rejects.toHaveProperty('code', 'publication-read-only');
+  expect(await expectRejected(unavailable.applyProposal({ queueId }, principal))).toHaveProperty('code', 'application-unavailable');
+  expect(await expectRejected(unavailable.publish({ draftId }, principal))).toHaveProperty('code', 'publication-read-only');
 });
 
 test('unexpected effect errors use the existing route fallback codes', async () => {
@@ -169,9 +170,9 @@ test('unexpected effect errors use the existing route fallback codes', async () 
     [() => commands.preparePublication({ mappingId: MAPPING.id }, principal), 'publication-prepare-failed'],
     [() => commands.readJob({ jobId }, principal), 'job-lookup-failed'],
   ]) {
-    const result = run();
-    await expect(result).rejects.toBeInstanceOf(OwnerAlphaError);
-    await expect(result).rejects.toHaveProperty('code', code);
+    const error = await expectRejected(run());
+    expect(error).toBeInstanceOf(OwnerAlphaError);
+    expect(error).toHaveProperty('code', code);
   }
 });
 
@@ -180,9 +181,9 @@ test.each(['stageAsset', 'submitPageBundle', 'listBundles', 'approveBundle', 'de
     const commands = fixtureCommands();
     const untouchable = new Proxy({}, { get() { throw new Error('input read before authorization'); } });
     for (const rejected of unverified) {
-      const result = commands[command](untouchable, rejected);
-      await expect(result).rejects.toBeInstanceOf(OwnerAlphaError);
-      await expect(result).rejects.toHaveProperty('code', 'invalid-session');
+      const error = await expectRejected(commands[command](untouchable, rejected));
+      expect(error).toBeInstanceOf(OwnerAlphaError);
+      expect(error).toHaveProperty('code', 'invalid-session');
     }
   });
 
@@ -199,7 +200,7 @@ test('page bundles: an owner device that may publish goes to its signature, a pr
   expect(await commands.submitPageBundle(input, device('phone', 'owner-device', ['publish', 'propose']))).toMatchObject({ state: 'signing' });
   expect(await commands.submitPageBundle(input, device('agent', 'agent', ['propose']))).toMatchObject({ state: 'review' });
   expect(submitted).toEqual([['phone', 'owner'], ['agent', 'propose']]);
-  await expect(commands.submitPageBundle(input, device('reader', 'agent', []))).rejects.toHaveProperty('code', 'invalid-session');
+  expect(await expectRejected(commands.submitPageBundle(input, device('reader', 'agent', [])))).toHaveProperty('code', 'invalid-session');
 });
 
 test('page bundles: only the device that sent a bundle reads its progress or withdraws it; withdrawing takes the approval back', async () => {
@@ -216,11 +217,11 @@ test('page bundles: only the device that sent a bundle reads its progress or wit
     hasGrant: (p, grant) => p.grants.includes(grant) };
   const commands = fixtureCommands({ devicePrincipalAdapter, bundleDesk, approvals });
   expect(await commands.readPageBundle({ bundleId }, device('phone'))).toMatchObject({ bundleId, step: 'waiting' });
-  await expect(commands.readPageBundle({ bundleId }, device('laptop'))).rejects.toHaveProperty('code', 'bundle-not-found');
-  await expect(commands.withdrawPageBundle({ bundleId }, device('laptop'))).rejects.toHaveProperty('code', 'bundle-not-found');
+  expect(await expectRejected(commands.readPageBundle({ bundleId }, device('laptop')))).toHaveProperty('code', 'bundle-not-found');
+  expect(await expectRejected(commands.withdrawPageBundle({ bundleId }, device('laptop')))).toHaveProperty('code', 'bundle-not-found');
   expect(withdrawn).toEqual([]);
   expect(await commands.withdrawPageBundle({ bundleId }, device('phone'))).toEqual({ bundleId, state: 'withdrawn' });
   expect(withdrawn).toEqual([bundleId]);
   expect(listed).toBe(1);
-  await expect(commands.withdrawPageBundle({ bundleId: 'x' }, device('phone'))).rejects.toHaveProperty('code', 'bundle-not-found');
+  expect(await expectRejected(commands.withdrawPageBundle({ bundleId: 'x' }, device('phone')))).toHaveProperty('code', 'bundle-not-found');
 });

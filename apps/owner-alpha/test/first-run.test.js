@@ -13,6 +13,7 @@ import {
 import { createMemoryEditSessionStore, createOwnerAlphaHandler, ownerHttpTools } from '../src/server.js';
 import { validateOwnerAlphaConfig } from '../src/config.js';
 import { FAKE_CLIENT_ID, startFakeGithub } from './fake-github-process.js';
+import { expectRejected } from './async-assert.js';
 
 // First-run setup: one-time loopback link, durable steps, CSRF, step order,
 // no publishing, the missing publish.yml path, skip paths, and the whole flow
@@ -610,12 +611,12 @@ describe('setup steps', () => {
     await state.update((now) => ({ ...now, step: 'github' }));
     expect((await openSetupState(directory)).read().step).toBe('github');
     await chmod(path.join(directory, SETUP_STATE_FILE), 0o644);
-    await expect(openSetupState(directory)).rejects.toMatchObject({ code: 'setup-state-invalid' });
+    await expectRejected(openSetupState(directory), { code: 'setup-state-invalid' });
     await chmod(path.join(directory, SETUP_STATE_FILE), 0o600);
     await writeFile(path.join(directory, SETUP_STATE_FILE), '{"v":1,"step":"publish-everything"}', { mode: 0o600 });
-    await expect(openSetupState(directory)).rejects.toMatchObject({ code: 'setup-state-invalid' });
+    await expectRejected(openSetupState(directory), { code: 'setup-state-invalid' });
     await chmod(directory, 0o755);
-    await expect(openSetupState(directory)).rejects.toMatchObject({ code: 'setup-state-invalid' });
+    await expectRejected(openSetupState(directory), { code: 'setup-state-invalid' });
   });
 });
 

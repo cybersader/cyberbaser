@@ -115,7 +115,7 @@ describe('a new page on the site design', () => {
     expect(html).toContain('saved-theme="dark"');
     expect(html).not.toMatch(/<script|onerror|href=|<link/u);
     // The private build is gone; the preview is kept in memory.
-    await expect(readdir(path.join(world.projectRoot, '.workspace/owner-alpha/cache/bundle-previews'))).resolves.toEqual([]);
+    expect(await readdir(path.join(world.projectRoot, '.workspace/owner-alpha/cache/bundle-previews'))).toEqual([]);
     expect(await preview(await previewInput())).toBe(html);
     expect(calls).toHaveLength(1);
   });

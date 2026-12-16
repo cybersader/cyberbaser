@@ -9,6 +9,7 @@ import { openDeviceStore } from '../src/core/device-store.js';
 import { createRingJoinRelay } from '../src/core/ring-join.js';
 import { createOwnerAlphaHandler, handleDeviceRoutes } from '../src/server.js';
 import { connectManagementSocket, PROOF_PATH, provisionSetupIdentity, startSetupManagement, token, verifySetupProof } from '../src/setup-management.js';
+import { expectRejected, expectRejectedToThrow } from './async-assert.js';
 
 const nodeId = 'a'.repeat(64);
 const remote = 'b'.repeat(64);
@@ -61,13 +62,13 @@ test('an in-hand code enrolls once with the issued grants; expiry and wrong proo
   expect(pairing.get(opened.enrollmentId)).toMatchObject({ state: 'enrolled', words: null });
   expect(added[0]).toMatchObject({ label: 'My phone' });
   expect(added[0].grants).toContain('publish');
-  await expect(pairing.attempt(remote, request)).rejects.toMatchObject({ code: 'pairing-refused' });
+  await expectRejected(pairing.attempt(remote, request), { code: 'pairing-refused' });
   const wrong = pairRequest(startOwner(pairing).code);
-  await expect(pairing.attempt(remote, { ...wrong, mac: Buffer.alloc(32).toString('base64') })).rejects.toThrow();
-  await expect(pairing.attempt(remote, wrong)).rejects.toThrow();
+  await expectRejectedToThrow(pairing.attempt(remote, { ...wrong, mac: Buffer.alloc(32).toString('base64') }));
+  await expectRejectedToThrow(pairing.attempt(remote, wrong));
   const expired = startOwner(pairing);
   advance(expired.expiresAt);
-  await expect(pairing.attempt(remote, pairRequest(expired.code))).rejects.toThrow();
+  await expectRejectedToThrow(pairing.attempt(remote, pairRequest(expired.code)));
   expect(added).toHaveLength(1);
 });
 
@@ -84,8 +85,8 @@ test('agent pairing cannot use in-hand and both agent and explicit words pairing
   expect(await wait).toMatchObject({ ok: true, grants: ['propose'] });
   const phone = startOwner(pairing, 'words');
   const phoneWords = (await pairing.attempt(remote, pairRequest(phone.code))).words;
-  await expect(pairing.confirm({ enrollmentId: phone.enrollmentId, words: ['wrong', ...phoneWords.slice(1)] })).rejects.toThrow();
-  await expect(pairing.confirm({ enrollmentId: phone.enrollmentId, words: phoneWords })).rejects.toThrow();
+  await expectRejectedToThrow(pairing.confirm({ enrollmentId: phone.enrollmentId, words: ['wrong', ...phoneWords.slice(1)] }));
+  await expectRejectedToThrow(pairing.confirm({ enrollmentId: phone.enrollmentId, words: phoneWords }));
   expect(await pairing.result(phone.enrollmentId, remote)).toEqual({ ok: false });
   expect(added).toHaveLength(1);
 });

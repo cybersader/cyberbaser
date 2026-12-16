@@ -16,6 +16,7 @@ import { deriveOwnerDirect } from '../src/owner-direct.js';
 import { deriveProposalApplication } from '../src/proposal-application.js';
 import { createEditSession } from '../src/source.js';
 import { BASE, EDITED, MAPPING, cleanup, command, deferred, publicationFixture } from './publication-fixture.js';
+import { expectRejected } from './async-assert.js';
 
 const INPUT = { mappingId: MAPPING.id };
 const PREFIX = 'owner-publication';
@@ -113,7 +114,7 @@ test('workspace versions may be absent or zero; the digest decides staleness reg
   f.setSource(EDITED, 123);
   expect((await revalidateOwnerPublicationSource({ config: f.config, reference: draft.prepared.reference, readNote: f.readNote })).foldedTextDigest).toBe(digest(EDITED));
   f.setSource(SECOND, 0);
-  await expect(f.runtime.publish({ draftId: summary.draftId })).rejects.toHaveProperty('code', 'authoring-source-stale');
+  expect(await expectRejected(f.runtime.publish({ draftId: summary.draftId }))).toHaveProperty('code', 'authoring-source-stale');
   expect(await entries(inStore(f, `${PREFIX}/authorizations`))).toEqual([]);
 });
 
@@ -141,15 +142,15 @@ test('attribution is bounded and defaults to unknown rather than inferring ident
   expect((await read()).attribution).toBe('unknown');
   for (const value of [Array(33).fill('audit'), ['á'.repeat(129)], [''], ['\n'], { name: 'synthetic' }, 'operator']) {
     f.setAttribution(value);
-    await expect(read()).rejects.toHaveProperty('code', 'invalid-authoring-attribution');
+    expect(await expectRejected(read())).toHaveProperty('code', 'invalid-authoring-attribution');
   }
 });
 
 test('binding never copies source, refuses divergence, and gates both prepare and publish', async () => {
   const f = await publicationFixture({ workspace: true });
   const unchanged = await readFile(deliveryFile(f));
-  await expect(f.prepare()).rejects.toHaveProperty('code', 'workspace-unbound');
-  await expect(f.runtime.bindWorkspaceBaseline(INPUT)).rejects.toHaveProperty('code', 'workspace-diverged');
+  expect(await expectRejected(f.prepare())).toHaveProperty('code', 'workspace-unbound');
+  expect(await expectRejected(f.runtime.bindWorkspaceBaseline(INPUT))).toHaveProperty('code', 'workspace-diverged');
   expect(await storedBaseline(f)).toBeNull();
   expect(await readFile(deliveryFile(f))).toEqual(unchanged);
   const baseline = await bind(f);
@@ -161,11 +162,11 @@ test('binding never copies source, refuses divergence, and gates both prepare an
   const baselinePath = inStore(f, `${PREFIX}/baselines/${baselineFiles[0]}`);
   const saved = await readFile(baselinePath);
   await unlink(baselinePath);
-  await expect(f.runtime.publish({ draftId: first.draftId })).rejects.toHaveProperty('code', 'workspace-unbound');
+  expect(await expectRejected(f.runtime.publish({ draftId: first.draftId }))).toHaveProperty('code', 'workspace-unbound');
   await writeFile(baselinePath, saved, { mode: 0o600 });
   await commitDelivery(f, SECOND);
-  await expect(f.prepare()).rejects.toHaveProperty('code', 'delivery-moved-since-baseline');
-  await expect(f.runtime.publish({ draftId: first.draftId })).rejects.toHaveProperty('code', 'delivery-moved-since-baseline');
+  expect(await expectRejected(f.prepare())).toHaveProperty('code', 'delivery-moved-since-baseline');
+  expect(await expectRejected(f.runtime.publish({ draftId: first.draftId }))).toHaveProperty('code', 'delivery-moved-since-baseline');
   expect(await entries(inStore(f, `${PREFIX}/authorizations`))).toEqual([]);
 });
 
@@ -184,7 +185,7 @@ test('verified-live evidence advances the baseline after restart; a second edit 
   runtime = worker.runtime();
   expect((await runtime.readStatus(INPUT)).live).toBeNull(); // Confirmation without the witness is not live.
   expect(await storedBaseline(f)).toEqual(submitted);
-  await expect(runtime.prepare(INPUT)).rejects.toHaveProperty('code', 'delivery-moved-since-baseline');
+  expect(await expectRejected(runtime.prepare(INPUT))).toHaveProperty('code', 'delivery-moved-since-baseline');
   await worker.witness(first.jobId);
   expect((await runtime.readStatus(INPUT)).live).toMatchObject({ foldedTextDigest: digest(EDITED), verified: true, attribution: 'unknown' });
   expect(await storedBaseline(f)).toMatchObject({ commit: firstCommit, foldedTextDigest: digest(EDITED) });
@@ -222,7 +223,7 @@ for (const [name, bytes, reason] of [
     const f = await publicationFixture({ workspace: true });
     await bind(f);
     const head = await commitDelivery(f, bytes);
-    await expect(f.prepare()).rejects.toMatchObject({ code: 'delivery-not-round-trippable', details: { reason } });
+    await expectRejected(f.prepare(), { code: 'delivery-not-round-trippable', details: { reason } });
     expect(await readFile(deliveryFile(f))).toEqual(bytes);
     expect(await command(f.root, ['rev-parse', 'HEAD'])).toBe(head);
     expect(await entries(inStore(f, `${PREFIX}/drafts`))).toEqual([]);
@@ -315,12 +316,12 @@ test('invalid reader text/bytes and internal BOM are refused without a draft', a
   await bind(f);
   for (const [text, reason] of [['bad\ud800', 'invalid-utf8'], [`bad\uFEFFtext`, 'byte-order-mark']]) {
     f.setSource(text, 0);
-    await expect(f.prepare()).rejects.toMatchObject({ code: 'delivery-not-round-trippable', details: { reason } });
+    await expectRejected(f.prepare(), { code: 'delivery-not-round-trippable', details: { reason } });
   }
   const bytes = Buffer.from([0xc0, 0xaf]);
   const readNote = async () => ({ ...await f.readNote(), text: '??', bytesBase64: bytes.toString('base64'),
     byteLength: bytes.length, digest: publicationDigest(bytes) });
-  await expect(readAuthoringSource({ config: f.config, ...INPUT, readNote })).rejects.toMatchObject({
+  await expectRejected(readAuthoringSource({ config: f.config, ...INPUT, readNote }), {
     code: 'delivery-not-round-trippable', details: { reason: 'invalid-utf8' } });
   expect(await entries(inStore(f, `${PREFIX}/drafts`))).toEqual([]);
 });
@@ -382,10 +383,10 @@ test('old raw workspace baselines and drafts require an explicit rebind and fres
   old.draftId = hex(canonicalJson(old.prepared));
   old.jobId = `OA-PUB-${old.draftId}`;
   await createJsonArtifactOnce(f.context, `${PREFIX}/drafts/${old.draftId}.json`, old);
-  await expect(f.prepare()).rejects.toHaveProperty('code', 'workspace-snapshot-incompatible');
-  await expect(f.runtime.readStatus(INPUT)).rejects.toHaveProperty('code', 'workspace-snapshot-incompatible');
-  await expect(f.runtime.readReceipt({ draftId: old.draftId })).rejects.toHaveProperty('code', 'workspace-snapshot-incompatible');
-  await expect(f.runtime.publish({ draftId: old.draftId })).rejects.toHaveProperty('code', 'workspace-snapshot-incompatible');
+  expect(await expectRejected(f.prepare())).toHaveProperty('code', 'workspace-snapshot-incompatible');
+  expect(await expectRejected(f.runtime.readStatus(INPUT))).toHaveProperty('code', 'workspace-snapshot-incompatible');
+  expect(await expectRejected(f.runtime.readReceipt({ draftId: old.draftId }))).toHaveProperty('code', 'workspace-snapshot-incompatible');
+  expect(await expectRejected(f.runtime.publish({ draftId: old.draftId }))).toHaveProperty('code', 'workspace-snapshot-incompatible');
   await bind(f);
   expect((await storedBaseline(f)).bindingId).not.toBe(anchor.bindingId);
   expect((await f.prepare()).draft.draftId).not.toBe(old.draftId);
@@ -400,7 +401,7 @@ test('raw edit still refuses a CR base and CR in the edited text', async () => {
   expect(() => deriveEditorOperation({ session, config: f.config, editedText: crlf(EDITED) }))
     .toThrow(expect.objectContaining({ code: 'editor-value-not-lf-only' }));
   await commitDelivery(f, crlf(BASE));
-  await expect(read()).rejects.toHaveProperty('code', 'source-not-lf-only');
+  expect(await expectRejected(read())).toHaveProperty('code', 'source-not-lf-only');
 });
 
 test('owner-direct Save derivation still refuses a CR base', async () => {
@@ -437,7 +438,7 @@ test('bind and prepare refuse exactly doubled or tripled folded vault text witho
   const f = await publicationFixture({ workspace: true, base: crlf(BASE) });
   for (const repeats of [2, 3]) {
     f.setSource(BASE.repeat(repeats), 0);
-    await expect(f.runtime.bindWorkspaceBaseline(INPUT)).rejects.toMatchObject({ code: 'workspace-text-repeated', details: { repeats } });
+    await expectRejected(f.runtime.bindWorkspaceBaseline(INPUT), { code: 'workspace-text-repeated', details: { repeats } });
     expect(await storedBaseline(f)).toBeNull();
     expect(await entries(inStore(f, `${PREFIX}/drafts`))).toEqual([]);
   }
@@ -469,7 +470,7 @@ test('adjacent duplicate frontmatter and unterminated leading frontmatter are re
   const inputs = ['---\ntitle: Example\n---\n\n---\nother: second\n---\n\nA synthetic note.\n', '---\ntitle: Example\n\nNo closing delimiter.\n'];
   for (const text of inputs) {
     f.setSource(text, 0);
-    await expect(f.runtime.bindWorkspaceBaseline(INPUT)).rejects.toMatchObject({ code: 'workspace-properties-invalid', details: {} });
+    await expectRejected(f.runtime.bindWorkspaceBaseline(INPUT), { code: 'workspace-properties-invalid', details: {} });
     expect(await storedBaseline(f)).toBeNull();
   }
   await bind(f, base);
@@ -489,7 +490,7 @@ test('Publish refuses a fresh repeated capture and also refuses an older draft w
   const repeated = BASE.repeat(2);
   f.setSource(crlf(repeated), 0);
   const duplicate = { code: 'workspace-text-repeated', details: { repeats: 2 } };
-  await expect(f.runtime.publish({ draftId: draft.draftId })).rejects.toMatchObject(duplicate);
+  await expectRejected(f.runtime.publish({ draftId: draft.draftId }), duplicate);
 
   const old = structuredClone(draft);
   old.prepared.reference.source.foldedTextDigest = foldedWorkspaceDigest(repeated);
@@ -501,7 +502,7 @@ test('Publish refuses a fresh repeated capture and also refuses an older draft w
   old.jobId = `OA-PUB-${old.draftId}`;
   await createJsonArtifactOnce(f.context, `${PREFIX}/drafts/${old.draftId}.json`, old);
   f.setSource(EDITED, 0);
-  await expect(f.runtime.publish({ draftId: old.draftId })).rejects.toMatchObject(duplicate);
+  await expectRejected(f.runtime.publish({ draftId: old.draftId }), duplicate);
   expect(await entries(inStore(f, `${PREFIX}/authorizations`))).toEqual([]);
   expect(await entries(inStore(f, 'jobs'))).toEqual([]);
 });
@@ -517,7 +518,7 @@ test('capture rehearsal runs in a child, prints the exact delivery diff, and cle
       { stdout: 'pipe', stderr: 'pipe' });
     const [stdout, stderr, status] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
     const reportedRoot = stdout.match(/^Temporary root: (.+)$/mu)?.[1];
-    if (reportedRoot) await expect(stat(JSON.parse(reportedRoot))).rejects.toHaveProperty('code', 'ENOENT');
+    if (reportedRoot) expect(await expectRejected(stat(JSON.parse(reportedRoot)))).toHaveProperty('code', 'ENOENT');
     return { stdout, stderr, status, reportedRoot };
   };
   const { stdout, stderr, status, reportedRoot } = await run(EDITED);
@@ -592,7 +593,7 @@ test('retired-list updates are re-read before Publish, without starting or autho
   await assertNoRules(f, { code: error.code, message: error.message, details: error.details }, { ...rules, pathPrefixes: [] });
   expect(error.message).not.toContain(rules.pathPrefixes[0]);
   await unlink(file);
-  await expect(f.runtime.publish({ draftId: summary.draftId })).rejects.toHaveProperty('code', 'retired-list-unavailable');
+  expect(await expectRejected(f.runtime.publish({ draftId: summary.draftId }))).toHaveProperty('code', 'retired-list-unavailable');
 });
 
 test('empty digest, unrelated path components and case differences do not match', async () => {
@@ -644,7 +645,7 @@ test('a retired list cannot be loaded from a vault checkout or the private works
     const config = validateOwnerAlphaConfig({ ...f.config, ownerPublication: { ...f.config.ownerPublication, retiredList: { file } } });
     const runtime = createOwnerPublicationRuntime({ config, context: f.context, readNote: f.readNote,
       sourceSession: (input) => createEditSession({ ...input, git: f.git }) });
-    await expect(runtime.prepare(INPUT)).rejects.toHaveProperty('code', 'retired-list-unavailable');
+    expect(await expectRejected(runtime.prepare(INPUT))).toHaveProperty('code', 'retired-list-unavailable');
   }
 });
 

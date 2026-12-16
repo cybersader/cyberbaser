@@ -12,6 +12,7 @@ import { signedInputDigest, signedRequestBytes } from '../src/core/signed-reques
 import { openNoteLinks } from '../src/note-links.js';
 import { countDifferentLines, createNoteStatus } from '../src/note-status.js';
 import { PIPELINE_SCHEMA_VERSION, pipelineArtifactPaths } from '../src/pipeline.js';
+import { expectRejected } from './async-assert.js';
 
 // Status for every note the site publishes, from the vault's own rules at the
 // branch head plus the node's verified deployment evidence; and the owner's
@@ -189,7 +190,7 @@ test('readNoteStatus: owner and propose-only tiers; only the asked path; never a
   expect(await onPhone('readNoteStatus', { path: 'Notes/Garden.md' })).toEqual({ path: 'Notes/Garden.md', selected: true, live });
   // No grant that allows status: refused.
   const reader = device(config, { grants: ['read'], noteStatus });
-  await expect(reader('readNoteStatus', { path: 'notes/garden.md' })).rejects.toHaveProperty('code', 'invalid-session');
+  expect(await expectRejected(reader('readNoteStatus', { path: 'notes/garden.md' }))).toHaveProperty('code', 'invalid-session');
 });
 
 // ---- Linking a note to the vault ----
@@ -211,22 +212,22 @@ test('linking: a Send the node cannot place asks the owner; Confirm links only m
 
   // The phone keeps the note in another folder: the node cannot place it.
   const text = '# Kitchen\r\n\r\nSalt.\r\n';
-  await expect(phone('submitCapture', { path: 'Cooking/Kitchen.md', text })).rejects.toHaveProperty('code', 'note-needs-linking');
+  expect(await expectRejected(phone('submitCapture', { path: 'Cooking/Kitchen.md', text }))).toHaveProperty('code', 'note-needs-linking');
   // Agents never create link requests.
-  await expect(agentLike('submitCapture', { path: 'Elsewhere/x.md', text })).rejects.toHaveProperty('code', 'capture-base-unavailable');
+  expect(await expectRejected(agentLike('submitCapture', { path: 'Elsewhere/x.md', text }))).toHaveProperty('code', 'capture-base-unavailable');
   const [request] = links.list();
   expect(links.list().length).toBe(1);
   expect(request).toMatchObject({ notePath: 'Cooking/Kitchen.md', suggestedVaultPath: 'Cooking/Kitchen.md', fixedVaultPath: false });
   expect(JSON.stringify(links.list())).not.toContain('Salt');
 
   // Refusals record nothing: a path that is not published, then different text.
-  await expect(links.confirm({ requestId: request.requestId, vaultPath: 'private/diary.md' })).rejects.toHaveProperty('code', 'link-path-not-published');
+  expect(await expectRejected(links.confirm({ requestId: request.requestId, vaultPath: 'private/diary.md' }))).toHaveProperty('code', 'link-path-not-published');
   expect(await links.confirm({ requestId: request.requestId, vaultPath: 'notes/garden.md' })).toEqual({ linked: false, count: 4, many: false });
-  await expect(stat(path.join(directory, 'note-links.json'))).rejects.toHaveProperty('code', 'ENOENT');
-  await expect(links.confirm({ requestId: request.requestId, vaultPath: 'notes/kitchen.md' })).rejects.toHaveProperty('code', 'link-request-expired');
+  expect(await expectRejected(stat(path.join(directory, 'note-links.json')))).toHaveProperty('code', 'ENOENT');
+  expect(await expectRejected(links.confirm({ requestId: request.requestId, vaultPath: 'notes/kitchen.md' }))).toHaveProperty('code', 'link-request-expired');
 
   // Send again, then link to the right file: the texts match after line-ending folding.
-  await expect(phone('submitCapture', { path: 'Cooking/Kitchen.md', text })).rejects.toHaveProperty('code', 'note-needs-linking');
+  expect(await expectRejected(phone('submitCapture', { path: 'Cooking/Kitchen.md', text }))).toHaveProperty('code', 'note-needs-linking');
   const again = links.list()[0];
   expect(await links.confirm({ requestId: again.requestId, vaultPath: 'notes/kitchen.md' }))
     .toEqual({ linked: true, notePath: 'Cooking/Kitchen.md', vaultPath: 'notes/kitchen.md' });
@@ -243,7 +244,7 @@ test('linking: a Send the node cannot place asks the owner; Confirm links only m
 
   // Linking the same again changes nothing (no rewrite).
   const before = await readFile(file, 'utf8');
-  await expect(phone('submitCapture', { path: 'Cooking/Other.md', text })).rejects.toHaveProperty('code', 'note-needs-linking');
+  expect(await expectRejected(phone('submitCapture', { path: 'Cooking/Other.md', text }))).toHaveProperty('code', 'note-needs-linking');
   links.request({ notePath: 'Cooking/Kitchen.md', text });
   const repeat = links.list().find((item) => item.notePath === 'Cooking/Kitchen.md');
   expect(await links.confirm({ requestId: repeat.requestId, vaultPath: 'notes/kitchen.md' })).toMatchObject({ linked: true, unchanged: true });
@@ -268,10 +269,10 @@ test('linking: the publication page binds through the existing baseline, only wh
   };
   const { links } = await linksFor(config, root, noteStatus, { publication, readMappingNote: async () => ({ text: workspaceText }) });
   const owner = device(config, { grants: ['publication', 'publish', 'propose'], noteStatus, noteLinks: links, publication });
-  await expect(owner('preparePublication', { mappingId: 'garden', expectedDigest: digest('x') })).rejects.toHaveProperty('code', 'note-needs-linking');
+  expect(await expectRejected(owner('preparePublication', { mappingId: 'garden', expectedDigest: digest('x') }))).toHaveProperty('code', 'note-needs-linking');
   const [request] = links.list();
   expect(request).toMatchObject({ notePath: 'Notes/Garden.md', suggestedVaultPath: 'notes/garden.md', fixedVaultPath: true });
-  await expect(links.confirm({ requestId: request.requestId, vaultPath: 'notes/kitchen.md' })).rejects.toHaveProperty('code', 'link-path-refused');
+  expect(await expectRejected(links.confirm({ requestId: request.requestId, vaultPath: 'notes/kitchen.md' }))).toHaveProperty('code', 'link-path-refused');
   expect(await links.confirm({ requestId: request.requestId, vaultPath: 'notes/garden.md' })).toEqual({ linked: false, count: 2, many: false });
   expect(bound).toEqual([]);
   workspaceText = '# Garden\n\nWater daily.\n';

@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { OwnerAlphaError } from '../src/errors.js';
 import { forgeRequest, forgeSocketPath, startForgeControl } from '../src/publisher/forge-control.js';
+import { expectRejected } from './async-assert.js';
 
 const roots = [];
 afterAll(async () => { for (const root of roots) await rm(root, { recursive: true, force: true }); });
@@ -48,9 +49,9 @@ test('relays the fixed operations, owner-only socket, plain refusals', async () 
   expect(calls.slice(-2)).toEqual([['status', false], ['status', true]]);
   expect(await forgeRequest({ socketPath, op: 'start' })).toMatchObject({ userCode: 'ABCD-EFGH' });
   expect(await forgeRequest({ socketPath, op: 'select', repository: 'a/b' })).toEqual({ repository: { fullName: 'a/b' } });
-  await expect(forgeRequest({ socketPath, op: 'select', repository: 'x/over' })).rejects.toMatchObject({ code: 'permissions-too-broad' });
-  await expect(forgeRequest({ socketPath, op: 'select', repository: '../x' })).rejects.toMatchObject({ code: 'forge-invalid-request' });
-  await expect(forgeRequest({ socketPath, op: 'token' })).rejects.toMatchObject({ code: 'forge-invalid-request' });
+  await expectRejected(forgeRequest({ socketPath, op: 'select', repository: 'x/over' }), { code: 'permissions-too-broad' });
+  await expectRejected(forgeRequest({ socketPath, op: 'select', repository: '../x' }), { code: 'forge-invalid-request' });
+  await expectRejected(forgeRequest({ socketPath, op: 'token' }), { code: 'forge-invalid-request' });
   expect(await forgeRequest({ socketPath, op: 'disconnect' })).toEqual({});
   await control.close();
 });
@@ -70,6 +71,6 @@ test('refuses non-canonical, duplicate-member, oversize and unknown frames', asy
 
 test('with no provider every request is refused as unsupported', async () => {
   const { socketPath, control } = await fixture(null);
-  await expect(forgeRequest({ socketPath, op: 'status' })).rejects.toMatchObject({ code: 'forge-unsupported' });
+  await expectRejected(forgeRequest({ socketPath, op: 'status' }), { code: 'forge-unsupported' });
   await control.close();
 });

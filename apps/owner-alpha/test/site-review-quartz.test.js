@@ -10,6 +10,7 @@ import { AGENT_LABEL, createAgentProposalRehearsal, runAgentChild } from '../bin
 import { assertPrerequisites } from '../bin/suggestions-rehearsal-fixture.js';
 import { FRAME_CSP } from '../src/proposal-review-page.js';
 import { SITE_FRAME_CSP, SITE_REVIEW_REASONS } from '../src/site-review-page.js';
+import { expectRejected } from './async-assert.js';
 
 const PROJECT_ROOT = path.resolve(import.meta.dir, '../../..');
 const SCREENSHOTS = process.env.OWNER_ALPHA_REVIEW_SCREENSHOTS ?? null;
@@ -110,5 +111,5 @@ function freePorts() {
       expect(errors).toEqual([]);
     }
   } finally { await fixture.cleanup(); }
-  await expect(lstat(fixture.root)).rejects.toMatchObject({ code: 'ENOENT' });
+  await expectRejected(lstat(fixture.root), { code: 'ENOENT' });
 }, 600_000);

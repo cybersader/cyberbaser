@@ -32,18 +32,11 @@ import { randomBytes } from 'node:crypto';
 import { ed25519FromSeed, signStatement } from '../../../packages/signed-intent/src/index.js';
 import { startSiteHost } from '../src/sites/host.js';
 import { openSiteRegistry } from '../src/sites/registry.js';
+import { expectRejected } from './async-assert.js';
 
 const example = JSON.parse(await Bun.file(new URL('../owner-alpha.example.json', import.meta.url)).text());
 const clean = [];
 afterEach(async () => { for (const dispose of clean.splice(0).reverse()) await dispose(); });
-
-// Bun 1.3.11's native `.rejects`/`.resolves` matcher re-enters the event loop
-// synchronously (`waitForPromise`) and can segfault while Unix sockets close.
-async function expectRejected(promise, expected) {
-  try { await promise; }
-  catch (error) { expect(error).toMatchObject(expected); return; }
-  throw new Error('expected rejection');
-}
 
 function fakeRoots(base) {
   return {

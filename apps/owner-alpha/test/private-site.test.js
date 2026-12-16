@@ -14,6 +14,7 @@ import { createSaveHandler, getOwnerAlphaJob } from '../src/pipeline.js';
 import { ownerHttpTools } from '../src/server.js';
 import { gitIn } from '../src/signed-publish.js';
 import { defineStoreContext, loadDurableJob } from '../src/index.js';
+import { expectRejected } from './async-assert.js';
 
 // Private-only publication: no public website and no deployment watch. After
 // the push, the node's own private build of that exact commit is the
@@ -100,11 +101,11 @@ test('deployment: the private build of the exact commit, never a GitHub run', as
   expect(built).toEqual(['/tmp/project']);
   expect(hasExactSuccessfulDeployment(sha, bound, result)).toBe(true);
   // Built from another commit: refused.
-  await expect(monitorDeploymentRun({ config, applicationSha: sha, boundRun: bound },
-    { rebuild: async () => ({ manifest: { source: { head: 'b'.repeat(40) } } }) })).rejects.toMatchObject({ code: 'deployment-head-mismatch' });
+  await expectRejected(monitorDeploymentRun({ config, applicationSha: sha, boundRun: bound },
+    { rebuild: async () => ({ manifest: { source: { head: 'b'.repeat(40) } } }) }), { code: 'deployment-head-mismatch' });
   // A failed build is a failed deployment.
-  await expect(monitorDeploymentRun({ config, applicationSha: sha, boundRun: bound },
-    { rebuild: async () => { throw Object.assign(new Error('x'), { code: 'renderer-build-failed' }); } })).rejects.toMatchObject({ code: 'deployment-failed' });
+  await expectRejected(monitorDeploymentRun({ config, applicationSha: sha, boundRun: bound },
+    { rebuild: async () => { throw Object.assign(new Error('x'), { code: 'renderer-build-failed' }); } }), { code: 'deployment-failed' });
   // A record without the private marker never counts.
   expect(hasExactSuccessfulDeployment(sha, bound, { ...result, publication: { state: 'success' } })).toBe(false);
 });
@@ -123,8 +124,8 @@ test('live: checked on the node reader, recorded under the identity address, mar
   expect(live.pages[0].pageUrl).toBe(page.liveUrl);
   // The public check still refuses a plain-HTTP address.
   const publicConfig = validateOwnerAlphaConfig({ ...(JSON.parse(await readFile(EXAMPLE, 'utf8'))), repository: { ...f.config.repository, aliases: undefined } });
-  await expect(confirmLivePage({ config: publicConfig, pageUrl: 'http://127.0.0.1:4318/x', stableWitness: 'x' }, { fetch: reader([]) }))
-    .rejects.toMatchObject({ code: 'invalid-live-url' });
+  await expectRejected(confirmLivePage({ config: publicConfig, pageUrl: 'http://127.0.0.1:4318/x', stableWitness: 'x' }, { fetch: reader([]) }),
+    { code: 'invalid-live-url' });
 });
 
 test('pipeline: a pushed bundle goes Live on the private site, and the device gets the private link', async () => {

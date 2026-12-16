@@ -5,6 +5,7 @@ import path from 'node:path';
 import { computePolicyRevision, retargetGithubRepository, validateOwnerAlphaConfig } from '../src/config.js';
 import { createForgeAccess, createGithubAppAccess, createGithubHttp, createTokenAccess } from '../src/publisher/forge-access.js';
 import { FAKE_CLIENT_ID, startFakeGithub } from './fake-github-process.js';
+import { expectRejected } from './async-assert.js';
 
 const EXAMPLE = path.join(import.meta.dir, '..', 'owner-alpha.example.json');
 const REMOTE = 'https://github.com/cybersader/cyberbase.git';
@@ -72,9 +73,9 @@ describe('github-app device flow', () => {
 
   test('a registration without device flow, or an unknown client ID, is named', async () => {
     await fake.scenario({ deviceFlowDisabled: true });
-    await expect(app().startSignIn()).rejects.toMatchObject({ code: 'device-flow-disabled' });
+    await expectRejected(app().startSignIn(), { code: 'device-flow-disabled' });
     await fake.scenario({ deviceFlowDisabled: false });
-    await expect(app({ clientId: 'Iv23liNOTREGISTERED' }).startSignIn()).rejects.toMatchObject({ code: 'app-misconfigured' });
+    await expectRejected(app({ clientId: 'Iv23liNOTREGISTERED' }).startSignIn(), { code: 'app-misconfigured' });
   });
 
   test('device flow and refresh never send a client secret (the fake refuses one)', async () => {
@@ -103,17 +104,17 @@ describe('github-app repositories and permissions', () => {
 
   test('refuses a repository whose app has more than Contents write plus Metadata read', async () => {
     const { access } = await signedIn();
-    await expect(access.selectRepository('wide-co/handbook')).rejects.toMatchObject({ code: 'permissions-too-broad' });
-    await expect(access.selectRepository('big-org/repo-001')).rejects.toMatchObject({ code: 'app-on-other-repositories' });
-    await expect(access.selectRepository('nobody/else')).rejects.toMatchObject({ code: 'repository-not-installed' });
-    await expect(access.pushCredential(REMOTE)).rejects.toMatchObject({ code: 'repository-mismatch' });
+    await expectRejected(access.selectRepository('wide-co/handbook'), { code: 'permissions-too-broad' });
+    await expectRejected(access.selectRepository('big-org/repo-001'), { code: 'app-on-other-repositories' });
+    await expectRejected(access.selectRepository('nobody/else'), { code: 'repository-not-installed' });
+    await expectRejected(access.pushCredential(REMOTE), { code: 'repository-mismatch' });
   });
 
   test('an over-broad installation is refused even at push time', async () => {
     const { access } = await signedIn(['ok'], 'exact');
     await access.selectRepository('cybersader/cyberbase');
     await fake.scenario({ installations: 'over-broad' });
-    await expect(access.pushCredential(REMOTE)).rejects.toMatchObject({ code: 'permissions-too-broad' });
+    await expectRejected(access.pushCredential(REMOTE), { code: 'permissions-too-broad' });
     await fake.scenario({ installations: 'mixed' });
   });
 
@@ -125,7 +126,7 @@ describe('github-app repositories and permissions', () => {
     const credential = await access.pushCredential(REMOTE);
     expect(credential.username).toBe('x-access-token');
     expect(credential.password.startsWith('ghu_')).toBe(true);
-    await expect(access.pushCredential('https://github.com/cybersader/other.git')).rejects.toMatchObject({ code: 'repository-mismatch' });
+    await expectRejected(access.pushCredential('https://github.com/cybersader/other.git'), { code: 'repository-mismatch' });
     expect(JSON.stringify(status)).not.toContain('ghu_');
   });
 
@@ -133,7 +134,7 @@ describe('github-app repositories and permissions', () => {
     const { access } = await signedIn();
     await access.selectRepository('cybersader-lab/field-notes');
     expect(await access.status()).toMatchObject({ state: 'problem', problem: 'repository-mismatch', repository: 'cybersader-lab/field-notes' });
-    await expect(access.pushCredential(REMOTE)).rejects.toMatchObject({ code: 'repository-mismatch' });
+    await expectRejected(access.pushCredential(REMOTE), { code: 'repository-mismatch' });
   });
 });
 
@@ -166,7 +167,7 @@ describe('github-app refresh, revocation and state', () => {
     await fake.revokeAll();
     expect(await access.status({ check: true })).toMatchObject({ state: 'problem', problem: 'revoked' });
     expect(await access.status()).toMatchObject({ state: 'problem', problem: 'revoked' });
-    await expect(access.pushCredential(REMOTE)).rejects.toMatchObject({ code: 'revoked' });
+    await expectRejected(access.pushCredential(REMOTE), { code: 'revoked' });
   });
 
   test('a six-month-old sign-in is expired, not silently retried', async () => {
@@ -176,7 +177,7 @@ describe('github-app refresh, revocation and state', () => {
     await access.startSignIn();
     await settle(access);
     clock += 15897600 * 1000 + 1;
-    await expect(access.pushCredential(REMOTE)).rejects.toMatchObject({ code: 'sign-in-expired' });
+    await expectRejected(access.pushCredential(REMOTE), { code: 'sign-in-expired' });
   });
 
   test('state is one owner-only file in an owner-only directory; disconnect removes it', async () => {
@@ -199,7 +200,7 @@ describe('github-app refresh, revocation and state', () => {
     await access.startSignIn();
     await settle(access);
     await chmod(directory, 0o755);
-    await expect(access.status()).rejects.toMatchObject({ code: 'forge-unsafe-state' });
+    await expectRejected(access.status(), { code: 'forge-unsafe-state' });
   });
 });
 
@@ -211,9 +212,9 @@ describe('token provider', () => {
   test('accepts only a fine-grained token that can push to the named repository', async () => {
     await fake.addPat(PAT, 'cybersader/cyberbase');
     const access = token('token-1');
-    await expect(access.saveToken('ghp_classicclassicclassic', 'cybersader/cyberbase')).rejects.toMatchObject({ code: 'token-invalid' });
-    await expect(access.saveToken(`github_pat_${'b'.repeat(40)}`, 'cybersader/cyberbase')).rejects.toMatchObject({ code: 'token-invalid' });
-    await expect(access.saveToken(PAT, 'cybersader/elsewhere')).rejects.toMatchObject({ code: 'repository-not-installed' });
+    await expectRejected(access.saveToken('ghp_classicclassicclassic', 'cybersader/cyberbase'), { code: 'token-invalid' });
+    await expectRejected(access.saveToken(`github_pat_${'b'.repeat(40)}`, 'cybersader/cyberbase'), { code: 'token-invalid' });
+    await expectRejected(access.saveToken(PAT, 'cybersader/elsewhere'), { code: 'repository-not-installed' });
     expect(await access.saveToken(PAT, 'cybersader/cyberbase')).toEqual({ repository: { fullName: 'cybersader/cyberbase', remoteUrl: REMOTE } });
     expect(await access.status()).toMatchObject({ state: 'connected', renewsAutomatically: false });
     expect((await access.pushCredential(REMOTE)).password).toBe(PAT);
@@ -227,7 +228,7 @@ describe('token provider', () => {
     const access = token('token-2');
     await access.saveToken(other, 'cybersader/cyberbase');
     await fake.addPat(other, 'someone/else');
-    await expect(access.pushCredential(REMOTE)).rejects.toMatchObject({ code: 'repository-not-installed' });
+    await expectRejected(access.pushCredential(REMOTE), { code: 'repository-not-installed' });
   });
 });
 

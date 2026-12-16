@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { recordRehearsalOwnership, safeCheckpoints, safeDirectiveCounts, installCspCounter, colourlessScope, observeRestoration, checkpointFailureClass,
   CHECKPOINT_FAILURE_CLASSES, CSP_DIRECTIVE_NAMES, INLINE_CHECKPOINT_IDS } from './publication-rehearsal-harness.js';
+import { expectRejectedToThrow } from './async-assert.js';
 
 test('closed checkpoints persist false before entry and true only after successful completion', async () => {
   const evidence = {}; const writes = []; const checkpoint = safeCheckpoints(evidence, async () => writes.push(structuredClone(evidence)));
@@ -13,14 +14,14 @@ test('closed checkpoints persist false before entry and true only after successf
   expect(writes[0].checkpoints).toEqual([{ id: 'clean-projection-verified', ok: false }]);
   expect(writes.at(-1).checkpoints).toEqual([{ id: 'clean-projection-verified', ok: true }]);
   expect(evidence.failedCheckpointId).toBe(null);
-  await expect(checkpoint('arbitrary-secret-id', async () => {})).rejects.toThrow('invalid-rehearsal-checkpoint');
+  await expectRejectedToThrow(checkpoint('arbitrary-secret-id', async () => {}), 'invalid-rehearsal-checkpoint');
   expect(JSON.stringify(evidence)).not.toContain('arbitrary-secret-id');
 });
 
 test('failed assertions/operations stay failed with fixed checkpoint and no raw exception disclosure', async () => {
   const evidence = {}; const checkpoint = safeCheckpoints(evidence, async () => {});
-  await expect(checkpoint('monochrome-cues-read', async () => { throw new Error('private-arbitrary-error'); }))
-    .rejects.toThrow('synthetic rehearsal checkpoint failed: monochrome-cues-read');
+  await expectRejectedToThrow(checkpoint('monochrome-cues-read', async () => { throw new Error('private-arbitrary-error'); }),
+    'synthetic rehearsal checkpoint failed: monochrome-cues-read');
   expect(evidence.failedCheckpointId).toBe('monochrome-cues-read');
   expect(evidence.checkpoints).toEqual([{ id: 'monochrome-cues-read', ok: false, failureClass: 'other' }]);
   expect(evidence.failedCheckpointClass).toBe('other');
@@ -117,7 +118,7 @@ test('failed cleanup cannot obscure the first checkpoint failure or classificati
       await checkpoint('monochrome-restored', async () => { throw new Error('Target page, context or browser has been closed private-url'); });
     }
   };
-  await expect(run()).rejects.toThrow('synthetic rehearsal checkpoint failed: monochrome-restored');
+  await expectRejectedToThrow(run(), 'synthetic rehearsal checkpoint failed: monochrome-restored');
   expect(evidence.failedCheckpointId).toBe('monochrome-thickness-asserted'); expect(evidence.failedCheckpointClass).toBe('assertion');
   expect(evidence.checkpoints).toEqual([
     { id: 'monochrome-thickness-asserted', ok: false, failureClass: 'assertion' },
@@ -131,17 +132,17 @@ test('restoration false result is distinguishable from rejected evaluate without
     cssTextEqualCount: 0, hasAttributeEqualCount: 1, perPropertyEqualCount: 1, propertyCount: 0, valueEqualCount: 0, priorityEqualCount: 0,
     ignored: 'private-extra' };
   const returned = {}; const completedCheckpoint = safeCheckpoints(returned, async () => {});
-  await expect(completedCheckpoint('monochrome-restored', async () => {
+  await expectRejectedToThrow(completedCheckpoint('monochrome-restored', async () => {
     await observeRestoration(returned, async () => result); expect(returned.cssomColourRemovalRestored).toBe(true);
-  })).rejects.toThrow('synthetic rehearsal checkpoint failed: monochrome-restored');
+  }), 'synthetic rehearsal checkpoint failed: monochrome-restored');
   expect(returned.cssomRestorationEvaluateCompleted).toBe(true); expect(returned.cssomColourRemovalRestored).toBe(false);
   expect(returned.cssomRestorationClauses.cssTextEqualCount).toBe(0); expect(returned.failedCheckpointClass).toBe('assertion');
   expect(JSON.stringify(returned)).not.toContain('private-extra');
   const rejected = {}; const rejectedCheckpoint = safeCheckpoints(rejected, async () => {});
-  await expect(rejectedCheckpoint('monochrome-restored', async () => {
+  await expectRejectedToThrow(rejectedCheckpoint('monochrome-restored', async () => {
     await observeRestoration(rejected, async () => { throw new Error('Execution context was destroyed private-url'); });
     expect(rejected.cssomColourRemovalRestored).toBe(true);
-  })).rejects.toThrow('synthetic rehearsal checkpoint failed: monochrome-restored');
+  }), 'synthetic rehearsal checkpoint failed: monochrome-restored');
   expect(rejected.cssomRestorationEvaluateCompleted).toBe(false); expect(rejected.cssomColourRemovalRestored).toBe(null);
   expect(rejected.cssomRestorationClauses).toBe(null); expect(rejected.failedCheckpointClass).toBe('execution-context-destroyed');
   expect(JSON.stringify(rejected)).not.toContain('private-url');
@@ -149,8 +150,8 @@ test('restoration false result is distinguishable from rejected evaluate without
 
 test('restoration observation rejects malformed output and persists no arbitrary fields', async () => {
   const evidence = {};
-  await expect(observeRestoration(evidence, async () => ({ ok: 'private-value', html: 'private-html' })))
-    .rejects.toThrow('invalid-restoration-result');
+  await expectRejectedToThrow(observeRestoration(evidence, async () => ({ ok: 'private-value', html: 'private-html' })),
+    'invalid-restoration-result');
   expect(evidence.cssomRestorationEvaluateCompleted).toBe(true); expect(evidence.cssomColourRemovalRestored).toBe(null);
   expect(evidence.cssomRestorationClauses).toBe(null); expect(JSON.stringify(evidence)).not.toContain('private');
 });
@@ -248,7 +249,7 @@ test('ownership write failure fails closed before browser continuation and never
   try {
     const file = path.join(setup.captureDir, 'ownership-main.json'); await writeFile(file, 'prior-private-evidence', { mode: 0o600 });
     const run = async () => { await recordRehearsalOwnership(setup.fixture, setup.captureDir, 'main'); browserStarted = true; };
-    await expect(run()).rejects.toThrow('rehearsal-ownership-record-failed');
+    await expectRejectedToThrow(run(), 'rehearsal-ownership-record-failed');
     expect(browserStarted).toBe(false); expect(await readFile(file, 'utf8')).toBe('prior-private-evidence');
   } finally { await setup.cleanup(); }
 });
@@ -264,8 +265,8 @@ test('ownership validation refuses unknown labels, symlinked roots/evidence and 
       [setup.fixture, captureLink, 'main'],
       [{ ...setup.fixture, readerOrigin: 'http://127.0.0.1:46742' }, setup.captureDir, 'main'],
       [{ ...setup.fixture, ownerOrigin: 'http://private-auth@127.0.0.1:46740' }, setup.captureDir, 'main'],
-    ]) await expect(recordRehearsalOwnership(fixture, directory, label)).rejects.toThrow('rehearsal-ownership-record-failed');
-    await expect(lstat(path.join(setup.captureDir, 'ownership-main.json'))).rejects.toThrow();
+    ]) await expectRejectedToThrow(recordRehearsalOwnership(fixture, directory, label), 'rehearsal-ownership-record-failed');
+    await expectRejectedToThrow(lstat(path.join(setup.captureDir, 'ownership-main.json')));
   } finally { await setup.cleanup(); }
 });
 

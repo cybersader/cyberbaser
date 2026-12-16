@@ -310,10 +310,10 @@ acceptanceTest('browser review is content-first, deliberate, recoverable, and re
     await page.waitForURL(`${fixture.readerOrigin}/cyberbase/`);
     await page.click('#review-link');
     await page.waitForURL(`${fixture.ownerOrigin}/owner/review`);
-    await expect(page.locator('h1').textContent()).resolves.toBe('Proposals');
-    await expect(page.locator('#needs-review .proposal-row').count()).resolves.toBe(2);
-    await expect(page.locator('#needs-review .proposal-row-count').allTextContents()).resolves.toEqual(['1 change', '1 change']);
-    await expect(page.locator('#needs-review .proposal-row').first().textContent()).resolves.toContain('From a visitor');
+    expect(await page.locator('h1').textContent()).toBe('Proposals');
+    expect(await page.locator('#needs-review .proposal-row').count()).toBe(2);
+    expect(await page.locator('#needs-review .proposal-row-count').allTextContents()).toEqual(['1 change', '1 change']);
+    expect(await page.locator('#needs-review .proposal-row').first().textContent()).toContain('From a visitor');
     await capture(page, 'inbox-light-desktop');
 
     await Promise.all([
@@ -323,15 +323,15 @@ acceptanceTest('browser review is content-first, deliberate, recoverable, and re
     // Content first: the note, as the site shows it, in a sandboxed frame; the
     // private panel beside it holds the decision.
     const frameElement = page.locator('#rv-frame');
-    await expect(frameElement.getAttribute('sandbox')).resolves.toBe('');
+    expect(await frameElement.getAttribute('sandbox')).toBe('');
     const note = page.frameLocator('#rv-frame');
-    await expect(note.locator('h1').textContent()).resolves.toBe('Notes');
-    await expect(note.locator('del').allTextContents()).resolves.toEqual(['teh']);
-    await expect(note.locator('ins').allTextContents()).resolves.toEqual(['the']);
-    await expect(note.locator('ul li').count()).resolves.toBe(2);
-    await expect(note.locator('h3').textContent()).resolves.toBe('Notes');
-    await expect(page.locator('.rv-sheet h1').textContent()).resolves.toBe('1 change');
-    await expect(page.locator('.rv-from').textContent()).resolves.toBe('From a visitor, not signed in.');
+    expect(await note.locator('h1').textContent()).toBe('Notes');
+    expect(await note.locator('del').allTextContents()).toEqual(['teh']);
+    expect(await note.locator('ins').allTextContents()).toEqual(['the']);
+    expect(await note.locator('ul li').count()).toBe(2);
+    expect(await note.locator('h3').textContent()).toBe('Notes');
+    expect(await page.locator('.rv-sheet h1').textContent()).toBe('1 change');
+    expect(await page.locator('.rv-from').textContent()).toBe('From a visitor, not signed in.');
     const frameBox = await frameElement.boundingBox();
     const sheetBox = await page.locator('#rv-sheet').boundingBox();
     expect(frameBox.x + frameBox.width).toBeLessThanOrEqual(sheetBox.x);
@@ -343,44 +343,44 @@ acceptanceTest('browser review is content-first, deliberate, recoverable, and re
     const currentTab = page.getByRole('link', { name: 'Current' });
     const compareTab = page.getByRole('link', { name: 'Compare' });
     await page.locator('#publication-review-details > details > summary').click();
-    await expect(changesTab.getAttribute('aria-current')).resolves.toBe('page');
-    await expect(page.locator('.mode-panel-changes .md-source del').count()).resolves.toBe(1);
-    await expect(page.locator('.mode-panel-changes .md-source ins').count()).resolves.toBe(1);
+    expect(await changesTab.getAttribute('aria-current')).toBe('page');
+    expect(await page.locator('.mode-panel-changes .md-source del').count()).toBe(1);
+    expect(await page.locator('.mode-panel-changes .md-source ins').count()).toBe(1);
     await Promise.all([page.waitForURL(/[?]mode=current$/u), currentTab.click()]);
-    await expect(page.locator('.mode-panel-current .md-source ins').count()).resolves.toBe(0);
+    expect(await page.locator('.mode-panel-current .md-source ins').count()).toBe(0);
     await currentTab.focus();
     await currentTab.press('End');
-    await expect(compareTab.evaluate((element) => element === document.activeElement)).resolves.toBe(true);
+    expect(await compareTab.evaluate((element) => element === document.activeElement)).toBe(true);
     await compareTab.press('Home');
-    await expect(changesTab.evaluate((element) => element === document.activeElement)).resolves.toBe(true);
+    expect(await changesTab.evaluate((element) => element === document.activeElement)).toBe(true);
     await Promise.all([page.waitForURL(/[?]mode=changes$/u), changesTab.click()]);
 
     // Approve opens one sheet; the note is asked for there and checked on confirm.
     const approve = page.locator('.rv-act [data-action="approve"]');
     const sheet = page.locator('#decision-dialog');
     await approve.click();
-    await expect(sheet.evaluate((element) => element.open)).resolves.toBe(true);
-    await expect(page.locator('#decision-dialog-title').textContent()).resolves.toBe('Approve this proposal?');
+    expect(await sheet.evaluate((element) => element.open)).toBe(true);
+    expect(await page.locator('#decision-dialog-title').textContent()).toBe('Approve this proposal?');
     const reasonField = page.locator('#decision-reason');
-    await expect(reasonField.evaluate((element) => element === document.activeElement)).resolves.toBe(true);
+    expect(await reasonField.evaluate((element) => element === document.activeElement)).toBe(true);
     const confirm = page.locator('#decision-confirm');
-    await expect(confirm.textContent()).resolves.toBe('Approve');
+    expect(await confirm.textContent()).toBe('Approve');
     await confirm.click();
-    await expect(page.locator('#decision-status').textContent()).resolves.toContain('Write a short note');
+    expect(await page.locator('#decision-status').textContent()).toContain('Write a short note');
     expect(decisionPosts).toBe(0);
 
     await reasonField.fill('🧭'.repeat(1025));
-    await expect(page.locator('#decision-byte-count').textContent()).resolves.toContain('4100 of 4096');
-    await expect(page.locator('#decision-byte-count').evaluate((element) => getComputedStyle(element).display)).resolves.toBe('block');
+    expect(await page.locator('#decision-byte-count').textContent()).toContain('4100 of 4096');
+    expect(await page.locator('#decision-byte-count').evaluate((element) => getComputedStyle(element).display)).toBe('block');
     await confirm.click();
-    await expect(page.locator('#decision-status').textContent()).resolves.toContain('4096 UTF-8 bytes or fewer');
+    expect(await page.locator('#decision-status').textContent()).toContain('4096 UTF-8 bytes or fewer');
 
     await reasonField.fill('The wording is clear and correct.');
-    await expect(page.locator('#decision-byte-count').evaluate((element) => getComputedStyle(element).display)).resolves.toBe('none');
+    expect(await page.locator('#decision-byte-count').evaluate((element) => getComputedStyle(element).display)).toBe('none');
     expect(decisionPosts).toBe(0);
     await page.keyboard.press('Escape');
-    await expect(sheet.evaluate((element) => element.open)).resolves.toBe(false);
-    await expect(approve.evaluate((element) => element === document.activeElement)).resolves.toBe(true);
+    expect(await sheet.evaluate((element) => element.open)).toBe(false);
+    expect(await approve.evaluate((element) => element === document.activeElement)).toBe(true);
 
     // Phone: the page on top, the panel at the bottom, nothing wider than the screen.
     await page.setViewportSize({ width: 390, height: 844 });
@@ -392,12 +392,12 @@ acceptanceTest('browser review is content-first, deliberate, recoverable, and re
     expect(Math.abs((phoneSheet.y + phoneSheet.height) - 844)).toBeLessThanOrEqual(2);
     expect(await page.locator('.rv-details').evaluate((element) => element.open)).toBe(true);
     await page.locator('#rv-fold').click();
-    await expect(page.locator('#rv-body').isVisible()).resolves.toBe(false);
-    await expect(page.locator('#rv-fold').getAttribute('aria-expanded')).resolves.toBe('false');
+    expect(await page.locator('#rv-body').isVisible()).toBe(false);
+    expect(await page.locator('#rv-fold').getAttribute('aria-expanded')).toBe('false');
     await page.locator('#rv-fold').click();
     await capture(page, 'proposal-dark-mobile');
     await approve.click();
-    await expect(reasonField.inputValue()).resolves.toBe('The wording is clear and correct.');
+    expect(await reasonField.inputValue()).toBe('The wording is clear and correct.');
     const dialogBox = await page.locator('#decision-dialog').boundingBox();
     expect(Math.abs((dialogBox.y + dialogBox.height) - 844)).toBeLessThanOrEqual(2);
     await capture(page, 'approval-confirm-dark-mobile');
@@ -408,49 +408,49 @@ acceptanceTest('browser review is content-first, deliberate, recoverable, and re
     await page.waitForFunction(() => document.querySelector('#decision-status')?.textContent
       ?.includes('Another owner action is finishing'));
     expect(decisionPosts).toBe(1);
-    await expect(sheet.evaluate((element) => element.open)).resolves.toBe(true);
-    await expect(reasonField.inputValue()).resolves.toBe('The wording is clear and correct.');
+    expect(await sheet.evaluate((element) => element.open)).toBe(true);
+    expect(await reasonField.inputValue()).toBe('The wording is clear and correct.');
     await confirm.click();
     await page.waitForURL(`${fixture.ownerOrigin}/owner/decisions/**`);
     expect(decisionPosts).toBe(2);
-    await expect(page.locator('#application-heading').textContent()).resolves.toBe('Approved');
-    await expect(page.getByText('The page has not changed. Applying is a separate step.', { exact: true }).count()).resolves.toBe(1);
-    await expect(page.locator('[data-action]').count()).resolves.toBe(0);
-    await expect(page.frameLocator('#rv-frame').locator('ins').allTextContents()).resolves.toEqual(['the']);
+    expect(await page.locator('#application-heading').textContent()).toBe('Approved');
+    expect(await page.getByText('The page has not changed. Applying is a separate step.', { exact: true }).count()).toBe(1);
+    expect(await page.locator('[data-action]').count()).toBe(0);
+    expect(await page.frameLocator('#rv-frame').locator('ins').allTextContents()).toEqual(['the']);
     // The separate step: put it on the page. One button, one sheet, then the job.
     const applyButton = page.getByRole('button', { name: 'Apply to page', exact: true });
-    await expect(applyButton.count()).resolves.toBe(1);
+    expect(await applyButton.count()).toBe(1);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
     await capture(page, 'approval-receipt-dark-mobile');
     const receiptUrl = page.url();
     await applyButton.click();
-    await expect(page.locator('#apply-dialog-title').textContent()).resolves.toBe('Apply to the page?');
-    await expect(page.locator('#apply-confirm').evaluate((element) => element === document.activeElement)).resolves.toBe(true);
+    expect(await page.locator('#apply-dialog-title').textContent()).toBe('Apply to the page?');
+    expect(await page.locator('#apply-confirm').evaluate((element) => element === document.activeElement)).toBe(true);
     await capture(page, 'apply-confirm-dark-mobile');
     await page.keyboard.press('Escape');
-    await expect(page.locator('#decision-dialog').evaluate((element) => element.open)).resolves.toBe(false);
-    await expect(applyButton.evaluate((element) => element === document.activeElement)).resolves.toBe(true);
+    expect(await page.locator('#decision-dialog').evaluate((element) => element.open)).toBe(false);
+    expect(await applyButton.evaluate((element) => element === document.activeElement)).toBe(true);
     await applyButton.click();
     await page.locator('#apply-confirm').click();
     await page.waitForURL(`${fixture.ownerOrigin}/owner/jobs/OA-browser-1`);
-    await expect(page.locator('h1').textContent()).resolves.toBe('notes'); // the saving page is headed by the note's title;
+    expect(await page.locator('h1').textContent()).toBe('notes'); // the saving page is headed by the note's title;
     await page.waitForFunction(() => document.querySelector('#job-stage')?.textContent === 'Saving');
-    await expect(page.locator('.job-step[data-status="done"]').count()).resolves.toBe(1); // Checking is done; steps are Checking, Saving, Updating the site, Done;
-    await expect(page.locator('.job-step[data-status="current"]').textContent()).resolves.toBe('Saving');
-    await expect(page.getByRole('link', { name: 'Back to the suggestion' }).count()).resolves.toBe(1);
+    expect(await page.locator('.job-step[data-status="done"]').count()).toBe(1); // Checking is done; steps are Checking, Saving, Updating the site, Done;
+    expect(await page.locator('.job-step[data-status="current"]').textContent()).toBe('Saving');
+    expect(await page.getByRole('link', { name: 'Back to the suggestion' }).count()).toBe(1);
     await capture(page, 'apply-job-dark-mobile');
     await page.goto(receiptUrl);
-    await expect(page.locator('#application-heading').textContent()).resolves.toBe('Applying');
-    await expect(page.locator('.application-stage strong').textContent()).resolves.toBe('Pushing to your repository');
-    await expect(page.getByRole('link', { name: 'Follow it' }).getAttribute('href')).resolves.toBe('/owner/jobs/OA-browser-1');
-    await expect(page.getByRole('button', { name: 'Apply to page', exact: true }).count()).resolves.toBe(0);
+    expect(await page.locator('#application-heading').textContent()).toBe('Applying');
+    expect(await page.locator('.application-stage strong').textContent()).toBe('Pushing to your repository');
+    expect(await page.getByRole('link', { name: 'Follow it' }).getAttribute('href')).toBe('/owner/jobs/OA-browser-1');
+    expect(await page.getByRole('button', { name: 'Apply to page', exact: true }).count()).toBe(0);
     await capture(page, 'applied-receipt-dark-mobile');
     await Promise.all([
       page.waitForURL(`${fixture.ownerOrigin}/owner/review`),
       page.getByRole('link', { name: 'Back to Proposals' }).click(),
     ]);
-    await expect(page.locator('#decided .decision-label').first().textContent()).resolves.toBe('Applied');
-    await expect(page.locator('#decided .proposal-row').count()).resolves.toBe(1);
+    expect(await page.locator('#decided .decision-label').first().textContent()).toBe('Applied');
+    expect(await page.locator('#decided .proposal-row').count()).toBe(1);
     await capture(page, 'decided-dark-mobile');
     await Promise.all([
       page.waitForURL(`${fixture.ownerOrigin}/owner/review/**`),
@@ -459,22 +459,22 @@ acceptanceTest('browser review is content-first, deliberate, recoverable, and re
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.emulateMedia({ colorScheme: 'light', reducedMotion: 'no-preference' });
     await page.locator('.rv-act [data-action="reject"]').click();
-    await expect(page.locator('#decision-dialog-title').textContent()).resolves.toBe('Reject this proposal?');
-    await expect(confirm.textContent()).resolves.toBe('Reject');
+    expect(await page.locator('#decision-dialog-title').textContent()).toBe('Reject this proposal?');
+    expect(await confirm.textContent()).toBe('Reject');
     await page.locator('#decision-reason').fill('The suggestion changes the intended meaning.');
     await capture(page, 'rejection-confirm-light-desktop');
     expect(decisionPosts).toBe(2);
     await confirm.click();
     await page.waitForURL(`${fixture.ownerOrigin}/owner/decisions/**`);
-    await expect(page.locator('#application-heading').textContent()).resolves.toBe('Rejected');
+    expect(await page.locator('#application-heading').textContent()).toBe('Rejected');
     await capture(page, 'rejection-receipt-light-desktop');
     await Promise.all([
       page.waitForURL(`${fixture.ownerOrigin}/owner/review`),
       page.getByRole('link', { name: 'Back to Proposals' }).click(),
     ]);
-    await expect(page.locator('#needs-review .proposal-row').count()).resolves.toBe(0);
-    await expect(page.locator('#decided .proposal-row').count()).resolves.toBe(2);
-    await expect(page.locator('#decided .proposal-row').first().textContent()).resolves.toContain('Rejected');
+    expect(await page.locator('#needs-review .proposal-row').count()).toBe(0);
+    expect(await page.locator('#decided .proposal-row').count()).toBe(2);
+    expect(await page.locator('#decided .proposal-row').first().textContent()).toContain('Rejected');
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
   } finally {
     await browser.close();

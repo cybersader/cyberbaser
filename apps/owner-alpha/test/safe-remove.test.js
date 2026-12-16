@@ -4,6 +4,7 @@ import { access, mkdir, mkdtemp, rmdir, unlink, writeFile } from 'node:fs/promis
 import os from 'node:os';
 import path from 'node:path';
 import { mountsAtOrBelow, removeTree } from '../src/safe-remove.js';
+import { expectRejected } from './async-assert.js';
 
 const made = [];
 afterEach(async () => {
@@ -25,7 +26,7 @@ test('removes an ordinary tree, tolerates a missing one, and honours force: fals
   await removeTree(tree);
   expect(await exists(tree)).toBe(false);
   await removeTree(tree);
-  await expect(removeTree(tree, { force: false })).rejects.toMatchObject({ code: 'ENOENT' });
+  await expectRejected(removeTree(tree, { force: false }), { code: 'ENOENT' });
 });
 
 test('refuses before deleting anything when mountinfo lists a mount inside the tree', async () => {
@@ -37,7 +38,7 @@ test('refuses before deleting anything when mountinfo lists a mount inside the t
   const escaped = path.join(tree, 'doc').replaceAll(' ', '\\040');
   await writeFile(mountinfo, `36 35 0:42 / ${escaped} rw,nosuid - fuse.portal portal rw\n`);
   expect(await mountsAtOrBelow(tree, mountinfo)).toEqual([path.join(tree, 'doc')]);
-  await expect(removeTree(tree, { mountinfo })).rejects.toMatchObject({ code: 'EMOUNTED' });
+  await expectRejected(removeTree(tree, { mountinfo }), { code: 'EMOUNTED' });
   expect(await exists(path.join(tree, 'keep'))).toBe(true);
   await unlink(path.join(tree, 'keep'));
   await rmdir(path.join(tree, 'doc'));

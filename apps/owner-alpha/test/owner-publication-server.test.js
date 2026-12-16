@@ -13,6 +13,7 @@ import { createEditSession, defaultGitRunner } from '../src/source.js';
 import { documentProjection } from '@cyberbaser/review-projection';
 import { EDITED, MAPPING, PRIVATE_ID, PRIVATE_PATH, cleanup, command, publicationFixture } from './publication-fixture.js';
 import { cleanupPublicationReviewFixture, publicationReviewCase } from './publication-readonly-checkpoints.js';
+import { expectRejectedToThrow } from './async-assert.js';
 
 const ORIGIN = 'http://127.0.0.1:4317';
 const CSRF = 'b'.repeat(43);
@@ -188,7 +189,7 @@ test('read-only changed review omits Publish and router denies before body consu
   const readonly = createOwnerPublicationRuntime({ config: data.config, context: data.context, readNote: data.readNote });
   for (const missingLoader of [undefined, null]) {
     const incomplete = { ...readonly, loadCurrent: missingLoader };
-    await expect(handler(data, { service: incomplete })).rejects.toThrow('loadCurrent');
+    await expectRejectedToThrow(handler(data, { service: incomplete }), 'loadCurrent');
   }
   let unavailableLoads = 0;
   const unavailable = await handler(data, { service: { ...readonly, loadCurrent() {
