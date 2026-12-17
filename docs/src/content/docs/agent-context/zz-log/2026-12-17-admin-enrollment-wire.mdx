@@ -1,0 +1,10 @@
+---
+title: Site 1 enrollment wire contract and synthetic proofs
+description: WebCrypto checks for the first administrator, subsequent ring-authorized pairing and read-only browser credentials. No activation or listener.
+---
+
+The first part of [admin enrollment](/cyberbaser/design/admin-enrollment/) is a pure wire contract in `@cyberbaser/signed-intent/admin-enrollment`. A signed genesis is not a pairing grant. The candidate must prove possession of two different keys for one exact transaction and context. Once a ring is pinned, pairing instead needs both proofs for a fresh connection and the current ring head. Browser credentials can be certified separately for redacted Site 1 status only.
+
+The publisher socket retains the existing publisher-statement signature with distinct challenge and review kinds. The detached review domain is not an alternative socket signature. Pairing and console proofs carry the complete ring checkpoint, including its ring ID. The admission callbacks spend a challenge only after successful verification. Durable consumption and checkpoint locking remain the caller's responsibility.
+
+The package suite passed 170 tests, including deterministic hashes and signatures, provider challenges, alternate roots and keys, stale and removed signers, replay and cross-domain substitution. A browser-target bundle reproduced the OIDC nonce under Node WebCrypto. This is synthetic evidence, not an installed-plugin or live browser ceremony. Policy activation, durable decision recovery, authentication providers, transport, private HTTPS and end-to-end acceptance remain separate gates. No listener or installation changed.
