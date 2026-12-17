@@ -2842,6 +2842,9 @@ export async function runOwnerAlphaServer({
     throw new TypeError('site, pipeline, handlers, servers, review, recovery, and suggestion dependencies are required');
   }
   const config = await loadOwnerAlphaConfig(configFile);
+  if (enrollmentPolicy !== null && (!config.iroh?.enabled || !config.publisher?.socketPath)) {
+    fail('iroh-state-invalid', 'Administrator enrollment requires Iroh and the publisher socket.');
+  }
   const loaded = await loadDeviceKeyRegistry(config, { withInput: true });
   let registry = loaded.registry;
   let devices = null;

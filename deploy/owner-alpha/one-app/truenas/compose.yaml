@@ -42,7 +42,7 @@ services:
 
   publisher:
     <<: *role
-    # Default Compose bridge; outbound forge only, no published ports.
+    # Default Compose bridge; outbound forge and opt-in IdP HTTPS, no published ports.
     user: "65533:65530"
     # The publisher renders public sites itself (pinned renderer, confined).
     # Measured on the Cyberchief site (108 files, real Quartz renderer):

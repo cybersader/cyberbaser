@@ -1,120 +1,15 @@
 import { afterEach, expect, test } from 'bun:test';
-import { randomBytes } from 'node:crypto';
 import { unlink } from 'node:fs/promises';
 import path from 'node:path';
-import { canonicalJson, registrationCode } from '../../../packages/signed-intent/src/index.js';
-import { takeHashPayload } from '../../obsidian-cyberbaser/src/core/browser-runtime.js';
-import { createNodeClient } from '../../obsidian-cyberbaser/src/core/client.js';
-import { createController } from '../../obsidian-cyberbaser/src/core/controller.js';
-import { createDeviceStore, memoryBackend } from '../../obsidian-cyberbaser/src/core/device-store.js';
-import { createDeviceKeyUnlockProvider } from '../../obsidian-cyberbaser/src/core/device-key.js';
-import { createLocalUnlockProvider } from '../../obsidian-cyberbaser/src/core/local-unlock.js';
-import { createTapGate } from '../../obsidian-cyberbaser/src/core/tap.js';
-import { validateOwnerAlphaConfig } from '../src/config.js';
-import { createApprovalRelay, publisherSigningFromSocket } from '../src/core/approvals.js';
-import { createOwnerCommands } from '../src/core/commands.js';
-import { openDeviceStore } from '../src/core/device-store.js';
-import { createDevicePrincipalAdapter } from '../src/core/principal.js';
-import { bindEndpoint, CMD_ALPN, connectToNode, ENROLL_ALPN, irohAudience, startIrohCarrier } from '../src/iroh-carrier.js';
-import { ownerRequest, startOwnerControl } from '../src/publisher/owner-control.js';
-import { approveRegistration, enrollmentLinks, enrollmentProfile, startHostApproval } from '../src/publisher/enrollment-host.js';
-import { createAdminConsole, gatekeeperRing } from '../src/sites/admin-console.js';
-import { removeTree } from '../src/safe-remove.js';
+import { registrationCode } from '../../../packages/signed-intent/src/index.js';
+import { approveRegistration, startHostApproval } from '../src/publisher/enrollment-host.js';
 import { expectRejected } from './async-assert.js';
-import { clean, cleanup, fixture, host, jwt, oidc, passkey } from './enrollment-fixture.js';
+import { clean, cleanup, host, jwt, oidc, passkey } from './enrollment-fixture.js';
+import { installation } from './iroh-enrollment-fixture.js';
 import { service } from './auth-fixture.js';
 import { authenticator } from './passkey-authenticator.js';
 
 afterEach(cleanup);
-
-// Same browser client and framing, native loopback QUIC instead of a relay.
-function transport(fault) {
-  return { ticketRelay: () => null, async open(secretKey, ticket, alpn) {
-    const { connection, endpoint } = await connectToNode({ secretKey, ticket, alpn });
-    return { nodeId: () => connection.remoteId().toString(), endpointId: () => endpoint.id().toString(),
-      async exchange(bytes) {
-        const message = JSON.parse(new TextDecoder().decode(bytes));
-        if (message.op === 'site1-pair-submit') {
-          if (fault.replay) bytes = fault.saved;
-          else fault.saved = bytes;
-          if (fault.patch) bytes = new TextEncoder().encode(canonicalJson(fault.patch(message)) + '\n');
-        }
-        const stream = await connection.openBi();
-        await stream.send.writeAll([...bytes]);
-        await stream.send.finish();
-        const result = new Uint8Array(await stream.recv.readToEnd(65536));
-        if (message.op === 'site1-pair-submit' && fault.drop) throw Error('delivery lost');
-        if (message.op === 'site1-pair-submit' && fault.forge) {
-          const reply = JSON.parse(new TextDecoder().decode(result));
-          reply.result.receipt.body.digest = '0'.repeat(64);
-          return new TextEncoder().encode(canonicalJson(reply) + '\n');
-        }
-        if (message.command === 'readOwnerRing' && fault.fake) {
-          const reply = JSON.parse(new TextDecoder().decode(result));
-          reply.receipt.body.challenge = 'wrong';
-          return new TextEncoder().encode(JSON.stringify(reply));
-        }
-        return result;
-      },
-      async close() { connection.close(0n, []); await endpoint.close(); } };
-  } };
-}
-
-async function installation(provider) {
-  const f = await fixture({ provider, arm: false });
-  const now = () => f.clock.at;
-  const socketPath = path.join(f.root, 'node.sock');
-  const endpoint = await bindEndpoint({ secretKey: randomBytes(32), relay: 'none', bindAddress: '127.0.0.1:0', alpns: [CMD_ALPN, ENROLL_ALPN] });
-  const nodeId = endpoint.id().toString();
-  f.policy.nodeId = nodeId;
-  await f.gate.arm();
-  const control = await startOwnerControl({ socketPath, ownerKeys: f.ring });
-  clean.push(() => control.close());
-  const config = validateOwnerAlphaConfig(await Bun.file(new URL('../owner-alpha.example.json', import.meta.url)).json());
-  const directory = path.join(f.root, 'devices');
-  const store = await openDeviceStore({ directory, ownerId: config.owner.identity, clock: now });
-  clean.push(() => removeTree(directory));
-  const verifier = createDevicePrincipalAdapter({ registry: store.registry, now, audience: irohAudience(nodeId), requireChannelBinding: true });
-  const publisher = publisherSigningFromSocket({ socketPath, ownerRequest });
-  const siteAdmin = () => ({ list: async () => [{ slug: 'site-1', label: 'First site', layout: 'legacy', state: 'ready', mode: 'normal', owners: [] }] });
-  const commands = createOwnerCommands({ config, devicePrincipalAdapter: verifier, approvals: createApprovalRelay({ publisher }),
-    adminConsole: createAdminConsole({ siteAdmin, readRing: gatekeeperRing({ gatekeeper: publisher }) }) });
-  const carrier = startIrohCarrier({ endpoint, commands, verifier, relay: 'none', enrollment: { policy: f.policy, store, socketPath, now } });
-  clean.push(() => carrier.close());
-  const { profile, fingerprint } = await enrollmentProfile(f.policy, carrier.ticket);
-  const { origin } = profile;
-  const links = enrollmentLinks(profile.ref);
-  async function device({ blank = false } = {}) {
-    const location = { hash: links.browser, pathname: '/workspace', search: '' };
-    const { params } = takeHashPayload({ location, history: { replaceState: () => { location.hash = ''; } } });
-    expect(location.hash).toBe('');
-    const fault = {};
-    const scope = 'vault';
-    const ringStore = memoryBackend();
-    const pairing = createDeviceStore(memoryBackend(), scope);
-    const restart = async () => {
-      const unlockProvider = createLocalUnlockProvider({ device: createDeviceKeyUnlockProvider() });
-      await unlockProvider.defaultMethod();
-      return createController({ client: createNodeClient({ carrier: transport(fault), now }), store: pairing,
-        ringStore, ringScope: scope, now, tapGate: createTapGate((event) => event.tap === true), unlockProvider });
-    };
-    const controller = await restart();
-    const flow = controller.enrollment;
-    if (blank) return { controller, flow, fault, pairing, ringStore };
-    await flow.install(JSON.stringify(profile), fingerprint);
-    const { ref } = await flow.inspect(params.ref);
-    const ticket = await flow.prepare({ ref, deviceLabel: 'Laptop' }, { tap: true });
-    expect(await flow.saveKit(ticket, async () => false)).toBeNull();
-    expect(await controller.ring.identity()).toBeNull();
-    const review = await flow.saveKit(ticket, async (kit) => kit === ticket.recoveryKit);
-    expect(JSON.stringify(await ringStore.get(scope))).not.toContain(ticket.recoveryKit);
-    expect(review.url).toBe(`${origin}/#ref=${review.ref}&b=${review.B}`);
-    await expectRejected(controller.server.sites());
-    return { controller, restart, flow, review, fault, pairing, ringStore };
-  }
-  const reopen = () => openDeviceStore({ directory, ownerId: config.owner.identity, clock: now });
-  return { ...f, device, store, now, profile, fingerprint, reopen };
-}
 
 async function approve(f, review) {
   let authorization;

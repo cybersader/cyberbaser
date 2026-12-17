@@ -25,6 +25,7 @@ import { APPROVAL_PROBLEMS } from './owner-keys.js';
 import { BUNDLE_PUBLISH_CODES } from './bundle-publish.js';
 
 const enrollmentOps = new Map([['enrollment-begin', 'begin'], ['enrollment-submit', 'submit'], ['enrollment-status', 'status'],
+  ['enroll-device-start', 'startDeviceFlow'], ['enroll-device-poll', 'pollDeviceFlow'],
   ['site1-pair-challenge', 'pairChallenge'], ['site1-pair', 'pair']]);
 export const OWNER_OPERATIONS = Object.freeze([...enrollmentOps.keys(), 'status', 'challenge', 'keys', 'ring-view', 'ring-page', 'ring-update', 'ring-claim', 'admin-claim-open', 'admin-claim-close', 'site-certificate', 'enroll', 'change', 'publish-starter', 'publish-bundle']);
 export const MAX_OWNER_REQUEST_BYTES = 16 * 1024;

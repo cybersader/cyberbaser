@@ -53,17 +53,25 @@ export function validateBootstrapPolicy(input) {
     && fromB64url(policy.installationId, 32) && key(policy.publisher) && policy.site === 'site-1' && text(policy.serverName)
     && hash(policy.nodeId) && https(policy.origin).origin === policy.origin && fromB64url(policy.epoch, 32)
     && time(policy.opensAt) && time(policy.closesAt) && policy.closesAt > policy.opensAt);
-  if (p?.kind === 'oidc') {
-    requireEnrollment(p.id === 'oidc-bootstrap' && exact(p,
-      ['id', 'kind', 'iss', 'sub', 'clientId', 'redirectUri', 'authorization_endpoint', 'token_endpoint', 'algorithms'],
-      ['amr', 'acr', 'jwks', 'allowRotation', 'jwks_uri']) && text(p.sub) && text(p.clientId)
-      && https(p.iss) && https(p.authorization_endpoint) && https(p.token_endpoint) && https(p.redirectUri).origin === policy.origin
+  if (p?.kind === 'oidc' || p?.kind === 'oidc-device') {
+    const device = p.kind === 'oidc-device';
+    const uri = device ? 'jwksUri' : 'jwks_uri';
+    const endpoints = device ? ['deviceAuthorizationEndpoint', 'tokenEndpoint'] : ['redirectUri', 'authorization_endpoint', 'token_endpoint'];
+    requireEnrollment(p.id === (device ? 'oidc-device' : 'oidc-bootstrap') && exact(p,
+      ['id', 'kind', 'iss', 'sub', 'clientId', 'algorithms', ...endpoints],
+      ['amr', 'acr', 'jwks', 'allowRotation', uri, ...(device ? ['clientSecret'] : [])]) && text(p.sub) && text(p.clientId)
+      && https(p.iss) && endpoints.every((name) => https(p[name])) && (device || https(p.redirectUri).origin === policy.origin)
       && strings(p.algorithms) && p.algorithms.every((alg) => ['RS256', 'PS256', 'ES256'].includes(alg))
       && ('acr' in p || 'amr' in p) && (!('acr' in p) || text(p.acr)) && (!('amr' in p) || strings(p.amr)));
+    if ('clientSecret' in p) {
+      const ref = p.clientSecret;
+      requireEnrollment((exact(ref, ['file']) && text(ref.file) && ref.file.startsWith('/'))
+        || (exact(ref, ['env']) && text(ref.env) && /^CYBERBASER_OIDC_[A-Z0-9_]+$/u.test(ref.env)));
+    }
     if ('jwks' in p) {
-      requireEnrollment(!('allowRotation' in p) && !('jwks_uri' in p));
+      requireEnrollment(!('allowRotation' in p) && !(uri in p));
       validateJwks(p.jwks, p.algorithms);
-    } else requireEnrollment(p.allowRotation === true && https(p.jwks_uri));
+    } else requireEnrollment(p.allowRotation === true && https(p[uri]));
   } else {
     requireEnrollment(exact(p, ['id', 'kind', 'hostPublicKey', 'rpId']) && p.id === 'better-auth-passkey' && p.kind === 'passkey'
       && key(p.hostPublicKey) && p.hostPublicKey !== policy.publisher && p.rpId === https(policy.origin).hostname);

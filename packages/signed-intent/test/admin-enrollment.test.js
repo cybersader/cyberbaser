@@ -359,3 +359,22 @@ test('no asynchronous verifier follows mutable caller references across an await
   expect(admitted).toMatchObject({ ok: true, P });
   expect(Object.isFrozen(admitted.P.grants)).toBe(true);
 });
+
+test('device challenge: golden domain, closed display fields and independent pins', async () => {
+  const body = { installationId, publisher, site: 'site-1', D, B, flow, verificationUri: 'https://issuer.example.test/device',
+    verificationUriComplete: 'https://issuer.example.test/device?code=AB-CD', userCode: 'AB-CD', intervalSeconds: 5, expiresAt: T.expiresAt };
+  const signature = await wire.signDeviceChallenge(publisherKey.cryptoKey, body);
+  expect(signature).toBe(signRaw(publisherKey, Buffer.from(`cyberbaser.admin-enrollment.device-challenge.v1\n${canonicalJson(body)}`)));
+  expect(signature).toBe('av0SEPmYDLyaLtUG9e4_eBySqPf7hgk0k0X8zgZDj5HzfOyHb-wVbJhEs_JAACks3_uTDkZxo6zG1EYB0BnQCg');
+  const verify = (patch) => wire.verifyDeviceChallenge({ body, signature, installationId, publisher, D, B, now, ...patch });
+  expect((await verify()).ok).toBe(true);
+  for (const patch of [{ publisher: host.hex }, { D: B }, { B: D }, { installationId: flow }, { now: T.expiresAt },
+    { signature: signStatement(body, bytes(4)) }, ...Object.keys(body).map((k) => ({ body: { ...body, [k]: null } }))]) {
+    expect((await verify(patch)).ok).toBe(false);
+  }
+  for (const patch of [{ deviceCode: 'no' }, { verificationUri: 'http://issuer.example.test/device' },
+    { verificationUri: 'https://user@issuer.example.test/device' }, { verificationUriComplete: 'https://evil.test/' },
+    { userCode: 'x'.repeat(65) }, { userCode: 'a\nb' }, { intervalSeconds: 0 }]) {
+    expect(await wire.signDeviceChallenge(publisherKey.cryptoKey, { ...body, ...patch }).catch(() => false)).toBe(false);
+  }
+});

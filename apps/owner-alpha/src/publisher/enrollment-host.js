@@ -20,9 +20,19 @@ export function enrollmentLinks(ref) {
 export async function enrollmentProfile(policy, ticket) {
   const { EndpointTicket } = await import('@number0/iroh');
   const target = EndpointTicket.fromString(ticket).endpointAddr();
-  const { installationId, publisher, serverName, origin, nodeId, closesAt } = policy;
   const relay = target.relayUrl();
-  check(target.id().toString() === nodeId && (relay === null || new URL(relay).protocol === 'https:'));
+  check(target.id().toString() === policy.nodeId);
+  return publicEnrollmentProfile(policy, ticket, relay);
+}
+
+// The bridged publisher has a noexec tmpfs. Do not load the native Iroh
+// binding there. Use operator-provided public routing hints; the plugin
+// verifies the actual ticket relay and authenticated endpoint on every use.
+export async function publicEnrollmentProfile(policy, ticket, relay) {
+  const { installationId, publisher, serverName, origin, nodeId, closesAt } = policy;
+  check(typeof ticket === 'string' && /^endpoint[a-z0-9]{1,4096}$/u.test(ticket)
+    && (relay === null || (typeof relay === 'string' && relay.length <= 512 && new URL(relay).protocol === 'https:'
+      && !new URL(relay).username && !new URL(relay).password && new URL(relay).href === relay)));
   const profile = { installationId, publisher, serverName, origin, nodeId, ticket, relay, kind: policy.provider.kind,
     ref: randomBytes(16).toString('base64url'), expiresAt: closesAt, policyDigest: sha256Hex(canonicalJson(policy)) };
   const hash = await enrollmentHash(enrollmentFrame('cyberbaser.admin-enrollment.profile.v1', profile));

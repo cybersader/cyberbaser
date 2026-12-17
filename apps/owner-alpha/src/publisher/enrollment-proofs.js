@@ -15,12 +15,13 @@ const verified = (notAfter) => ({ ok: true, facts: { notAfter } });
 export function issuerKeys(fetchKeys) {
   let cached;
   return async ({ provider: p }, now) => {
-    if (p.kind !== 'oidc' || p.jwks) return p.jwks ?? null;
+    if (p.kind === 'passkey' || p.jwks) return p.jwks ?? null;
+    const uri = p.jwksUri ?? p.jwks_uri;
     check(p.allowRotation === true && typeof fetchKeys === 'function');
-    if (cached?.uri === p.jwks_uri && now < cached.until) return cached.keys;
-    cached = { uri: p.jwks_uri, until: now + 10_000, keys: null };
-    const response = await fetchKeys(p.jwks_uri, { redirect: 'error', signal: AbortSignal.timeout(4000), credentials: 'omit' });
-    check(response.status === 200 && !response.redirected && (!response.url || response.url === p.jwks_uri));
+    if (cached?.uri === uri && now < cached.until) return cached.keys;
+    cached = { uri, until: now + 10_000, keys: null };
+    const response = await fetchKeys(uri, { redirect: 'error', signal: AbortSignal.timeout(4000), credentials: 'omit' });
+    check(response.status === 200 && !response.redirected && (!response.url || response.url === uri));
     const bytes = [];
     let total = 0;
     for await (const chunk of response.body) {
@@ -29,7 +30,7 @@ export function issuerKeys(fetchKeys) {
       bytes.push(chunk);
     }
     const keys = validateJwks(parseUniqueJson(Buffer.concat(bytes)), p.algorithms);
-    cached = { uri: p.jwks_uri, until: now + 60_000, keys };
+    cached = { uri, until: now + 60_000, keys };
     return keys;
   };
 }
@@ -41,7 +42,17 @@ function milliseconds(seconds) {
 function equalMethods(actual, required) {
   return Array.isArray(actual) && actual.length === required.length && required.every((item) => actual.includes(item));
 }
-async function verifyOidc({ policy: { provider: p }, pending, rawEvidence, now, keys }) {
+// Device flow has no relay-supplied nonce. Only the publisher's private
+// device-code exchange can reach this entry point, never submitEvidence.
+export async function verifyOidcDeviceToken({ policy, pending, idToken, now, keys }) {
+  try {
+    check(policy.provider.kind === 'oidc-device');
+    if (policy.provider.jwks) keys = policy.provider.jwks;
+    else check(policy.provider.allowRotation === true && keys);
+    return await verifyToken({ policy, pending, rawEvidence: { flow: pending.attempt.flow, idToken }, now, keys }, true);
+  } catch { check(false); }
+}
+async function verifyToken({ policy: { provider: p }, pending, rawEvidence, now, keys }, device = false) {
   check(exact(rawEvidence, ['flow', 'idToken']) && typeof rawEvidence.idToken === 'string' && rawEvidence.idToken.length <= 32768);
   const parts = rawEvidence.idToken.split('.');
   check(parts.length === 3 && parts.every((part) => fromB64url(part, 1, 32768)));
@@ -54,7 +65,7 @@ async function verifyOidc({ policy: { provider: p }, pending, rawEvidence, now, 
   const { jwtVerify, importJWK } = await import('jose');
   const { payload: claims } = await jwtVerify(rawEvidence.idToken, await importJWK(matches[0], header.alg), {
     issuer: p.iss, subject: p.sub, audience: p.clientId, algorithms: p.algorithms, currentDate: new Date(now),
-    requiredClaims: ['iat', 'exp', 'auth_time', 'nonce'],
+    requiredClaims: ['iat', 'exp', 'auth_time', ...(device ? [] : ['nonce'])],
   });
   const issued = milliseconds(claims.iat);
   const expires = milliseconds(claims.exp);
@@ -62,7 +73,7 @@ async function verifyOidc({ policy: { provider: p }, pending, rawEvidence, now, 
   check((claims.aud === p.clientId || (Array.isArray(claims.aud) && claims.aud.length === 1 && claims.aud[0] === p.clientId))
     && (!('azp' in claims) || claims.azp === p.clientId) && (!('nbf' in claims) || milliseconds(claims.nbf) <= now)
     && auth >= pending.T.issuedAt && auth >= pending.attempt.createdAt && auth <= issued && issued <= now && now < expires
-    && now - auth <= 300_000 && claims.nonce === await oidcNonce(binding(pending))
+    && now - auth <= 300_000 && (device || claims.nonce === await oidcNonce(binding(pending)))
     && (!p.amr || equalMethods(claims.amr, p.amr)) && (!p.acr || claims.acr === p.acr));
   return verified(Math.min(expires, auth + 300_001));
 }
@@ -114,7 +125,7 @@ async function verifyPasskey({ policy, pending, rawEvidence, now }) {
 // below this boundary gets to see facts, and they convey no standing login.
 export const bootstrapProofs = createBootstrapAuth({ providers: [
   { id: 'oidc-bootstrap', kind: 'oidc', isConfigured: ({ provider: p }) => !!p.jwks || p.allowRotation === true,
-    start: async ({ pending }) => started({ nonce: await oidcNonce(binding(pending)) }), verify: verifyOidc },
+    start: async ({ pending }) => started({ nonce: await oidcNonce(binding(pending)) }), verify: (request) => verifyToken(request) },
   { id: 'better-auth-passkey', kind: 'passkey', isConfigured: ({ provider: p }) => !!p.hostPublicKey,
     async start({ policy, pending }) {
       const G = validateRegistrationGrant({ ...binding(pending), policyDigest: pending.C.policyDigest, salt: randomToken(),

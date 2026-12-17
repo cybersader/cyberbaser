@@ -4,7 +4,7 @@ import { createFirstOwnerRing, createGenesis, createRingDevice, prepareRecoveryK
 import { ringClaimMac } from '../../../../packages/signed-intent/src/ring-claim.js';
 import { signAdminIntent } from '../../../../packages/signed-intent/src/admin-intent.js';
 import { approvalFor, ApprovalProblem, intentDigest } from './signing.js';
-import { check, enrollmentStatus, pairSite1, serverProfile, submitCandidate } from './admin-enrollment.js';
+import { check, enrollmentStatus, pairSite1, pollDeviceAuthorization, serverProfile, submitCandidate } from './admin-enrollment.js';
 import { createDeviceKey, PAIRING_WORDS, utf8 } from './wire.js';
 import { calibratePinIterations, validNewPin, wrapDeviceKey } from './pin-key.js';
 import { validWrappedKey, wrappedKeyMethod } from './device-key.js';
@@ -193,7 +193,9 @@ export function createOwnerRingClient({ backend, scope, request, tapGate, enroll
   }
   async function submit(record, key) {
     const review = await submitCandidate(enrollmentClient, record.enrollment, key, now);
-    await save({ ...record, enrollment: { ...record.enrollment, review } });
+    // The one-time display code and complete URI belong only to the live sheet.
+    const { userCode, verificationUri, verificationUriComplete, ...stored } = review;
+    await save({ ...record, enrollment: { ...record.enrollment, review: stored } });
     return review;
   }
   // Use the ring queue for every transition. Pending keys are device-local,
@@ -251,6 +253,7 @@ export function createOwnerRingClient({ backend, scope, request, tapGate, enroll
       check(record.enrollment.genesis && !await pairingStore.load());
       return authorize(tap).withKey(record, 'submit your administrator request', saveRetry(record), (key) => submit(record, key));
     }),
+    pollDevice: serial(async () => pollDeviceAuthorization(enrollmentClient, (await pending()).enrollment)),
     status: serial(async () => enrollmentStatus(enrollmentClient, (await pending()).enrollment)),
     pair: serial(async (tap, member = null) => {
       const provider = authorize(tap);

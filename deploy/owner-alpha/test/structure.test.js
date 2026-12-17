@@ -10,6 +10,23 @@ async function text(relative) {
 }
 
 describe('owner-alpha container structure', () => {
+  test('optional TrueNAS device bootstrap adds only isolated read-only provisioning, not a service or ingress', async () => {
+    const recipe = 'deploy/owner-alpha/one-app/truenas/';
+    const base = Bun.YAML.parse(await text(recipe + 'compose.yaml')).services;
+    const overlay = Bun.YAML.parse(await text(recipe + 'compose.oidc-device.yaml')).services;
+    expect(Object.keys(base).sort()).toEqual(['config-reconciler', 'node', 'publisher']);
+    expect(Object.keys(overlay).sort()).toEqual(['node', 'publisher']);
+    for (const [name, role] of Object.entries(overlay)) {
+      expect(Object.keys(role).sort()).toEqual(['environment', 'volumes']);
+      expect(role.volumes).toHaveLength(1);
+      expect(role.volumes[0]).toMatchObject({ type: 'bind', read_only: true, bind: { create_host_path: false } });
+      expect(role.volumes[0].source).toContain(`/${name}/enrollment`);
+      expect(base[name].ports).toBeUndefined();
+    }
+    expect(Object.keys(overlay.node.environment)).toEqual(['CYBERBASER_NODE_ENROLLMENT_PINS']);
+    expect(overlay.publisher.environment.CYBERBASER_ENROLLMENT_POLICY).toBe('/etc/cyberbaser/enrollment/policy.json');
+  });
+
   test('contains the WP2 image, runtime, operator, and documentation artifacts', async () => {
     for (const relative of [
       'deploy/owner-alpha/README.md',

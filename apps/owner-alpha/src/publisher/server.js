@@ -116,7 +116,7 @@ function rejectionCode(error) {
   return REJECTION_CODES.includes(error.code) ? error.code : 'publisher-failed';
 }
 
-// owners (signed publish, owner-services.js): { directory, mode, enrollPort, authorizedUids }.
+// owners: trusted launch options only, including optional Site 1 enrollment.
 // Its directory is the publisher's own state, given here and never read from config.
 // publicDeploy (design/public-deployment.mdx): { directory, buildDirectory?, site?,
 // http?, sleep?, now?, render? }, the publisher's own deploy state and build
@@ -126,6 +126,9 @@ export async function startPublisher({ config, context, socketPath, repository, 
   owners = null, log = undefined, publicDeploy = null } = {}) {
   if (!validSocketPath(socketPath) || typeof process.getuid !== 'function' || !validSocketGroup(socketGroup)) {
     fail('publisher-unsafe-socket', 'publisher needs a private local Unix socket');
+  }
+  if (owners?.enrollment && (owners.admin || !owners.checkpointDirectory)) {
+    fail('invalid-config', 'Administrator enrollment requires Site 1 ring authority.');
   }
   const uid = BigInt(process.getuid());
   const directory = path.dirname(socketPath);

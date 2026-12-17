@@ -12,6 +12,7 @@ export const ENROLLMENT_DOMAINS = Object.freeze({
   ring: 'cyberbaser.admin-enrollment.ring.v1',
   pair: 'cyberbaser.admin-enrollment.pair.v1',
   review: 'cyberbaser.admin-enrollment.review.v1',
+  deviceChallenge: 'cyberbaser.admin-enrollment.device-challenge.v1',
   oidcNonce: 'cyberbaser.admin-enrollment.oidc-nonce.v1',
   registration: 'cyberbaser.admin-enrollment.registration.v1',
   creation: 'cyberbaser.admin-enrollment.creation.v1',
@@ -116,7 +117,7 @@ async function verify(publicKey, signature, bytes) {
 }
 
 // ---- One reviewed root ----
-const lifetime = (kind) => kind === 'oidc' ? 300_000 : kind === 'passkey' ? 900_000 : null;
+const lifetime = (kind) => ['oidc', 'oidc-device'].includes(kind) ? 300_000 : kind === 'passkey' ? 900_000 : null;
 export function validateEnrollmentTransaction(input) {
   const T = snapshot(input);
   requireValid(exact(T, ['installationId', 'publisher', 'site', 'candidateDeviceId', 'candidatePairingPublicKey',
@@ -236,6 +237,40 @@ export const verifyEnrollmentReview = (options) => checkStatement({ ...options, 
 // ---- Provider-specific bindings. Inputs come from the publisher's own flow. ----
 const flowFields = ['D', 'B', 'flow'];
 const validFlow = (value) => hash(value.D) && hash(value.B) && u32(value.flow);
+// The verification page and human code are a single publisher-authenticated
+// display instruction. No caller-controlled return URL or hidden fields.
+function verificationUrl(value) {
+  requireValid(typeof value === 'string' && value.length <= 2048 && !/[\s\\#<>\p{Cc}\p{Cf}]/u.test(value), 'verification URI');
+  const url = new URL(value);
+  requireValid(url.protocol === 'https:' && url.href === value && !url.username && !url.password
+    && !url.hostname.endsWith('.') && !url.hostname.includes(':'), 'verification URI');
+  return url;
+}
+function deviceChallenge(input) {
+  const body = snapshot(input);
+  const fields = ['installationId', 'publisher', 'site', ...flowFields, 'verificationUri', 'userCode', 'intervalSeconds', 'expiresAt'];
+  if (Object.hasOwn(body, 'verificationUriComplete')) fields.push('verificationUriComplete');
+  requireValid(exact(body, fields) && u32(body.installationId) && validEd25519Point(hexKey(body.publisher))
+    && body.site === 'site-1' && validFlow(body)
+    && typeof body.userCode === 'string' && /^[A-Za-z0-9_-]{1,64}$/u.test(body.userCode)
+    && time(body.intervalSeconds) && body.intervalSeconds <= 300 && time(body.expiresAt), 'device challenge');
+  const url = verificationUrl(body.verificationUri);
+  if ('verificationUriComplete' in body) requireValid(verificationUrl(body.verificationUriComplete).origin === url.origin, 'verification origin');
+  return body;
+}
+export async function signDeviceChallenge(privateKey, input) {
+  return sign(privateKey, enrollmentFrame(domains.deviceChallenge, deviceChallenge(input)));
+}
+export async function verifyDeviceChallenge({ body, signature, installationId, publisher, D, B, now }) {
+  try {
+    const value = deviceChallenge(body);
+    if (value.installationId !== installationId || value.publisher !== publisher || value.D !== D || value.B !== B
+      || !time(now) || now >= value.expiresAt || value.expiresAt - now > 300_000
+      || !await verify(hexKey(publisher), signature, enrollmentFrame(domains.deviceChallenge, value))) return no('device-challenge');
+    return yes({ body: value });
+  } catch { return no('device-challenge'); }
+}
+
 export async function oidcNonce(input) {
   const value = snapshot(input);
   requireValid(exact(value, flowFields) && validFlow(value), 'OIDC flow');

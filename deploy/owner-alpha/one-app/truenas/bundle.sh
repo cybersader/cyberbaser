@@ -29,8 +29,14 @@ if old=$(docker image inspect --format '{{.Id}}' "$tag" 2>/dev/null) && [[ $old 
   exit 1
 fi
 docker image tag "$image" "$tag"
+compose=(-f "$here/compose.yaml")
+case ${CYBERBASER_BOOTSTRAP:-off} in
+  off) ;;
+  oidc-device) compose+=(-f "$here/compose.oidc-device.yaml") ;;
+  *) printf 'Unknown bootstrap option.\n' >&2; exit 2 ;;
+esac
 CYBERBASER_IMAGE=$tag CYBERBASER_DATA="${CYBERBASER_DATA:-/mnt/personal/cyberbaser}" CYBERBASER_REACH=$reach \
-  docker compose -p cyberbaser -f "$here/compose.yaml" config --no-path-resolution > "$out/compose.yaml"
+  docker compose -p cyberbaser "${compose[@]}" config --no-path-resolution > "$out/compose.yaml"
 # Pull policy and role settings survive Compose's expansion; no environment
 # variables are needed when middleware consumes the rendered document.
 docker compose -f "$out/compose.yaml" config --quiet

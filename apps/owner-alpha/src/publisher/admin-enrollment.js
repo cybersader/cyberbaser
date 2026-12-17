@@ -1,15 +1,16 @@
 // Site 1 only. All transitions, including recovery in ordinary owner-ring
 // operations, run under the existing publisher checkpoint flock. The only
-// network wait is between the two transactions in submitEvidence.
+// network waits are between reservation and re-entry for verification.
 import { createHmac, sign, verify } from 'node:crypto';
 import path from 'node:path';
 import { canonicalJson, ed25519FromSeed, ed25519PublicKeyObject, fromB64url, signStatement } from '../../../../packages/signed-intent/src/index.js';
 import { validEd25519Signature } from '../../../../packages/signed-intent/src/ring.js';
 import { ENROLLMENT_DOMAINS, admitSite1PairRequest, enrollmentBinding, enrollmentDigest, enrollmentFrame,
-  parseEnrollmentJson, parseUniqueJson, registrationCode, site1PairReceiptBody, verifyEnrollmentGenesis, verifyEnrollmentProofs } from '../../../../packages/signed-intent/src/admin-enrollment.js';
+  parseEnrollmentJson, parseUniqueJson, registrationCode, signDeviceChallenge, site1PairReceiptBody, verifyEnrollmentGenesis, verifyEnrollmentProofs } from '../../../../packages/signed-intent/src/admin-enrollment.js';
 import { readPrivate, writePrivate } from './owner-keys.js';
 import { exact, hash, loadBootstrapPolicy, requireEnrollment as check, time } from './enrollment-policy.js';
-import { assertion, bootstrapProofs, checkGrant, creation, issuerKeys, randomToken } from './enrollment-proofs.js';
+import { assertion, bootstrapProofs, checkGrant, creation, issuerKeys, randomToken, verifyOidcDeviceToken } from './enrollment-proofs.js';
+import { deviceRequest } from './oidc-device.js';
 
 export { loadBootstrapPolicy, validateBootstrapPolicy } from './enrollment-policy.js';
 export const ENROLLMENT_FILES = Object.freeze({ journal: 'admin-enrollment.json', clock: 'admin-clock.json',
@@ -27,6 +28,20 @@ export function createAdminEnrollment({ checkpointDirectory, owner, uid, now, lo
   const { publisher } = owner;
   const instance = randomToken(); // No interrupted ceremony is usable by a new process.
   const getKeys = issuerKeys(config?.fetchKeys);
+  const devices = new Map(); // only this publisher process ever holds device codes
+  function forget(flow) {
+    const entry = devices.get(flow);
+    if (entry) {
+      clearTimeout(entry.timer);
+      entry.deviceCode = null;
+      devices.delete(flow);
+    }
+  }
+  let cancellation = 0;
+  function cancelDevices() {
+    cancellation++;
+    for (const flow of devices.keys()) forget(flow);
+  }
   const file = (name) => path.join(checkpointDirectory, ENROLLMENT_FILES[name]);
   // Detect damaged or interchanged private files, including a decision whose
   // candidate is well formed but was not the one authorized. Not anti-rollback.
@@ -54,7 +69,7 @@ export function createAdminEnrollment({ checkpointDirectory, owner, uid, now, lo
   async function arm() {
     return locked(async () => {
       const { policy, policyDigest } = await loadBootstrapPolicy(config?.source, publisher);
-      check(bootstrapProofs.isConfigured(policy) && (!policy.provider.allowRotation || typeof config.fetchKeys === 'function'));
+      check((policy.provider.kind === 'oidc-device' || bootstrapProofs.isConfigured(policy)) && (!policy.provider.allowRotation || typeof config.fetchKeys === 'function'));
       for (const name of Object.keys(ENROLLMENT_FILES)) check(await load(name) === null);
       check(await readCheckpoint() === null && await readHistory() === null);
       const at = now();
@@ -100,6 +115,8 @@ export function createAdminEnrollment({ checkpointDirectory, owner, uid, now, lo
     await noLegacy();
     const at = await advance(marker);
     const checkpoint = await readCheckpoint();
+    if (phase !== 'armed') cancelDevices();
+    for (const [flow, entry] of devices) if (entry.expiresAt <= at) forget(flow);
     if (phase === 'armed') check(decision === null && checkpoint === null && await readHistory() === null);
     if (phase === 'decided') await finish(journal, policy, checkpoint, await readHistory());
     if (phase === 'pinned') check(checkpoint && checkpoint.head.ringId === decision.candidate.T.genesisFingerprint);
@@ -131,6 +148,29 @@ export function createAdminEnrollment({ checkpointDirectory, owner, uid, now, lo
     if (count !== store.candidates.length) await save('pending', store);
     return store;
   }
+  // Trusted CLI only. The operator window is an additional bound, not a
+  // modification to the anchored policy or to previously issued challenges.
+  function openWindow(minutes = 15) {
+    check(Number.isInteger(minutes) && minutes >= 1 && minutes <= 30);
+    return transact(async (state) => {
+      const { at, policy } = state;
+      check(policy.provider.kind === 'oidc-device' && at >= policy.opensAt && at < policy.closesAt);
+      const store = await pendingState(state);
+      store.window = { opensAt: at, closesAt: Math.min(at + minutes * 60_000, policy.closesAt) };
+      await save('pending', store);
+      return store.window;
+    });
+  }
+  function operatorStatus() {
+    return locked(async () => {
+      const state = await inspect();
+      const policy = state?.policy ?? (await loadBootstrapPolicy(config?.source, publisher)).policy;
+      const armed = state?.journal.phase === 'armed';
+      const store = armed ? await pendingState(state) : empty();
+      return { mode: policy.provider.kind, armed, pinned: state ? state.journal.phase === 'pinned' : (await readCheckpoint()) !== null,
+        window: store.window?.closesAt > state?.at ? store.window : null, pending: store.candidates.length };
+    });
+  }
   const challenge = ({ T, C }) => statement(owner, { v: 1, kind: 'admin-enrollment-challenge', publisher, T, C });
   const review = ({ T, C, ref }) => statement(owner, { v: 1, kind: 'admin-enrollment-review', publisher, T, C, ref });
   async function begin(input) {
@@ -141,6 +181,7 @@ export function createAdminEnrollment({ checkpointDirectory, owner, uid, now, lo
       const { genesis, candidatePairingPublicKey, deviceLabel, nodeId, clientEndpointId } = request;
       check(at >= policy.opensAt && at < policy.closesAt && policy.nodeId === nodeId);
       const store = await pendingState(state);
+      if (policy.provider.kind === 'oidc-device') check(store.window?.opensAt <= at && at < store.window.closesAt);
       check(store.starts.length < 30);
       store.starts.push(at);
       await save('pending', store);
@@ -154,7 +195,7 @@ export function createAdminEnrollment({ checkpointDirectory, owner, uid, now, lo
       const { candidateDeviceId, genesisDigest, genesisFingerprint } = valid;
       const T = { installationId: policy.installationId, publisher, site: 'site-1', candidateDeviceId, candidatePairingPublicKey,
         genesisDigest, genesisFingerprint, purpose: 'pin-site-1-admin', nonce: randomToken(), issuedAt: at,
-        expiresAt: at + (policy.provider.kind === 'oidc' ? 300_000 : 900_000) };
+        expiresAt: at + (policy.provider.kind === 'passkey' ? 900_000 : 300_000) };
       const C = { digest: await enrollmentDigest(T), policyDigest: marker.policyDigest, deviceLabel, nodeId, clientEndpointId };
       const { B } = await enrollmentBinding(T, C);
       store.candidates.push({ B, T, C, genesis });
@@ -183,6 +224,7 @@ export function createAdminEnrollment({ checkpointDirectory, owner, uid, now, lo
       const store = await pendingState(state);
       const pending = store.candidates.find((x) => x.ref === request.ref && x.B === request.B);
       check(pending && pending.C.policyDigest === state.journal.marker.policyDigest);
+      check(state.policy.provider.kind !== 'oidc-device');
       if (!start) return review(pending);
       const flow = randomToken();
       pending.attempt = { instance, flow, createdAt: state.at, reserved: false };
@@ -263,6 +305,7 @@ export function createAdminEnrollment({ checkpointDirectory, owner, uid, now, lo
       input = null;
       const { flow } = evidence;
       const reservation = await withFlow(flow, async (item, { policy, at }, persist) => {
+        check(policy.provider.kind !== 'oidc-device');
         item.attempt.reserved = true;
         await persist(); // Even refusal or a process death burns the attempt.
         return { policy, at, B: item.B };
@@ -273,20 +316,110 @@ export function createAdminEnrollment({ checkpointDirectory, owner, uid, now, lo
         const result = await bootstrapProofs.verify({ policy, pending: item, rawEvidence: evidence, now: at, keys });
         evidence = null;
         check(result.ok);
-        const { B, T, C, genesis, proofs } = item;
-        const candidate = { B, T, C, genesis, proofs };
-        check((await bound(policy, candidate, at)).ok);
-        await policyFor(journal.marker);
-        const decidedAt = await advance(journal.marker);
-        check(decidedAt < T.expiresAt && decidedAt < result.facts.notAfter);
-        journal.phase = 'decided';
-        journal.decision = { B, candidate, decidedAt, nonce: T.nonce };
-        await save('journal', journal);
-        config.afterWrite?.('decided');
-        await finish(journal, policy, null, null);
-        return { pinned: true, B };
+        await decide(item, { policy, journal, at }, result.facts.notAfter);
+        return { pinned: true, B: item.B };
       }, true);
     } catch { check(false); } // No provider exception or raw evidence on the wire.
+  }
+
+  async function decide(item, { policy, journal, at }, notAfter) {
+    const { B, T, C, genesis, proofs } = item;
+    const candidate = { B, T, C, genesis, proofs };
+    check((await bound(policy, candidate, at)).ok);
+    await policyFor(journal.marker);
+    const decidedAt = await advance(journal.marker);
+    check(decidedAt < T.expiresAt && decidedAt < notAfter);
+    journal.phase = 'decided';
+    journal.decision = { B, candidate, decidedAt, nonce: T.nonce };
+    await save('journal', journal);
+    cancelDevices();
+    config.afterWrite?.('decided');
+    await finish(journal, policy, null, null);
+  }
+
+  async function startDeviceFlow(input) {
+    const request = copy(input);
+    check(exact(request, ['C', 'B']) && hash(request.B));
+    const { C, B } = request;
+    const reserved = await transact(async (state) => {
+      const { policy, at } = state;
+      check(policy.provider.kind === 'oidc-device');
+      const store = await pendingState(state);
+      const item = store.candidates.find((x) => x.B === B && x.ref);
+      check(item && same(C, item.C) && (await bound(policy, item, at)).ok);
+      if (item.attempt?.instance === instance) {
+        const previous = devices.get(item.attempt.flow);
+        check(previous && !item.attempt.reserved);
+        return { previous: previous.statement };
+      }
+      const flow = randomToken();
+      item.attempt = { flow, instance, createdAt: at, reserved: true };
+      await save('pending', store);
+      return { policy, flow, cancellation };
+    });
+    if (reserved.previous) return reserved.previous;
+    const { flow } = reserved;
+    try {
+      const { display, deviceCode, seconds } = await deviceRequest(reserved.policy, config.deviceFetch);
+      return await withFlow(flow, async (item, { policy, at }, persist) => {
+        check(cancellation === reserved.cancellation && same(policy, reserved.policy) && item.B === B && same(item.C, C));
+        const expiresAt = Math.min(item.T.expiresAt, item.attempt.createdAt + Math.min(seconds, 300) * 1000);
+        check(at < expiresAt);
+        const body = { installationId: policy.installationId, publisher, site: 'site-1', D: C.digest, B, flow, ...display, expiresAt };
+        const der = ed25519FromSeed(owner.seed).privateKey.export({ type: 'pkcs8', format: 'der' });
+        const key = await crypto.subtle.importKey('pkcs8', der, 'Ed25519', false, ['sign']);
+        const statement = copy({ body, signature: await signDeviceChallenge(key, body) });
+        item.attempt.reserved = false;
+        await persist();
+        const interval = display.intervalSeconds * 1000;
+        check(cancellation === reserved.cancellation);
+        devices.set(flow, { deviceCode, statement, interval, expiresAt, next: at + interval,
+          timer: setTimeout(() => forget(flow), expiresAt - at).unref() });
+        return statement;
+      }, true);
+    } catch { check(false); }
+  }
+
+  async function pollDeviceFlow(input) {
+    const request = copy(input);
+    const { flow, B, C } = request;
+    check(exact(request, ['flow', 'B', 'C']) && hash(B));
+    const reserved = await withFlow(flow, async (item, { policy, at }, persist) => {
+      check(policy.provider.kind === 'oidc-device' && item.B === B && same(item.C, C));
+      const entry = devices.get(flow);
+      if (!entry) return { state: 'expired' };
+      if (at < entry.next) return { state: 'pending' };
+      item.attempt.reserved = true;
+      await persist();
+      return { policy, at, entry };
+    });
+    if (reserved.state) return reserved;
+    const { policy, at, entry } = reserved;
+    let keep = false;
+    try {
+      const result = await deviceRequest(policy, config.deviceFetch, { at, deviceCode: entry.deviceCode, getKeys: () => getKeys(policy, at) });
+      return await withFlow(flow, async (item, state, persist) => {
+        check(same(policy, state.policy) && item.B === B && same(item.C, C));
+        if (entry !== devices.get(flow) || state.at >= entry.expiresAt) return { state: 'expired' };
+        if (result.state) {
+          if (result.state === 'pending' || result.state === 'slow-down') {
+            if (result.state === 'slow-down') entry.interval += 5000;
+            entry.next = state.at + entry.interval;
+            item.attempt.reserved = false;
+            await persist();
+            keep = true;
+          }
+          return { state: result.state };
+        }
+        forget(flow);
+        let proof;
+        try { proof = await verifyOidcDeviceToken({ policy, pending: item, now: state.at, ...result }); }
+        finally { result.idToken = null; }
+        await decide(item, state, Math.min(entry.expiresAt, proof.facts.notAfter));
+        return { state: 'pinned' };
+      }, true);
+    } catch { check(false); }
+    finally { if (!keep) forget(flow); }
   }
 
   async function pairing(input, admit) {
@@ -340,7 +473,8 @@ export function createAdminEnrollment({ checkpointDirectory, owner, uid, now, lo
     });
   }
   return Object.freeze({ exclusive, helperOnly, initialize: () => locked(inspect),
-    api: Object.freeze({ arm, begin, submit, status, review: (request) => reviewed(request, false), startFlow: (request) => reviewed(request, true),
+    api: Object.freeze({ arm, openWindow, operatorStatus, startDeviceFlow, pollDeviceFlow, cancelDevices, begin, submit, status,
+      review: (request) => reviewed(request, false), startFlow: (request) => reviewed(request, true),
       grant, grantForCode, approve, registrationOptions, assertionOptions, submitEvidence,
       requirePinned: () => transact(({ journal }) => check(journal.phase === 'pinned')),
       pairChallenge: (request) => pairing(request, false), pair: (request) => pairing(request, true) }) });

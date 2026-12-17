@@ -2,7 +2,7 @@
 // an independent operator handoff; its fingerprint is checked before storage.
 import { enrollmentBinding, enrollmentFrame, enrollmentHash, parseUniqueJson, signEnrollmentProofs,
   signSite1PairPossession, signSite1PairRequest, SITE1_OWNER_GRANTS, verifyEnrollmentGenesis,
-  verifyEnrollmentStatement, verifySite1PairReceipt } from '../../../../packages/signed-intent/src/admin-enrollment.js';
+  verifyDeviceChallenge, verifyEnrollmentStatement, verifySite1PairReceipt } from '../../../../packages/signed-intent/src/admin-enrollment.js';
 import { b64url, fromB64url, verifyPublisherStatement } from '../../../../packages/signed-intent/src/webcrypto.js';
 import { canonicalJson } from './wire.js';
 import { ApprovalProblem } from './signing.js';
@@ -17,7 +17,7 @@ export async function serverProfile(text, fingerprint) {
   const url = new URL(origin);
   check(Object.keys(profile).length === 11 && url.origin === origin && url.protocol === 'https:'
     && fromB64url(ref, 16) && fromB64url(installationId, 32) && hash(publisher) && hash(policyDigest) && hash(nodeId)
-    && ['oidc', 'passkey'].includes(kind) && Number.isSafeInteger(expiresAt) && expiresAt > 0
+    && ['oidc', 'oidc-device', 'passkey'].includes(kind) && Number.isSafeInteger(expiresAt) && expiresAt > 0
     && typeof serverName === 'string' && /^[^\p{Cc}\p{Cf}<>]{1,128}$/u.test(serverName)
     && typeof ticket === 'string' && /^endpoint[a-z0-9]+$/u.test(ticket)
     && (relay === null || (typeof relay === 'string' && new URL(relay).protocol === 'https:' && new URL(relay).href === relay)));
@@ -28,7 +28,7 @@ export async function serverProfile(text, fingerprint) {
 
 export async function submitCandidate(client, pending, ringKey, now) {
   const { profile, genesis, privateKey, publicKey: candidatePairingPublicKey, deviceLabel } = pending;
-  return client.enrollment(pending, async (ask, clientEndpointId) => {
+  const result = await client.enrollment(pending, async (ask, clientEndpointId) => {
     const pins = { ...profile, clientEndpointId };
     const start = await ask({ op: 'begin', genesis, candidatePairingPublicKey, deviceLabel });
     const { T, C } = start.body;
@@ -43,8 +43,37 @@ export async function submitCandidate(client, pending, ringKey, now) {
     const { ref } = review.body;
     check((await verifyEnrollmentStatement({ ...pins, B, ref, now: now(), body: review.body, signature: review.signature,
       statementKind: 'admin-enrollment-review' })).ok);
-    return { B, display, ref, expiresAt: T.expiresAt, fingerprint: T.genesisFingerprint, deviceLabel,
-      serverName: profile.serverName, url: `${profile.origin}/#ref=${ref}&b=${B}` };
+    const common = { B, display, ref, expiresAt: T.expiresAt, fingerprint: T.genesisFingerprint, deviceLabel, serverName: profile.serverName };
+    return profile.kind === 'oidc-device' ? { ...common, C } : { ...common, url: `${profile.origin}/#ref=${ref}&b=${B}` };
+  });
+  if (profile.kind !== 'oidc-device') return result;
+  return { ...result, ...await startDeviceAuthorization(client, { ...pending, review: result }, now) };
+}
+
+export function startDeviceAuthorization(client, pending, now = Date.now) {
+  const { profile, review: { C, B, expiresAt } } = pending;
+  check(profile.kind === 'oidc-device' && C.policyDigest === profile.policyDigest && C.nodeId === profile.nodeId);
+  return client.enrollment(pending, async (ask, clientEndpointId) => {
+    check(C.clientEndpointId === clientEndpointId);
+    const reply = await ask({ op: 'device-start', C, B });
+    check(Object.keys(reply).sort().join(',') === 'body,signature');
+    const verified = await verifyDeviceChallenge({ ...profile, body: reply.body, signature: reply.signature, D: C.digest, B, now: now() });
+    check(verified.ok && verified.body.expiresAt <= expiresAt);
+    const { verificationUri, verificationUriComplete, userCode, flow, intervalSeconds } = verified.body;
+    return { verificationUri, ...(verificationUriComplete ? { verificationUriComplete } : {}), userCode,
+      groupedB: B.slice(0, 16).match(/.{4}/gu).join(' '), flow, intervalSeconds, expiresAt: verified.body.expiresAt };
+  });
+}
+
+// A node-supplied state is a hint to attempt pairing, never proof of success.
+export function pollDeviceAuthorization(client, pending) {
+  const { profile, review: { C, B, flow } } = pending;
+  check(profile.kind === 'oidc-device' && fromB64url(flow, 32));
+  return client.enrollment(pending, async (ask, clientEndpointId) => {
+    check(C.clientEndpointId === clientEndpointId && C.nodeId === profile.nodeId);
+    const result = await ask({ op: 'device-poll', C, B, flow });
+    check(Object.keys(result).join(',') === 'state' && ['pending', 'slow-down', 'pinned', 'expired', 'denied'].includes(result.state));
+    return result;
   });
 }
 

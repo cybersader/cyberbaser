@@ -371,26 +371,48 @@ export class EnrollmentSheet extends SetupSheet {
     this.state = 'pending';
     clearTimeout(this.timer);
     this.page(this.siteName);
+    const generation = this.pollGeneration = Symbol();
+    const current = () => this.visible && this.state === 'pending' && this.pollGeneration === generation;
+    let approvalReported = false;
     this.contentEl.createEl('p', { text: this.info.origin });
     if (review) {
-      this.contentEl.createEl('p', { text: `Device: ${review.deviceLabel}. Compare these values before approving:` });
+      this.contentEl.createEl('p', { text: review.flow ? `Device: ${review.deviceLabel}. Request identifier:`
+        : `Device: ${review.deviceLabel}. Compare these values before approving:` });
       this.contentEl.createEl('strong', { text: review.display });
       this.contentEl.createEl('p', { text: 'Genesis fingerprint' });
       this.contentEl.createEl('code', { text: review.fingerprint });
-      this.contentEl.createEl('p').createEl('a', { text: 'Open approval page', attr: { href: review.url, target: '_blank', rel: 'noopener noreferrer' } });
-      let delay = 2000;
+      if (review.userCode && Date.now() < review.expiresAt) {
+        this.contentEl.createEl('p', { text: 'Approve only this code at the identity provider. Never use a code sent by someone else.' });
+        this.contentEl.createEl('code', { text: review.userCode });
+        this.contentEl.createEl('p').createEl('a', { text: review.verificationUri,
+          attr: { href: review.verificationUriComplete ?? review.verificationUri, target: '_blank', rel: 'noopener noreferrer' } });
+      } else if (!review.flow) {
+        this.contentEl.createEl('p').createEl('a', { text: 'Open approval page', attr: { href: review.url, target: '_blank', rel: 'noopener noreferrer' } });
+      }
+      let delay = review.flow ? review.intervalSeconds * 1000 : 2000;
       const poll = async () => {
-        if (!this.visible || this.state !== 'pending' || Date.now() >= review.expiresAt) return;
-        const pinned = await this.enrollment.status().catch(() => false);
-        if (!this.visible || this.state !== 'pending') return;
-        if (pinned) this.message.setText('Approval received. Pair now to verify this device.');
-        else this.timer = setTimeout(poll, delay = Math.min(delay * 2, 30000));
+        if (!current() || Date.now() >= review.expiresAt) return;
+        const state = review.flow ? (await this.enrollment.pollDevice().catch(() => null))?.state
+          : await this.enrollment.status().catch(() => false) ? 'pinned' : 'pending';
+        if (!current()) return;
+        if (state === 'pinned') {
+          approvalReported = true;
+          this.message.setText('Pair now to verify approval for this device.');
+        } else if (state === 'expired' || state === 'denied') this.message.setText('Approval expired or was denied. Retry after the request expires.');
+        else {
+          if (!review.flow) delay = Math.min(delay * 2, 30000);
+          else if (state === 'slow-down' || !state) delay += 5000;
+          this.timer = setTimeout(poll, delay);
+        }
       };
       this.timer = setTimeout(poll, delay);
     }
     this.contentEl.createEl('p', { text: 'After approval, pair this device. If interrupted, retry with the same saved keys, even after the request expires.' });
     const actions = this.buttons();
     this.action(actions, 'Pair and verify', async (tap) => {
+      // A real tap may arrive before the next scheduled exchange. Poll once,
+      // then try the independent ring path even if the pin reply was lost.
+      if (review?.flow && !approvalReported && Date.now() < review.expiresAt) await this.enrollment.pollDevice().catch(() => null);
       try { await this.enrollment.pair(tap, this.info.member ? { ref: this.info.ref, deviceLabel: this.deviceName } : null); }
       catch (error) {
         const current = await this.enrollment.inspect().catch(() => null);
@@ -404,7 +426,7 @@ export class EnrollmentSheet extends SetupSheet {
       this.page('Administrator device verified');
       this.action(this.buttons(), 'Manage server', () => this.plugin.openManageServer(), true);
     }, true);
-    if (this.info.canSubmit && (!review || Date.now() >= review.expiresAt)) this.action(actions, 'Retry request', async (tap) => this.compare(await this.enrollment.resubmit(tap)));
+    if (this.info.canSubmit && (!review || review.flow || Date.now() >= review.expiresAt)) this.action(actions, 'Retry request', async (tap) => this.compare(await this.enrollment.resubmit(tap)));
     this.dismiss(actions);
   }
   showError(error) {

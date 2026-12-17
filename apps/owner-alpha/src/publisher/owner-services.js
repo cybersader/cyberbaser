@@ -10,6 +10,14 @@ import { startEnrollPage, startOwnerControl } from './owner-control.js';
 import { createOwnerKeys } from './owner-keys.js';
 import { createOwnerRing } from './owner-ring.js';
 
+// Only the installed Site 1 launcher and standalone publisher administration
+// supply this option. Never read it from a reconciled site configuration.
+export function installedEnrollment(source = process.env.CYBERBASER_ENROLLMENT_POLICY) {
+  if (!source) return null;
+  if (!source.startsWith('/')) throw new OwnerAlphaError('invalid-config', 'Expected an absolute policy path.');
+  return Object.freeze({ source, fetchKeys: fetch });
+}
+
 export function requireEnforcedOwners(owners) {
   if (owners != null && Object.hasOwn(owners, 'mode') && owners.mode !== 'enforce') {
     throw new OwnerAlphaError('invalid-config', 'Installed publishing requires enforced owner approvals.');
@@ -37,13 +45,13 @@ export async function startOwnerServices({ owners, socketPath, uid, socketGroup 
       return result; }
   const opened = [];
   try {
-    opened.push(await startOwnerControl({ socketPath, ownerKeys, uid, socketGroup, publishStarter, publishBundle }));
     if (owners.enrollment != null) {
       const { startHostApproval } = await import('./enrollment-host.js');
       const { loadBootstrapPolicy } = await import('./enrollment-policy.js');
       const { policy } = await loadBootstrapPolicy(owners.enrollment.source, ownerKeys.publisher);
       if (policy.provider.kind === 'passkey') opened.push(await startHostApproval({ checkpointDirectory, gate: ownerKeys.enrollment, uid }));
     }
+    opened.push(await startOwnerControl({ socketPath, ownerKeys, uid, socketGroup, publishStarter, publishBundle }));
     // Only the independent administrative handoff or authorized loopback page
     // may display enrollment material. Never put it in service logs.
     if (await ownerKeys.ensureEnrollment() !== null) {
@@ -59,6 +67,9 @@ export async function startOwnerServices({ owners, socketPath, uid, socketGroup 
   return Object.freeze({
     ownerKeys,
     gate,
-    async close() { for (const item of opened.reverse()) await item.close().catch(() => {}); },
+    async close() {
+      for (const item of opened.reverse()) await item.close().catch(() => {});
+      ownerKeys.enrollment?.cancelDevices();
+    },
   });
 }

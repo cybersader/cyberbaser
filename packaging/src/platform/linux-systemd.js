@@ -682,7 +682,8 @@ export async function runPublisherService({ appRoot, signal = null }) {
   const publisherCli = await import('../../../apps/owner-alpha/bin/owner-alpha-publisher.js');
   // Signed publish, enforced: the owner-key list is the publisher's own state.
   const enrollUid = record?.state === 'container' ? process.getuid() : desktopEnrollUid(record?.enrollUid);
-  const owners = { directory: plan.owners, ...(plan.checkpointDirectory === undefined
+  const { installedEnrollment } = await import('../../../apps/owner-alpha/src/publisher/owner-services.js');
+  const owners = { directory: plan.owners, enrollment: installedEnrollment(), ...(plan.checkpointDirectory === undefined
     ? { enrollPort: plan.enrollPort, authorizedUids: enrollUid === null ? [] : [enrollUid] }
     : { checkpointDirectory: plan.checkpointDirectory,
       // Site 1's gatekeeper certifies added sites' gatekeeper keys (public website sealing).

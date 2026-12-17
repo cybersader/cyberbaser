@@ -3,7 +3,7 @@ import { constants } from 'node:fs';
 import { link, open, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { Endpoint, EndpointAddr, EndpointTicket, RelayMode, SecretKey, presetMinimal } from '@number0/iroh';
-import { enrollmentSession } from './iroh-enrollment.js';
+import { enrollmentBudget, enrollmentSession } from './iroh-enrollment.js';
 import { executeSigned } from './core/commands.js';
 import { readPrivateKeyJson } from './core/device-key-files.js';
 import { decodeBase64, isIrohNodeId, plainData } from './core/device-keys.js';
@@ -243,12 +243,15 @@ export function startIrohCarrier({ endpoint, commands, verifier, pairing = null,
     }
   }
 
+  const spendEnrollment = enrollmentBudget(enrollment?.now);
   async function serveEnrollment(connection, remote) {
     const exchange = enrollmentSession(enrollment, { nodeId, clientEndpointId: remote, audience: irohAudience(nodeId) });
     for (let i = 0; i < 2; i++) {
       const stream = await withTimeout(connection.acceptBi(), IDLE_TIMEOUT_MS);
       try {
-        const result = await exchange(await readFrame(stream.recv, 16 * 1024));
+        const message = await readFrame(stream.recv, 16 * 1024);
+        spendEnrollment(remote);
+        const result = await exchange(message);
         await writeFrame(stream.send, { ok: true, result });
       } catch {
         await writeFrame(stream.send, REFUSED).catch(() => {});

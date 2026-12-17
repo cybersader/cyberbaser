@@ -8,6 +8,8 @@
 
 Support both opt-in bootstrap-only OIDC and embedded Better Auth with WebAuthn passkeys behind one pluggable provider interface and device-initiated Iroh enrollment flow. The narrow amendment to the 2026-11-19 custody rule permits transient OIDC verification against an operator-pinned `(iss, sub)` for Site 1 genesis only. Retain no external tokens; disable bootstrap permanently on pinning. The first passkey needs independent host approval. Neither a link nor a login replaces ring authority after setup.
 
+TrueNAS OIDC preference: publisher-direct Device Authorization (A2) avoids new ingress, TLS management and additional services. Sign the issuer's human code and URL against the device's exact request. Never forward `device_code` or tokens through the node. This selects a bootstrap mechanism, not an issuer or a live deployment.
+
 Design constraint, not a change to the GUI goal: until a host management UI exists, only Option B's first passkey requires an operator at the host CLI during enrollment. The publisher checks the issuer token or host grant and WebAuthn evidence itself, never an auth-service verdict. After pinning, any active Site 1 ring device can request pairing with a fresh ring signature. Browser sessions grant scoped reads only. Design, not deployment: `design/admin-enrollment.mdx`.
 
 ### Set up my server (2026-11-27, owner direction)

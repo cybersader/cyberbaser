@@ -1,9 +1,9 @@
 import { expect, test } from 'bun:test';
-import { enrollmentFrame, enrollmentHash } from '../../../packages/signed-intent/src/admin-enrollment.js';
+import { enrollmentFrame, enrollmentHash, signDeviceChallenge } from '../../../packages/signed-intent/src/admin-enrollment.js';
 import { expectRejected } from '../../owner-alpha/test/async-assert.js';
 import { enrollmentLinks } from '../../owner-alpha/src/publisher/enrollment-host.js';
 import { readHashPayload, takeHashPayload } from '../src/core/browser-runtime.js';
-import { serverProfile } from '../src/core/admin-enrollment.js';
+import { serverProfile, startDeviceAuthorization, pollDeviceAuthorization } from '../src/core/admin-enrollment.js';
 import { createNodeClient } from '../src/core/client.js';
 import { createController } from '../src/core/controller.js';
 import { memoryBackend, createDeviceStore } from '../src/core/device-store.js';
@@ -69,4 +69,37 @@ test('sites never requests an admin read from a cached identity or a pending cla
     await expectRejected(server.pause('site-2', {}), { reason: 'admin-not-ring' });
   }
   expect(requests).toBe(0);
+});
+
+test('device authorization displays only the pinned publisher response for the exact local request', async () => {
+  const signer = await crypto.subtle.generateKey('Ed25519', true, ['sign', 'verify']);
+  const publisher = Buffer.from(await crypto.subtle.exportKey('raw', signer.publicKey)).toString('hex');
+  const { installationId, nodeId, policyDigest, expiresAt } = profile;
+  const C = { nodeId, policyDigest, clientEndpointId: 'd'.repeat(64), digest: 'e'.repeat(64) };
+  const B = 'f'.repeat(64);
+  const flow = Buffer.alloc(32, 7).toString('base64url');
+  const pending = { profile: { ...profile, publisher, kind: 'oidc-device' }, review: { B, C, expiresAt, flow } };
+  const body = { publisher, installationId, site: 'site-1', D: C.digest, B, flow, userCode: 'LOCAL-123',
+    verificationUri: 'https://issuer.example.test/device', intervalSeconds: 5, expiresAt };
+  const signature = await signDeviceChallenge(signer.privateKey, body);
+  let response = { body, signature };
+  const client = { enrollment: async (_, run) => run(async () => response, C.clientEndpointId) };
+  const start = () => startDeviceAuthorization(client, pending, () => expiresAt - 1000);
+  expect(await start()).toEqual({ verificationUri: body.verificationUri, userCode: body.userCode, flow,
+    groupedB: 'ffff ffff ffff ffff', intervalSeconds: 5, expiresAt });
+  for (const patch of [{ userCode: 'SWAP' }, { verificationUri: 'https://other.example.test/' },
+    { verificationUriComplete: 'https://issuer.example.test/device?code=SWAP' }]) {
+    response = { body: { ...body, ...patch }, signature };
+    await expectRejected(start());
+  }
+  for (const patch of [{ D: B }, { B: C.digest }, { installationId: flow }]) {
+    const other = { ...body, ...patch };
+    response = { body: other, signature: await signDeviceChallenge(signer.privateKey, other) };
+    await expectRejected(start());
+  }
+  const wrong = await crypto.subtle.generateKey('Ed25519', true, ['sign', 'verify']);
+  response = { body, signature: await signDeviceChallenge(wrong.privateKey, body) };
+  await expectRejected(start());
+  response = { state: 'pinned', grants: ['publish'] };
+  await expectRejected(pollDeviceAuthorization(client, pending));
 });

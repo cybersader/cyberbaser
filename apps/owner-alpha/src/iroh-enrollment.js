@@ -16,6 +16,21 @@ export async function readNodePins(file) {
   return Object.freeze(pins);
 }
 
+// Carrier-scoped, not connection-scoped: reconnecting must not reset the
+// peer's budget. Never evict live peers or keep an unbounded identity map.
+export function enrollmentBudget(now = Date.now) {
+  const peers = new Map();
+  return (id) => {
+    const at = now();
+    for (const [peer, bucket] of peers) if (bucket.until <= at) peers.delete(peer);
+    if (!peers.has(id)) {
+      check(peers.size < 256);
+      peers.set(id, { until: at + 60_000, left: 80 });
+    }
+    check(peers.get(id).left-- > 0);
+  };
+}
+
 export function enrollmentSession({ policy, store, socketPath, now = Date.now }, { nodeId, clientEndpointId, audience }) {
   const { publisher, installationId } = policy;
   check(policy.nodeId === nodeId && policy.site === 'site-1');
@@ -27,6 +42,13 @@ export function enrollmentSession({ policy, store, socketPath, now = Date.now },
   return async (message) => {
     const step = next;
     next = null; // spend even on failure, before awaiting I/O
+    if (step === 'start' && ['device-start', 'device-poll'].includes(message?.op)) {
+      const poll = message.op === 'device-poll';
+      check(plainData(message, poll ? ['op', 'C', 'B', 'flow'] : ['op', 'C', 'B'])
+        && message.C?.clientEndpointId === clientEndpointId && message.C.nodeId === nodeId);
+      const { C, B, flow } = message;
+      return poll ? relay('enroll-device-poll', { C, B, flow }) : relay('enroll-device-start', { C, B });
+    }
     if (step === 'start' && message?.op === 'begin') {
       check(plainData(message, ['op', 'genesis', 'candidatePairingPublicKey', 'deviceLabel']));
       const { genesis, candidatePairingPublicKey, deviceLabel } = message;
