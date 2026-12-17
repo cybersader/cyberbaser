@@ -1832,6 +1832,7 @@ export async function handleDeviceRoutes({ request, url, csrfToken, devices, pag
   if (!sameSecret(body.csrf, csrfToken)) return errorResponse(403, 'invalid-csrf');
   try {
     if (url.pathname === '/owner/devices/pair') {
+      if (devices.enrollmentMode) return errorResponse(409, 'pairing-unavailable');
       const started = pairing.start({ kind: body.kind, access: body.access, label: typeof body.label === 'string' ? body.label.trim() : null });
       // A phone camera opens obsidian://cyberbaser-pair?code=… straight into pairing.
       const link = `obsidian://cyberbaser-pair?code=${encodeURIComponent(started.code)}`;
@@ -2994,6 +2995,7 @@ export async function runOwnerAlphaServer({
   const approvals = devices === null ? null : createApprovalRelay({ publisher: signingPublisher,
     refresh: () => jobApprovals.refresh(approvals) });
   if (devices !== null) {
+    devices.enrollmentMode = enrollmentPolicy !== null;
     devices.publisherStatus = signingPublisher?.status;
     // Status for every note the site publishes, and the owner's note links.
     devices.noteStatus = createNoteStatus({ config, context: storeContext });
