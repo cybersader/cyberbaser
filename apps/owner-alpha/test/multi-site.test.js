@@ -11,10 +11,12 @@ import { irohAudience } from '../src/iroh-carrier.js';
 import { renderLeaseState, withRenderLease } from '../src/render-lease.js';
 import { removeTree } from '../src/safe-remove.js';
 import { createOwnerAlphaHandler, ownerCookieName, ownerHttpTools } from '../src/server.js';
-import { forwardToSite, siteSetupLayout, startSiteHost } from '../src/sites/host.js';
+import { forwardToSite, siteSetupLayout, startProductionSite, startSiteHost } from '../src/sites/host.js';
+import { sitesPage } from '../src/sites/admin-page.js';
+import { createAdminConsole } from '../src/sites/admin-console.js';
 import { openSiteRegistry, siteLayout, slugFromLabel, validateRegistry } from '../src/sites/registry.js';
 import { storeContextFromConfig } from '../src/store.js';
-import { ownerConfigFromSetup } from '../src/first-run.js';
+import { openSetupState, ownerConfigFromSetup } from '../src/first-run.js';
 import { expectRejected, expectRejectedToThrow } from './async-assert.js';
 
 const example = JSON.parse(await readFile(new URL('../owner-alpha.example.json', import.meta.url), 'utf8'));
@@ -312,6 +314,58 @@ test('the host starts each added site beside site 1 and routes by its own addres
   } finally { await host.stop(); }
 });
 
+test('a completed repository connection changes both site lists before any invitation', async () => {
+  const { roots, registry } = await hostFixture();
+  let connected;
+  const handle = { mode: 'setup', ownerRingState: async () => 'uninitialized', stop: async () => {} };
+  const host = await startSiteHost({ firstPort: 4517, registry, roots, startSite: async ({ onConfigured }) => {
+    connected = onConfigured;
+    return handle;
+  } });
+  try {
+    const site = await host.addSite({ label: 'Notes', repository: 'a/notes', owner: 'Pat' });
+    expect((await registry.site(site.slug)).state).toBe('setting-up');
+    handle.mode = 'normal';
+    await connected();
+    expect(await registry.site(site.slug)).toEqual({ ...site, state: 'waiting-for-owner' });
+    const page = sitesPage({ sites: await host.list(), csrfToken: 'fixture' });
+    expect(page).toContain('Waiting for the owner');
+    expect(page).not.toContain('Connect the repository');
+    const admin = createAdminConsole({ siteAdmin: () => host, readRing: async () => null });
+    expect((await admin.list()).sites[1]).toMatchObject({ state: 'waiting-for-owner', mode: 'normal' });
+    await host.setPaused(site.slug, true);
+    await connected();
+    expect((await registry.site(site.slug)).state).toBe('paused');
+    expect((await host.setPaused(site.slug, false)).state).toBe('waiting-for-owner');
+    await expectRejected(host.setPaused('site-1', true), { code: 'legacy-site-kept' });
+  } finally { await host.stop(); }
+});
+
+test('startup and reload repair only stale normal sites, preserving the rest of the registry', async () => {
+  const { roots, registry } = await hostFixture();
+  await registry.migrateLegacy({ port: 4517, repository: 'a/first' });
+  for (const label of ['Connected', 'Pinned', 'Setup', 'Paused', 'Ready', 'Removed']) {
+    await registry.addSite({ label, repository: `a/${label}`, owner: 'Pat' });
+  }
+  for (const state of ['paused', 'ready', 'removed']) await registry.setState(state, state);
+  const before = await registry.read();
+  const host = await startSiteHost({ firstPort: 4517, registry, roots, startSite: async ({ site }) => ({
+    mode: site.slug === 'setup' ? 'setup' : 'normal', stop: async () => {},
+    ownerRingState: async () => site.slug === 'pinned' ? 'pinned' : 'uninitialized',
+  }) });
+  try {
+    const expected = structuredClone(before);
+    expected.sites[1].state = 'waiting-for-owner';
+    expected.sites[2].state = 'ready';
+    expect(await registry.read()).toEqual(expected);
+    await registry.setState('connected', 'setting-up');
+    await host.reconcile();
+    expect(await registry.read()).toEqual(expected);
+    await Promise.all([registry.setState('setup', 'paused'), registry.setState('setup', 'waiting-for-owner', { from: 'setting-up' })]);
+    expect((await registry.site('setup')).state).toBe('paused');
+  } finally { await host.stop(); }
+});
+
 test('the Sites page lets the signed-in administrator add a site, with CSRF and Origin checks', async () => {
   const { roots, registry, startSite } = await hostFixture();
   await writeFile(path.join(roots.nodeConfig, 'owner-alpha.json'), '{}\n', { mode: 0o600 });
@@ -409,13 +463,95 @@ test('the private management stream serves added sites by their own address and 
   } finally { await management.close(); cell.stop(true); }
 });
 
+test('a failed production handover answers only the finishing browser through the private stream', async () => {
+  const { provisionSetupIdentity, startSetupManagement } = await import('../src/setup-management.js');
+  const { base, roots, registry } = await hostFixture();
+  const directory = path.join(base, 'management');
+  await provisionSetupIdentity(directory);
+  const spare = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch: () => new Response() });
+  const firstPort = spare.port - 4;
+  await spare.stop(true);
+  const failed = Promise.withResolvers();
+  const host = await startSiteHost({ firstPort, registry, roots, startSite: async (args) => {
+    // A final step without a repository forces config creation to fail before
+    // any forge connection, Iroh binding or renderer can run.
+    const state = await openSetupState(args.layout.setup);
+    await state.update((value) => ({ ...value, step: 'agent' }));
+    return startProductionSite({ ...args, onFailed(error, probe) { args.onFailed(error, probe); failed.resolve(); } });
+  } });
+  const management = await startSetupManagement({ directory, port: firstPort, setupFetch: () => new Response(),
+    links: {}, complete: () => true, normalFetch: () => new Response(), siteFor: host.siteForHost, forward: forwardToSite });
+  try {
+    management.markNormal();
+    await host.addSite({ label: 'Notes', repository: 'a/notes' });
+    const link = new URL(host.setupLink('notes'));
+    const call = (route, options = {}) => fetch(`${link.origin}${route}`, { unix: path.join(directory, 'service.sock'),
+      redirect: 'manual', ...options, headers: { Host: link.host, Origin: link.origin, ...options.headers } });
+    const start = await call('/setup/start', { method: 'POST', body: link.searchParams });
+    const cookie = start.headers.get('set-cookie').split(';')[0];
+    const agent = await (await call('/setup', { headers: { cookie } })).text();
+    const csrf = /data-csrf="([^"]+)"/u.exec(agent)[1];
+    const done = await call('/setup/step', { method: 'POST', headers: { cookie, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ csrf, step: 'agent', action: 'skip', value: null }) });
+    expect(await done.json()).toEqual({ ok: true, step: 'done' });
+    expect(await (await call('/setup', { headers: { cookie } })).text()).toContain('setup-starting');
+    await failed.promise;
+    const result = await call('/', { method: 'HEAD', headers: { cookie } });
+    expect(result.status).toBe(503);
+    expect(result.headers.get('cache-control')).toBe('no-store');
+    expect(result.headers.get('x-cyberbaser-startup-failure')).toBe('setup-incomplete');
+    expect(host.siteForHost(`127.0.0.1:${firstPort + 5}`)).toBeNull();
+    for (const [route, method, value] of [['/', 'HEAD', ''], ['/', 'HEAD', `cb_setup_notes=${'x'.repeat(43)}`],
+      ['/', 'GET', cookie], ['/setup', 'HEAD', cookie], ['/owner/devices', 'POST', cookie], ['/?query', 'HEAD', cookie]]) {
+      const refused = await call(route, { method, headers: { cookie: value } });
+      expect(refused.status).toBe(421);
+      expect(refused.headers.has('x-cyberbaser-startup-failure')).toBe(false);
+    }
+    await host.setPaused('notes', true);
+    expect(host.siteForHost(link.host)).toBeNull();
+    expect((await host.list())[1]).toMatchObject({ state: 'paused', mode: 'stopped' });
+  } finally { await management.close(); await host.stop(); }
+});
+
+test('startup diagnostics classify renderer failures without returning error text or unknown codes', async () => {
+  const { roots, registry } = await hostFixture();
+  const logs = [];
+  let fail;
+  const host = await startSiteHost({ firstPort: 4517, registry, roots, log: (line) => logs.push(line),
+    startSite: async ({ site, onFailed }) => {
+      if (site.slug === 'bad') throw Object.assign(new Error('/home/private'), { code: 'secret-token' });
+      fail = onFailed;
+      return { mode: 'setup', stop: async () => {} };
+    } });
+  try {
+    await host.addSite({ label: 'Bad', repository: 'a/bad' });
+    await host.addSite({ label: 'Notes', repository: 'a/notes' });
+    fail(Object.assign(new Error('Bearer secret-token /home/private'), { code: 'quartz-build-failed',
+      details: { stderr: 'EACCES: permission denied, open /var/lib/private/site.yml\nGH_TOKEN=ghp_secret', stdout: 'x'.repeat(8192) } }));
+    const sites = await host.list();
+    expect(sites[1].problem).toBe('unexpected-error');
+    const status = { mode: 'failed', state: 'setting-up', problem: 'quartz-build-failed', reason: 'The renderer was denied access to a file or directory.' };
+    expect(sites[2]).toMatchObject(status);
+    const admin = createAdminConsole({ siteAdmin: () => host, readRing: async () => null });
+    const wire = await admin.list();
+    expect(wire.sites[2]).toMatchObject(status);
+    const html = sitesPage({ sites, csrfToken: 'fixture' });
+    expect(html).toContain(`${status.reason} (${status.problem})`);
+    expect(logs.at(-1)).toContain(`${status.problem}: ${status.reason}`);
+    expect(JSON.stringify({ sites, logs, html, wire })).not.toMatch(/secret|Bearer|GH_TOKEN|\/home|\/var|xxxxxxx/u);
+    await host.reconcile();
+    expect((await host.list())[2].problem).toBeUndefined();
+  } finally { await host.stop(); }
+});
+
 test('a broken added site never stops site 1 or the other sites, and shows as failed', async () => {
   const fixture = await hostFixture();
   const { roots, registry } = fixture;
   await writeFile(path.join(roots.nodeConfig, 'owner-alpha.json'), '{}\n', { mode: 0o600 });
   const logs = [];
   const startSite = async (args) => {
-    if (args.site.slug === 'crashes') throw Object.assign(new Error('secret detail /path'), { code: 'renderer-build-failed' });
+    if (args.site.slug === 'crashes') throw Object.assign(new Error('secret detail /path'), { code: 'renderer-build-failed',
+      details: { stderr: 'site settings: unknown key secret detail /path' } });
     return fixture.startSite(args);
   };
   const host = await startSiteHost({ firstPort: 4517, registry, startSite, roots, log: (line) => logs.push(line) });
@@ -428,8 +564,9 @@ test('a broken added site never stops site 1 or the other sites, and shows as fa
     await host.addSite({ label: 'Works', repository: 'a/works' });
     const list = await host.list();
     expect(list.map((s) => [s.slug, s.mode])).toEqual([['site-1', 'normal'], ['blocked', 'failed'], ['crashes', 'failed'], ['works', 'setup']]);
-    expect(list.find((s) => s.slug === 'crashes').problem).toBe('renderer-build-failed');
-    expect(logs.join('\n')).not.toContain('secret detail');
+    expect(list.find((s) => s.slug === 'crashes')).toMatchObject({ problem: 'renderer-build-failed',
+      reason: 'The renderer found an unsupported setting in site.yml.' });
+    expect(JSON.stringify({ list, logs })).not.toMatch(/secret detail|\/path/u);
     // An unreadable registry later never throws out of the host.
     await writeFile(path.join(roots.nodeConfig, 'sites.json'), 'not json', { mode: 0o600 });
     await host.reconcile();

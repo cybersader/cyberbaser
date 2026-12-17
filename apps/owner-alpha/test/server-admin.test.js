@@ -141,7 +141,11 @@ test('the administrator adds, pauses and resumes a site from the plugin, through
   await expectRejected(admin.addSite({ label: 'Cyberchief', repository: 'someone/else' }, 'tap'), { code: 'site-exists' });
   expect(await admin.pause('cyberchief', 'tap')).toEqual({ site: 'cyberchief', state: 'paused' });
   expect((await s.host.list()).find((site) => site.slug === 'cyberchief').state).toBe('paused');
-  expect(await admin.resume('cyberchief', 'tap')).toEqual({ site: 'cyberchief', state: 'ready' });
+  // Resuming the setup wizard cannot make an unconnected site ready.
+  expect(await admin.resume('cyberchief', 'tap')).toEqual({ site: 'cyberchief', state: 'setting-up' });
+  s.host.siteForHost('127.0.0.1:9').mode = 'normal';
+  await s.host.reconcile();
+  expect((await admin.sites()).find((site) => site.slug === 'cyberchief')).toMatchObject({ state: 'waiting-for-owner', mode: 'normal' });
   // Site 1 is never paused from here.
   await expectRejected(admin.pause('site-1', 'tap'), { code: 'admin-refused' });
 });
@@ -181,7 +185,7 @@ test('a replayed admin intent is refused by the node and by the added site gatek
   const first = s.sent.find((entry) => entry.name === 'submitAdminRequest' && entry.input).input;
   await s.host.setPaused('cyberchief', false);
   await expectRejected(s.commands.submitAdminRequest(first, s.principal()), { code: 'admin-refused' });
-  expect((await s.host.list()).find((site) => site.slug === 'cyberchief').state).toBe('ready');
+  expect((await s.host.list()).find((site) => site.slug === 'cyberchief').state).toBe('setting-up');
   // The invitation request: the gatekeeper opens a claim once per signed request.
   await s.client().inviteOwner('cyberchief', 'tap');
   const invite = s.sent.filter((entry) => entry.name === 'submitAdminRequest' && entry.input).at(-1).input;
