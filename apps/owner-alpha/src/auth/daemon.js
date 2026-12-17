@@ -1,5 +1,5 @@
 // One isolated Linux process. No node config, general publisher socket,
-// TCP fallback, provider discovery or browser-facing certification API.
+// TCP fallback, provider discovery or unsigned credential-add route.
 import { createPrivateKey, createPublicKey } from 'node:crypto';
 import { constants } from 'node:fs';
 import { lstat, open, realpath } from 'node:fs/promises';

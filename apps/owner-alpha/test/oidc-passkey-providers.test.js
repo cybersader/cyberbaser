@@ -1,13 +1,12 @@
 import { afterEach, expect, spyOn, test } from 'bun:test';
 import { authenticator } from './passkey-authenticator.js';
-import { readdir, readFile, rmdir, stat, unlink } from 'node:fs/promises';
+import { readdir, readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { sha256, signConsoleCertificate, signRegistrationGrant } from '../../../packages/signed-intent/src/index.js';
 import { createConsoleAccess } from '../src/sites/console-access.js';
-import { createPasskeyStore } from '../src/auth/better-auth-passkey.js';
 import { expectRejected } from './async-assert.js';
 import { clean, cleanup, fixture, oidc, passkey, jwt, rsa, key, kit, device, entry, host, token, b64, other } from './enrollment-fixture.js';
-import { connectPublisher, service } from './auth-fixture.js';
+import { connectPublisher, openStore, service } from './auth-fixture.js';
 
 afterEach(cleanup);
 
@@ -238,22 +237,3 @@ test('HTTP sign-in rotates a Strict session, status is redacted and logout inval
   expect((await store.access.admit(proof)).ok).toBe(false);
   await expectRejected(store.issueRead(second));
 });
-
-async function openStore(f, publisher) {
-  const readKey = await key(9);
-  const directory = path.join(f.root, 'accounts');
-  const options = { policy: f.policy, publisher, directory, now: () => f.clock.at, secret: token(16),
-    authEpoch: token(17), authPrivateKey: readKey.cryptoKey, authPublicKey: readKey.hex };
-  let store = await createPasskeyStore(options);
-  clean.push(async () => {
-    store.close();
-    for (const file of await readdir(directory)) await unlink(path.join(directory, file));
-    await rmdir(directory);
-  });
-  async function restart() {
-    store.close();
-    store = await createPasskeyStore({ ...options, authEpoch: token(18) });
-    return store;
-  }
-  return { store, directory, restart };
-}

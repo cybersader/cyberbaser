@@ -92,6 +92,59 @@ export class ManageServerModal extends Modal {
       });
     }
     this.addSiteForm();
+    const origin = await this.server.browserOrigin().catch(() => null);
+    if (origin && list.isConnected) this.button(contentEl, 'Browser sign-in', () => this.showBrowserSignIn(origin));
+  }
+
+  showBrowserSignIn(origin) {
+    const { contentEl } = this;
+    contentEl.empty();
+    this.setTitle?.('Browser sign-in');
+    const help = contentEl.createEl('p');
+    help.appendText('Open ');
+    help.createEl('a', { text: `${origin}/browser`, href: `${origin}/browser` });
+    help.appendText(' and verify your passkey. Paste the request here to allow or revoke read-only sign-in.');
+    const input = contentEl.createEl('textarea', { cls: 'cyberbaser-code', attr: { rows: '4', maxlength: '8192',
+      autocomplete: 'off', spellcheck: 'false', 'aria-label': 'Browser request' } });
+    const actions = contentEl.createDiv({ cls: 'cyberbaser-actions' });
+    this.button(actions, 'Review request', async () => {
+      const ticket = await this.server.prepareBrowserSignIn(input.value.trim());
+      if (!input.isConnected) return;
+      const cert = ticket.certificate;
+      const allow = ticket.action === 'allow';
+      const title = allow ? 'Allow browser sign-in' : 'Revoke browser sign-in';
+      contentEl.empty();
+      this.setTitle?.(title);
+      contentEl.createEl('p', { text: allow ? 'Read-only status only — cannot publish or change sites.'
+        : 'This passkey will no longer sign in. Its open sessions will close immediately.' });
+      contentEl.createEl('p', { text: 'Only continue if this code matches your own browser request.' });
+      contentEl.createEl('strong', { text: ticket.comparison });
+      const facts = contentEl.createEl('dl', { cls: 'cyberbaser-facts' });
+      const fact = (name, text) => { facts.createEl('dt', { text: name }); facts.createEl('dd', { text }); };
+      fact('Origin', cert.origin);
+      fact('RP ID', cert.rpId);
+      fact('Credential ID (SHA-256)', cert.credentialIdHash);
+      fact('COSE key (SHA-256)', cert.cosePublicKeyHash);
+      fact('Request expires', new Date(ticket.expiresAt).toLocaleTimeString());
+      if (allow) fact('Sign-in expires', new Date(cert.expiresAt).toLocaleString());
+      const buttons = contentEl.createDiv({ cls: 'cyberbaser-actions' });
+      this.button(buttons, title, async (tap) => {
+        const text = JSON.stringify(await this.server.confirmBrowserSignIn(ticket, tap));
+        if (!buttons.isConnected) return;
+        contentEl.empty();
+        contentEl.createEl('p', { text: 'Paste this signed response into the same browser tab to finish. Nothing changes until then.' });
+        const output = contentEl.createEl('textarea', { cls: 'cyberbaser-code', attr: { rows: '4', readonly: '', 'aria-label': 'Signed response' } });
+        output.value = text;
+        const done = contentEl.createDiv({ cls: 'cyberbaser-actions' });
+        this.button(done, 'Copy signed response', async () => {
+          try { await navigator.clipboard.writeText(text); this.status('Copied.'); }
+          catch { output.select(); this.status('Copy the selected response.'); }
+        }, true);
+        this.button(done, 'Done', () => this.showSites());
+      }, true);
+      this.button(buttons, 'Back', () => this.showBrowserSignIn(origin));
+    }, true);
+    this.button(actions, 'Back', () => this.showSites());
   }
 
   addSiteForm() {

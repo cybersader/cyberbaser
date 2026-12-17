@@ -4,7 +4,10 @@ export const script = String.raw`
 const fragment = location.hash;
 history.replaceState(null, '', location.pathname);
 const main = document.querySelector('main');
-function stop() { main.textContent = 'This request could not be verified. Start again from your device.'; }
+function stop() {
+  main.textContent = 'This request could not be verified. Start again from your device. ';
+  if (['/browser', '/login'].includes(location.pathname)) add('a', 'Back to sign-in').href = '/login';
+}
 async function post(action, data = {}) {
   const response = await fetch('/' + action, { method: 'POST', redirect: 'error',
     headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': main.dataset[action] }, body: JSON.stringify(data) });
@@ -14,6 +17,56 @@ async function post(action, data = {}) {
 async function authenticate(publicKey) {
   const options = PublicKeyCredential.parseRequestOptionsFromJSON(publicKey);
   return (await navigator.credentials.get({ publicKey: options })).toJSON();
+}
+function add(tag, text, parent = main) {
+  const el = document.createElement(tag);
+  el.textContent = text;
+  parent.append(el);
+  return el;
+}
+async function manage(mode) {
+  let options = await post(mode);
+  if (mode === 'create') {
+    const publicKey = PublicKeyCredential.parseCreationOptionsFromJSON(options);
+    const registration = (await navigator.credentials.create({ publicKey })).toJSON();
+    options = await post('attest', { registration });
+  }
+  const { request, comparison, csrf } = await post('prove', { authentication: await authenticate(options) });
+  main.dataset.certify = csrf;
+  main.replaceChildren();
+  const revoke = request.action === 'revoke';
+  add('h1', revoke ? 'Revoke browser sign-in' : 'Allow browser sign-in');
+  add('p', 'In your plugin, open Manage server, then Browser sign-in. Only approve your own request. Compare this code before signing:');
+  add('strong', comparison.match(/.{4}/g).join(' '));
+  const facts = add('dl', '');
+  const b = request.binding;
+  for (const [name, value] of [['Origin', b.origin], ['RP ID', b.rpId], ['Scope', b.scope],
+    ['Credential ID (SHA-256)', b.credentialIdHash], ['COSE key (SHA-256)', b.cosePublicKeyHash],
+    ['Principal', b.principal], ['Auth epoch', b.authEpoch], ['One-use challenge', b.challenge],
+    ['Request expires', new Date(request.expiresAt).toLocaleString()]]) {
+    add('dt', name, facts);
+    const detail = add('dd', '', facts);
+    for (const part of value.match(/.{1,24}/gu)) { detail.append(part); add('wbr', '', detail); }
+  }
+  const output = add('textarea', JSON.stringify(request), add('label', 'Browser request '));
+  output.readOnly = true;
+  add('button', 'Copy request').onclick = async () => {
+    try { await navigator.clipboard.writeText(output.value); } catch { output.select(); }
+  };
+  add('p', 'Paste the signed response from the plugin here.');
+  const input = add('textarea', '', add('label', 'Signed response '));
+  input.maxLength = 8192;
+  input.spellcheck = false;
+  input.autocomplete = 'off';
+  const finish = add('button', revoke ? 'Finish revocation' : 'Finish setup');
+  finish.onclick = async () => {
+    finish.disabled = true;
+    try {
+      await post('certify', { reply: input.value.trim() });
+      main.textContent = revoke ? 'Browser sign-in revoked. Sessions closed.' : 'Passkey allowed for read-only status. ';
+      add('a', 'Back to sign-in').href = '/login';
+    } catch { stop(); }
+  };
 }
 async function run() {
   if (location.pathname === '/') {
@@ -25,6 +78,17 @@ async function run() {
     return;
   }
   if (fragment && (!main.dataset.binding || fragment !== '#b=' + main.dataset.binding)) throw Error();
+  if (location.pathname === '/browser') {
+    const buttons = main.querySelectorAll('button');
+    for (const button of buttons) {
+      button.disabled = false;
+      button.onclick = () => {
+        for (const item of buttons) item.disabled = true;
+        manage(button.dataset.action).catch(stop);
+      };
+    }
+    return;
+  }
   const button = main.querySelector('button');
   if (!button) return;
   button.disabled = false;
@@ -46,7 +110,10 @@ async function run() {
       } else {
         const result = await post(action);
         if (action === 'start') location.assign(result.location);
-        else main.textContent = action === 'confirm' ? 'Device approved. Return to the plugin.' : 'Signed out.';
+        else {
+          main.textContent = action === 'confirm' ? 'Device approved. Return to the plugin.' : 'Signed out.';
+          if (result.browser) add('a', ' Set up read-only browser sign-in').href = '/browser';
+        }
       }
     } catch { stop(); }
   };
@@ -58,6 +125,12 @@ const labels = { start: 'Continue to verification', register: 'Create and verify
   confirm: 'Make this device administrator', login: 'Sign in with a passkey', logout: 'Sign out' };
 export function page(policy, state, action, message) {
   const { binding, code, csrf } = state;
+  const controls = action === 'browser' ? `
+${state.initial ? '<button disabled data-action="initial">Use the passkey just created</button>' : ''}
+<button disabled data-action="create">Create a passkey</button>
+<button disabled data-action="existing">Renew an existing passkey</button>
+<button disabled data-action="revoke">Revoke browser sign-in</button>`
+    : action ? `<button disabled data-action="${action}">${labels[action]}</button>` : '';
   const attributes = Object.entries(csrf).map(([name, token]) => `data-${name}="${token}"`).join(' ');
   return `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Site 1 administration</title><script defer src="/auth.js"></script>
@@ -67,5 +140,6 @@ ${binding ? `<dl><dt>Device</dt><dd><bdi>${escape(binding.C.deviceLabel)}</bdi><
 <dt>Compare with your plugin</dt><dd><strong>${binding.display}</strong></dd>
 <dt>Genesis fingerprint</dt><dd><code>${binding.T.genesisFingerprint}</code></dd></dl>` : ''}
 ${code ? `<p>Compare the request with the plugin on the host first. Then check this registration code on the host: <strong>${code.match(/.{4}/gu).join(' ')}</strong>.</p>` : ''}
-${action ? `<button disabled data-action="${action}">${labels[action]}</button>` : ''}</main></html>`;
+${controls}
+${['login', 'logout'].includes(action) ? '<p><a href="/browser">Manage browser sign-in</a></p>' : ''}</main></html>`;
 }

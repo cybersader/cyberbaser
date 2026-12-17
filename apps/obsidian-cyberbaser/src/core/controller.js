@@ -205,7 +205,7 @@ export function createController({ client, store, signingStore = null, ringStore
     changeUnlock: ring.changeUnlock, add: ring.add,
     addScanned: ring.addScanned, remove: ring.remove });
   // Manage server: site 1's admin console, signed by this device's ring key.
-  const server = ring === null ? null : createServerAdmin({ ring: { adminReady: ring.adminReady, signAdmin: ring.signAdmin },
+  const server = ring === null ? null : createServerAdmin({ ring: { adminReady: ring.adminReady, signAdmin: ring.signAdmin, signBrowser: ring.signBrowser }, now,
     ...(gatekeeperPins === undefined ? {} : { pins: gatekeeperPins }),
     request: async (name, payload) => client.request(await requirePairing(), name, payload) });
   async function pairInHand(code) {

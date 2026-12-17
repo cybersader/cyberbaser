@@ -3,7 +3,7 @@
 import http from 'node:http';
 import path from 'node:path';
 import { lstat, realpath } from 'node:fs/promises';
-import { parseUniqueJson } from '../../../../packages/signed-intent/src/index.js';
+import { canonicalJson, parseUniqueJson, sha256Hex } from '../../../../packages/signed-intent/src/index.js';
 import { exact, requireEnrollment as check, validateBootstrapPolicy } from '../publisher/enrollment-policy.js';
 import { restrictSocket, validSocketGroup, validSocketPath } from '../publisher/protocol.js';
 import { createBootstrapAuth } from '../sites/bootstrap-auth.js';
@@ -68,7 +68,7 @@ export function createAuthHandler({ policy: input, publisherSocket, publisher = 
   const registry = createBootstrapAuth({ providers: [provider], timeoutMs: 9500 });
   const reads = store && createConsoleAccess({ providers: [store.access] });
   const callback = oidc && new URL(policy.provider.redirectUri).pathname;
-  check(!oidc || (!['/', '/auth.js', '/review', '/confirm', '/register', '/login', '/console'].includes(callback)
+  check(!oidc || (!['/', '/auth.js', '/review', '/confirm', '/register', '/login', '/console', '/browser'].includes(callback)
     && policy.origin + callback === policy.provider.redirectUri));
   const sessions = new Map();
   function discard(key) {
@@ -125,6 +125,14 @@ export function createAuthHandler({ policy: input, publisherSocket, publisher = 
       if (req.method === 'GET') {
         if (route === 'auth.js') return send(200, script, 'text/javascript');
         if (route === 'login' && store) return html(save(pre, {}, ['login', 'signin']), 'login', 'Read server status only.');
+        if (route === 'browser' && store) {
+          const initial = active(state) && state.initial;
+          if (initial) discard(key);
+          const actions = ['create', 'existing', 'revoke', 'attest', 'prove'];
+          if (initial) actions.push('initial');
+          return html(save(pre, initial ? { initial, expires: state.expires } : {}, actions), 'browser',
+            'Only your Site 1 administrator device can allow or revoke read-only browser sign-in.');
+        }
         if (route === 'console' && store) {
           const token = cookies.get(session);
           const result = await reads.admit(await store.issueRead(token));
@@ -151,7 +159,8 @@ export function createAuthHandler({ policy: input, publisherSocket, publisher = 
       try {
         const data = await body(req);
         check(active(state) && sessions.get(key) === state);
-        const fields = { review: ['ref', 'B'], assertion: ['registration'], finish: ['authentication'], signin: ['authentication'] };
+        const fields = { attest: ['registration'], prove: ['authentication'], certify: ['reply'], review: ['ref', 'B'],
+          assertion: ['registration'], finish: ['authentication'], signin: ['authentication'] };
         check(exact(data, fields[route] ?? []));
         if (route === 'review') {
           const review = await publisher.review(data);
@@ -178,6 +187,24 @@ export function createAuthHandler({ policy: input, publisherSocket, publisher = 
         }
         if (route === 'register') return json(await provider.registration(state.privateState));
         if (route === 'assertion') return json(await provider.assertion(state.privateState, data.registration));
+        if (['create', 'existing', 'initial', 'revoke'].includes(route)) {
+          check(!state.browser);
+          const result = await store.browserOptions(route, state.initial);
+          state.browser = result.state;
+          return json(result.publicKey);
+        }
+        if (route === 'attest') {
+          const result = await store.browserAttest(state.browser, data.registration);
+          state.browser = result.state;
+          return json(result.publicKey);
+        }
+        if (route === 'prove') {
+          const { request, grant } = await store.browserProof(state.browser, data.authentication);
+          check(active(state) && sessions.get(key) === state);
+          discard(key);
+          const next = save(pre, { grant, expires: request.expiresAt }, ['certify']);
+          return json({ request, comparison: sha256Hex(canonicalJson(request)).slice(0, 16), csrf: next.csrf.certify });
+        }
         if (route === 'login') {
           const result = await store.beginLogin();
           state.login = result.state;
@@ -189,6 +216,12 @@ export function createAuthHandler({ policy: input, publisherSocket, publisher = 
           return json({ ok: true });
         }
         cookie(pre, '');
+        if (route === 'certify') {
+          // The cookie and single-use CSRF action above identify and burn the
+          // in-memory grant before any signature verification or database I/O.
+          await store.browserFinish(state.grant, parseUniqueJson(data.reply));
+          return json({ ok: true });
+        }
         if (route === 'signin') {
           const token = await store.login(state.login, data.authentication);
           if (cookies.has(session)) store.logout(cookies.get(session));
@@ -206,6 +239,12 @@ export function createAuthHandler({ policy: input, publisherSocket, publisher = 
         check(outcome.pinned === true && outcome.B === state.binding.B);
         closed = true;
         reset();
+        if (!oidc && store) {
+          // A failed optional handoff cannot undo an already committed pin.
+          const initial = await store.bootstrapCredential(state.evidence).catch(() => null);
+          if (initial) save(pre, { initial }, []);
+          return json({ ok: true, browser: true });
+        }
         return json({ ok: true });
       } catch (error) { discard(key); throw error; } finally { state.busy = false; }
     } catch { send(403, 'Request refused.'); }

@@ -1,10 +1,11 @@
 import net from 'node:net';
 import path from 'node:path';
-import { unlink } from 'node:fs/promises';
+import { readdir, rmdir, unlink } from 'node:fs/promises';
 import { createAuthSocket } from '../src/publisher/auth-socket.js';
 import { authPublisher } from '../src/auth/publisher.js';
 import { startAuthService } from '../src/auth/server.js';
-import { clean, origin } from './enrollment-fixture.js';
+import { createPasskeyStore } from '../src/auth/better-auth-passkey.js';
+import { clean, key, origin, token } from './enrollment-fixture.js';
 
 export async function connectPublisher(f) {
   const address = path.join(f.root, 'publisher.sock');
@@ -58,4 +59,23 @@ export function authBrowser(socket, publisher) {
     return post('start');
   }
   return { socket, publisher, request, post, begin, jar, csrf };
+}
+
+export async function openStore(f, publisher) {
+  const readKey = await key(9);
+  const directory = path.join(f.root, 'accounts');
+  const options = { policy: f.policy, publisher, directory, now: () => f.clock.at, secret: token(16),
+    authEpoch: token(17), authPrivateKey: readKey.cryptoKey, authPublicKey: readKey.hex };
+  let store = await createPasskeyStore(options);
+  clean.push(async () => {
+    store.close();
+    for (const file of await readdir(directory)) await unlink(path.join(directory, file));
+    await rmdir(directory);
+  });
+  async function restart() {
+    store.close();
+    store = await createPasskeyStore({ ...options, authEpoch: token(18) });
+    return store;
+  }
+  return { store, directory, restart };
 }

@@ -21,6 +21,7 @@ export const ENROLLMENT_DOMAINS = Object.freeze({
   possession: 'cyberbaser.site1-pair.possession.v1',
   receipt: 'cyberbaser.site1-pair.receipt.v1',
   certificate: 'cyberbaser.console-read.certificate.v1',
+  revoke: 'cyberbaser.console-read.revoke.v1',
   read: 'cyberbaser.console-read.v1',
 });
 const domains = ENROLLMENT_DOMAINS;
@@ -423,9 +424,28 @@ export const consoleCertificateBytes = (cert) => enrollmentFrame(domains.certifi
 export const consoleCertificateDigest = (cert) => enrollmentHash(consoleCertificateBytes(cert));
 export const signConsoleCertificate = (privateKey, cert) => sign(privateKey, consoleCertificateBytes(cert));
 
+// Copyable browser handoff. The signer supplies its own key ID, never a
+// browser-selected key. The challenge dies in five minutes even though an
+// admitted credential lasts thirty days (or until a head/epoch change).
+export const HANDOFF_MS = 300_000;
+export const CONSOLE_CERT_MS = 30 * 86400_000;
+export function consoleHandoff(input, keyId, now) {
+  const request = snapshot(input);
+  requireValid(exact(request, ['kind', 'action', 'expiresAt', 'binding']) && request.kind === 'cyberbaser.console-request.v1'
+    && ['allow', 'revoke'].includes(request.action) && time(now) && time(request.expiresAt)
+    && now < request.expiresAt && request.expiresAt <= now + HANDOFF_MS && plain(request.binding)
+    && !Object.hasOwn(request.binding, 'keyId'), 'console request');
+  const certificate = validateConsoleCertificate({ ...request.binding, keyId });
+  requireValid(certificate.expiresAt === request.expiresAt + (request.action === 'allow' ? CONSOLE_CERT_MS - HANDOFF_MS : 0), 'expiry');
+  return certificate;
+}
+export const signConsoleRevocation = (privateKey, cert) => sign(privateKey, enrollmentFrame(domains.revoke, validateConsoleCertificate(cert)));
+export const verifyConsoleRevocation = (options) => verifyConsoleBinding(options, domains.revoke);
+
 /** Recheck on each read, without spending the issuance challenge again. The
  * service must separately match the live credential hashes and revocation state. */
-export async function verifyConsoleCertificate({ certificate, signature, ring, installationId, publisher, authEpoch, origin, rpId, now }) {
+export const verifyConsoleCertificate = (options) => verifyConsoleBinding(options, domains.certificate);
+async function verifyConsoleBinding({ certificate, signature, ring, installationId, publisher, authEpoch, origin, rpId, now }, domain) {
   try {
     const cert = validateConsoleCertificate(certificate);
     if (cert.installationId !== installationId || cert.publisher !== publisher || cert.authEpoch !== authEpoch
@@ -434,7 +454,7 @@ export async function verifyConsoleCertificate({ certificate, signature, ring, i
     if (ring?.pendingRecovery !== null) return no('recovery');
     const signer = currentSigner(cert, ring, false);
     if (!signer.ok) return signer;
-    const bytes = enrollmentFrame(domains.certificate, cert);
+    const bytes = enrollmentFrame(domain, cert);
     if (!await verify(signer.publicKey, signature, bytes)) return no('bad-signature');
     return yes({ certificate: cert, digest: await enrollmentHash(bytes) });
   } catch { return no('certificate-invalid'); }

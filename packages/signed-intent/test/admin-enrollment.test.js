@@ -294,6 +294,23 @@ test('a publisher receipt binds the entire request and the live peer and possess
     { publisher: host.hex }, { now: P.expiresAt }, { head: { ...ring.head, seq: 1 } }]) expect((await verify(patch)).ok).toBe(false);
 });
 
+test('browser handoff fixes the lease, excludes supplied signer IDs and separates revocation from certification', async () => {
+  const { keyId, ...fields } = certificate;
+  const binding = { ...fields, expiresAt: now + wire.CONSOLE_CERT_MS };
+  const request = { kind: 'cyberbaser.console-request.v1', action: 'allow', binding, expiresAt: now + wire.HANDOFF_MS };
+  expect(wire.consoleHandoff(request, keyId, now)).toEqual({ ...binding, keyId });
+  for (const patch of [{ kind: 'admin-intent' }, { action: 'revoke' }, { action: 'publish' }, { keyId },
+    { binding: { ...binding, keyId } }, { binding: { ...binding, expiresAt: binding.expiresAt + 1 } }]) {
+    expect(() => wire.consoleHandoff({ ...request, ...patch }, keyId, now)).toThrow();
+  }
+  expect(() => wire.consoleHandoff(request, keyId, request.expiresAt)).toThrow();
+  const revoke = wire.consoleHandoff({ ...request, action: 'revoke', binding: { ...fields, expiresAt: request.expiresAt } }, keyId, now);
+  const signed = { ...certPins, certificate: revoke, signature: await wire.signConsoleRevocation(device.cryptoKey, revoke) };
+  expect((await wire.verifyConsoleRevocation(signed)).ok).toBe(true);
+  expect((await wire.verifyConsoleCertificate(signed)).ok).toBe(false);
+  expect((await wire.verifyConsoleRevocation({ ...certPins, signature: certificateSignature })).ok).toBe(false);
+});
+
 test('only explicit ring certification admits a browser credential, with a one-use challenge', async () => {
   const consume = once();
   const admit = (patch) => wire.admitConsoleCertificate({ ...certPins, signature: certificateSignature, consume, ...patch });

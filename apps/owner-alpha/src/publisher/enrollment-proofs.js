@@ -93,27 +93,35 @@ function clientData(credential, credentialId) {
   const data = parseUniqueJson(fromB64url(credential.response.clientDataJSON, 1, 4096));
   check(!('topOrigin' in data) && (!('crossOrigin' in data) || data.crossOrigin === false));
 }
+// Both callers supply their own challenge. A verified registration alone
+// never proves possession for sign-in or for a certification request.
+export async function verifyRegistration(registration, credentialId, origin, rpId, expectedChallenge) {
+  clientData(registration, credentialId);
+  // The compiled CLI must initialize decorator metadata before either import.
+  await import('reflect-metadata');
+  const { verifyRegistrationResponse } = await import('@simplewebauthn/server');
+  const { decodeAttestationObject } = await import('@simplewebauthn/server/helpers');
+  // Do not let an untrusted attestation trigger metadata or certificate I/O.
+  const attestation = fromB64url(registration.response.attestationObject, 1, 16384);
+  check(attestation && decodeAttestationObject(attestation).get('fmt') === 'none');
+  const expected = { expectedOrigin: origin, expectedRPID: rpId, requireUserVerification: true };
+  const registered = await verifyRegistrationResponse({ ...expected, response: registration, expectedType: 'webauthn.create',
+    expectedChallenge, requireUserPresence: true, supportedAlgorithmIDs: [-7, -257] });
+  const credential = registered.registrationInfo?.credential;
+  check(registered.verified === true && registered.registrationInfo.userVerified === true && credential.id === credentialId);
+  return credential;
+}
 async function verifyPasskey({ policy, pending, rawEvidence, now }) {
   const { registration, authentication } = rawEvidence;
   const { G, grantHash, credentialId } = pending.attempt;
   check(exact(rawEvidence, ['flow', 'G', 'signature', 'registration', 'authentication']) && credentialId && grantHash
     && await checkGrant(policy, pending, rawEvidence, now) === grantHash);
-  clientData(registration, credentialId);
   clientData(authentication, credentialId);
   const handle = authentication.response.userHandle;
   check(handle == null || handle === G.userHandle);
-  // The compiled CLI must initialize decorator metadata before either import.
-  await import('reflect-metadata');
-  const { verifyRegistrationResponse, verifyAuthenticationResponse } = await import('@simplewebauthn/server');
-  const { decodeAttestationObject } = await import('@simplewebauthn/server/helpers');
-  // Do not let an untrusted attestation trigger metadata or certificate I/O.
-  const attestation = fromB64url(registration.response.attestationObject, 1, 16384);
-  check(attestation && decodeAttestationObject(attestation).get('fmt') === 'none');
   const expected = { expectedOrigin: policy.origin, expectedRPID: policy.provider.rpId, requireUserVerification: true };
-  const registered = await verifyRegistrationResponse({ ...expected, response: registration, expectedType: 'webauthn.create',
-    expectedChallenge: await creation(pending), requireUserPresence: true, supportedAlgorithmIDs: [-7, -257] });
-  const credential = registered.registrationInfo?.credential;
-  check(registered.verified === true && registered.registrationInfo.userVerified === true && credential.id === credentialId);
+  const credential = await verifyRegistration(registration, credentialId, policy.origin, policy.provider.rpId, await creation(pending));
+  const { verifyAuthenticationResponse } = await import('@simplewebauthn/server');
   const authenticated = await verifyAuthenticationResponse({ ...expected, response: authentication, credential,
     expectedType: 'webauthn.get', expectedChallenge: await assertion(pending) });
   check(authenticated.verified === true && authenticated.authenticationInfo.userVerified === true

@@ -2,6 +2,7 @@ import { ringEntryHash, verifyRing } from '../../../../packages/signed-intent/sr
 import { b64url, fromB64url, hex, sha256, verifyPublisherStatement } from '../../../../packages/signed-intent/src/webcrypto.js';
 import { createFirstOwnerRing, createGenesis, createRingDevice, prepareRecoveryKit, signRingEntry } from './ring-bootstrap.js';
 import { ringClaimMac } from '../../../../packages/signed-intent/src/ring-claim.js';
+import { consoleHandoff, signConsoleCertificate, signConsoleRevocation } from '../../../../packages/signed-intent/src/admin-enrollment.js';
 import { signAdminIntent } from '../../../../packages/signed-intent/src/admin-intent.js';
 import { approvalFor, ApprovalProblem, intentDigest } from './signing.js';
 import { check, enrollmentStatus, pairSite1, pollDeviceAuthorization, serverProfile, submitCandidate } from './admin-enrollment.js';
@@ -283,14 +284,43 @@ export function createOwnerRingClient({ backend, scope, request, tapGate, enroll
     }),
   });
 
+  async function administrator() {
+    const loaded = await load();
+    if (!loaded?.joined || loaded.enrollment || loaded.pendingClaim) refuse('admin-not-ring');
+    const { state, record } = await member(loaded);
+    if (state.pendingRecovery || state.policy.ringChangeStrength !== 'device') refuse('admin-not-ring');
+    return { state, record };
+  }
+  // The independently imported profile survives genesis. Never learn an
+  // installation, publisher or auth origin from the pasted request.
+  async function browserPins(record) {
+    const profile = await backend.get(profileScope);
+    if (profile?.kind !== 'passkey' || profile.publisher !== record.publisher || !isHash(profile.nodeId)
+      || !fromB64url(profile.installationId, 32) || (await pairingStore?.load())?.nodeId !== profile.nodeId) return null;
+    const url = new URL(profile.origin);
+    check(url.protocol === 'https:' && url.origin === profile.origin);
+    return { publisher: record.publisher, origin: profile.origin, installationId: profile.installationId };
+  }
   return Object.freeze({
     enrollment,
-    adminReady: serial(async () => {
-      const record = await load();
-      if (!record?.joined || record.enrollment || record.pendingClaim) refuse('admin-not-ring');
-      const { state } = await member(record);
-      if (state.pendingRecovery || state.policy.ringChangeStrength !== 'device') refuse('admin-not-ring');
-      return { publisher: record.publisher, keyId: record.device.keyId, joined: true };
+    adminReady: serial(async ({ browser = false } = {}) => {
+      const { state, record } = await administrator();
+      return { publisher: record.publisher, keyId: record.device.keyId, joined: true,
+        ...(browser ? { head: state.head, browser: await browserPins(record) } : {}) };
+    }),
+    signBrowser: serial(async (request, tap) => {
+      const { state, record } = await administrator();
+      const pins = await browserPins(record);
+      const certificate = consoleHandoff(request, record.device.keyId, now());
+      check(pins && certificate.publisher === pins.publisher && certificate.origin === pins.origin
+        && certificate.installationId === pins.installationId && sameHead(state.head, certificate.head));
+      const provider = authorize(tap, state.policy.ringChangeStrength, state.policy.requireLocalUnlock);
+      const allow = request.action === 'allow';
+      const sign = allow ? signConsoleCertificate : signConsoleRevocation;
+      return provider.withKey(record, allow ? 'allow read-only browser sign-in' : 'revoke browser sign-in', saveRetry(record), async (key) => {
+        check(now() < request.expiresAt);
+        return { kind: 'cyberbaser.console-cert.v1', action: request.action, certificate, signature: await sign(key, certificate) };
+      });
     }),
     prepareClaim: serial(async ({ publisher, claim, pin = null }, tap, pair) => {
       if (!isHash(publisher) || !isHash(claim)) refuse('ring-pin-invalid');
