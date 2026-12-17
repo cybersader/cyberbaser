@@ -2,7 +2,7 @@
 
 > Update when direction changes, milestones complete, or priorities shift.
 
-**Site 1 administration, 2026-12-17:** For opt-in TrueNAS OIDC bootstrap prefer publisher-direct RFC 8628 (`oidc-device`). The node transports a signed display challenge, never tokens or a device code. The three-container recipe remains off by default. No live activation. See `design/admin-enrollment` and `zz-log/2026-12-17-admin-enrollment-oidc-device`.
+**Site 1 administration, 2026-12-17:** For opt-in TrueNAS OIDC bootstrap prefer publisher-direct RFC 8628 (`oidc-device`). The node transports a signed display challenge, never tokens or a device code. Bootstrap stays off by default. The opt-in `better-auth` overlay adds one offline role from the same image for passkeys, with independent host approval and an existing private HTTPS proxy. No live activation. See `design/admin-enrollment` and `zz-log/2026-12-17-admin-enrollment-better-auth-truenas`.
 
 **Cyberchief paused for OpenClast, 2026-12-07:** the workspace is shared with the author as Editor and the plugin build is pushed to the owner's space; the owner has not yet saved plugin sharing. The owner paused dogfooding until OpenClast's access-list and handover release lands, then resumes with plugin sharing, pairing, the Cloudflare token, Check only and the first publish. See zz-log 2026-12-07-cyberchief-shared-plugin-waits-on-openclast.
 

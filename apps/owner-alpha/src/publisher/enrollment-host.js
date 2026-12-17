@@ -74,9 +74,8 @@ export async function startHostApproval({ checkpointDirectory, gate, uid = proce
 }
 
 const group = (text) => text.match(/.{4}/gu).join(' ');
-export async function approveRegistration({ address, policy, code, confirm, loadHostKey, now = Date.now }) {
+export async function approveRegistration({ address, call = publisherCall(address), policy, code, confirm, loadHostKey, now = Date.now }) {
   check(policy.provider.kind === 'passkey' && /^[0-9a-f]{16}$/u.test(code));
-  const call = publisherCall(address);
   const { G, review } = await call('grant', { code });
   const binding = await verifiedReview(policy, review, { ref: review.body.ref, B: G.B }, now());
   check(G.D === binding.D && G.B === binding.B && G.policyDigest === binding.C.policyDigest && G.origin === policy.origin

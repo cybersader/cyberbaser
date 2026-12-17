@@ -1,0 +1,67 @@
+# YAML anchors are file-local. Keep these role and bind defaults identical
+# to the base recipe. Only an existing private proxy mounts auth/ingress.
+x-role: &role
+  image: ${CYBERBASER_IMAGE:-cyberbaser:local}
+  pull_policy: never
+  read_only: true
+  init: true
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  restart: unless-stopped
+  stop_grace_period: 30s
+  logging: {driver: json-file, options: {max-size: 1m, max-file: "2"}}
+x-bind: &bind
+  type: bind
+  bind: {create_host_path: false}
+
+services:
+  node:
+    environment:
+      CYBERBASER_NODE_ENROLLMENT_PINS: /etc/cyberbaser/node-pins.json
+    volumes:
+      - type: bind
+        source: "${CYBERBASER_DATA:-/mnt/personal/cyberbaser}/node/enrollment-pins.json"
+        target: /etc/cyberbaser/node-pins.json
+        read_only: true
+        bind: {create_host_path: false}
+  publisher:
+    group_add: ["65531"]
+    environment:
+      CYBERBASER_AUTH_SOCKET_PATH: /run/cyberbaser-auth/publisher.sock
+      CYBERBASER_AUTH_PEER_UID: "65531"
+      CYBERBASER_ENROLLMENT_POLICY: /etc/cyberbaser/enrollment/policy.json
+      CYBERBASER_ENROLLMENT_TICKET: "${CYBERBASER_ENROLLMENT_TICKET:?provide the verified public Iroh ticket}"
+      CYBERBASER_ENROLLMENT_RELAY: "${CYBERBASER_ENROLLMENT_RELAY:-}"
+    volumes:
+      - type: bind
+        source: "${CYBERBASER_DATA:-/mnt/personal/cyberbaser}/publisher/enrollment"
+        target: /etc/cyberbaser/enrollment
+        read_only: true
+        bind: {create_host_path: false}
+      - {<<: *bind, source: "${CYBERBASER_DATA:-/mnt/personal/cyberbaser}/shared/auth-socket", target: /run/cyberbaser-auth}
+  auth:
+    <<: *role
+    user: "65531:65531"
+    # The private proxy worker's dedicated group, not the publisher share.
+    group_add: ["65529"]
+    network_mode: none
+    mem_limit: 256m
+    memswap_limit: 256m
+    cpus: 0.5
+    pids_limit: 64
+    command: [truenas-auth]
+    environment:
+      CYBERBASER_AUTH_POLICY: /etc/cyberbaser/auth-policy.json
+      CYBERBASER_AUTH_STATE: /var/lib/cyberbaser-auth
+      CYBERBASER_AUTH_SECRETS: /etc/cyberbaser/auth-secrets
+      CYBERBASER_AUTH_SOCKET_PATH: /run/cyberbaser-auth/publisher.sock
+      CYBERBASER_AUTH_INGRESS_SOCKET: /run/cyberbaser-ingress/auth.sock
+      CYBERBASER_AUTH_INGRESS_GID: "65529"
+      CYBERBASER_AUTH_PUBLIC_KEY: "${CYBERBASER_AUTH_PUBLIC_KEY:?pin the console read public key}"
+      CYBERBASER_AUTH_EPOCH: "${CYBERBASER_AUTH_EPOCH:?provide an independent auth epoch}"
+    volumes:
+      - {<<: *bind, source: "${CYBERBASER_DATA:-/mnt/personal/cyberbaser}/auth/policy.json", target: /etc/cyberbaser/auth-policy.json, read_only: true}
+      - {<<: *bind, source: "${CYBERBASER_DATA:-/mnt/personal/cyberbaser}/auth/state", target: /var/lib/cyberbaser-auth}
+      - {<<: *bind, source: "${CYBERBASER_DATA:-/mnt/personal/cyberbaser}/auth/secrets", target: /etc/cyberbaser/auth-secrets, read_only: true}
+      - {<<: *bind, source: "${CYBERBASER_DATA:-/mnt/personal/cyberbaser}/shared/auth-socket", target: /run/cyberbaser-auth, read_only: true}
+      - {<<: *bind, source: "${CYBERBASER_DATA:-/mnt/personal/cyberbaser}/auth/ingress", target: /run/cyberbaser-ingress}

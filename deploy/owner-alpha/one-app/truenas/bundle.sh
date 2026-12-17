@@ -33,6 +33,7 @@ compose=(-f "$here/compose.yaml")
 case ${CYBERBASER_BOOTSTRAP:-off} in
   off) ;;
   oidc-device) compose+=(-f "$here/compose.oidc-device.yaml") ;;
+  better-auth) compose+=(-f "$here/compose.better-auth.yaml") ;;
   *) printf 'Unknown bootstrap option.\n' >&2; exit 2 ;;
 esac
 CYBERBASER_IMAGE=$tag CYBERBASER_DATA="${CYBERBASER_DATA:-/mnt/personal/cyberbaser}" CYBERBASER_REACH=$reach \

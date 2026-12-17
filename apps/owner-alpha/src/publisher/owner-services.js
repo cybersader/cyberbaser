@@ -5,6 +5,7 @@
 // `directory` and optional `checkpointDirectory` are trusted launch options,
 // never node config. The checkpoint directory selects ring-only authority.
 import { OwnerAlphaError } from '../errors.js';
+import { validSocketPath } from './protocol.js';
 import { createApprovalGate } from './approval-gate.js';
 import { startEnrollPage, startOwnerControl } from './owner-control.js';
 import { createOwnerKeys } from './owner-keys.js';
@@ -12,10 +13,20 @@ import { createOwnerRing } from './owner-ring.js';
 
 // Only the installed Site 1 launcher and standalone publisher administration
 // supply this option. Never read it from a reconciled site configuration.
-export function installedEnrollment(source = process.env.CYBERBASER_ENROLLMENT_POLICY) {
+export function installedEnrollment(source = process.env.CYBERBASER_ENROLLMENT_POLICY, env = process.env) {
+  const { CYBERBASER_AUTH_SOCKET_PATH: address, CYBERBASER_AUTH_PEER_UID: peer } = env;
+  let authSocket = null;
+  if (address !== undefined || peer !== undefined) {
+    const authUid = Number(peer);
+    if (!source || process.platform !== 'linux' || !validSocketPath(address) || !/^[1-9][0-9]{0,9}$/u.test(peer)
+      || authUid > 0x7fffffff || authUid === 65534 || authUid === process.getuid() || authUid === process.getgid()) {
+      throw new OwnerAlphaError('invalid-config', 'Expected a dedicated auth socket, UID and enrollment policy.');
+    }
+    authSocket = Object.freeze({ address, authUid });
+  }
   if (!source) return null;
   if (!source.startsWith('/')) throw new OwnerAlphaError('invalid-config', 'Expected an absolute policy path.');
-  return Object.freeze({ source, fetchKeys: fetch });
+  return Object.freeze({ source, fetchKeys: fetch, authSocket });
 }
 
 export function requireEnforcedOwners(owners) {
@@ -49,6 +60,11 @@ export async function startOwnerServices({ owners, socketPath, uid, socketGroup 
       const { startHostApproval } = await import('./enrollment-host.js');
       const { loadBootstrapPolicy } = await import('./enrollment-policy.js');
       const { policy } = await loadBootstrapPolicy(owners.enrollment.source, ownerKeys.publisher);
+      if (owners.enrollment.authSocket) {
+        if (policy.provider.kind !== 'passkey') throw new OwnerAlphaError('invalid-config', 'Expected a passkey policy.');
+        const { startAuthSocket } = await import('./auth-socket.js');
+        opened.push(await startAuthSocket({ ring: ownerKeys, ...owners.enrollment.authSocket }));
+      }
       if (policy.provider.kind === 'passkey') opened.push(await startHostApproval({ checkpointDirectory, gate: ownerKeys.enrollment, uid }));
     }
     opened.push(await startOwnerControl({ socketPath, ownerKeys, uid, socketGroup, publishStarter, publishBundle }));

@@ -26,7 +26,7 @@ There are two repos to keep straight:
 
 ## Current Phase and Immediate Work
 
-**First administrator, 2026-12-17:** A pre-pinned external OIDC subject may authorize Site 1 genesis once, not hold standing authority. For TrueNAS the preferred OIDC mechanism is publisher-direct Device Authorization, no new listener or service. The ring still controls pairing, publishing and administration. See `design/admin-enrollment`.
+**First administrator, 2026-12-17:** A pre-pinned external OIDC subject may authorize Site 1 genesis once, not hold standing authority. For TrueNAS the preferred OIDC mechanism is publisher-direct Device Authorization, no new listener or service. The alternative embedded passkey path adds one network-disabled role and requires independent host approval of the first credential. The ring still controls pairing, publishing and administration. See `design/admin-enrollment`.
 
 **Owner identity, 2026-11-29:** R25 selects one owner key ring (not a server account) for an owner's sites. Ring devices sign publishing decisions and settings; server sign-in only controls looking and drafting. Browser passkeys are sign-in credentials, not ring members. The signed ring runs in disposable native and TrueNAS-layout gatekeepers; new container records default to ring and retained legacy records keep their owner lists. The TrueNAS test site was upgraded to ring mode but remains unpinned. The guided first-device claim and Obsidian flow pass disposable fixtures; integrated walkthrough, installed client acceptance and the first real pin remain open. This pairing work does not change the live install. The [canonical design](/cyberbaser/design/owner-identity/) supersedes older owner account proposals below; contributor-account design is separate.
 

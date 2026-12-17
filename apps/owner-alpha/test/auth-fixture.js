@@ -24,6 +24,10 @@ export async function service(f, options = {}) {
   const publisher = options.publisher ?? await connectPublisher(f);
   const server = await startAuthService({ enabled: true, policy: f.policy, socket, now: () => f.clock.at, publisher, ...options });
   clean.push(() => close(server, socket));
+  return authBrowser(socket, publisher);
+}
+
+export function authBrowser(socket, publisher) {
   const jar = new Map();
   const csrf = {};
   async function request(route, { method = 'GET', data, headers = {}, noCookies = false } = {}) {

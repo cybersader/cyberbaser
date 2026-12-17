@@ -57,8 +57,9 @@ function transport(fault) {
   } };
 }
 
-export async function installation(provider, { setup, fetchKeys } = {}) {
+export async function installation(provider, { setup, fetchKeys, authSocket } = {}) {
   const f = await fixture({ provider, arm: false, fetchKeys });
+  if (authSocket) f.enrollment.authSocket = await authSocket(f);
   const now = () => f.clock.at;
   const socketPath = path.join(f.root, 'node.sock');
   const endpoint = await bindEndpoint({ secretKey: randomBytes(32), relay: 'none', bindAddress: '127.0.0.1:0', alpns: [CMD_ALPN, ENROLL_ALPN] });

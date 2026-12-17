@@ -1,9 +1,11 @@
-// One connection, one canonical frame. This is an accept handler, NOT a
-// listener. The packaging adapter must supply synchronous SO_PEERCRED lookup
-// on the accepted Unix socket, never credentials from a frame or HTTP header.
+import { lstat, realpath } from 'node:fs/promises';
+import net from 'node:net';
+import path from 'node:path';
+import { peerUid as kernelUid } from './peer-uid.js';
+import { acquireSocket, recordSocket, removeSocket } from './socket-ownership.js';
 import { fromB64url, parseEnrollmentJson } from '../../../../packages/signed-intent/src/index.js';
 import { exact, hash, requireEnrollment as check } from './enrollment-policy.js';
-import { readFrame, READ_TIMEOUT_MS } from './protocol.js';
+import { readFrame, READ_TIMEOUT_MS, restrictSocket, validSocketPath } from './protocol.js';
 
 const bootstrap = Object.freeze(['review', 'startFlow', 'registrationOptions', 'assertionOptions', 'submitEvidence']);
 const limit = 64 * 1024;
@@ -46,4 +48,47 @@ export function createAuthSocket({ ring, authUid, peerUid }) {
       } catch { refuse(); }
     }, refuse, { maxBytes: limit });
   };
+}
+
+// Both auth links use dedicated directories. Only the serving UID can
+// create or replace names. A crash must not strand the next activation.
+export async function listenPrivate({ address, group, listen }) {
+  const uid = process.getuid();
+  check(process.platform === 'linux' && validSocketPath(address) && Number.isSafeInteger(group) && group > 0);
+  const directory = path.dirname(address);
+  const lock = await acquireSocket(address, BigInt(uid), async () => {
+    const info = await lstat(directory);
+    check(await realpath(directory) === directory && info.isDirectory() && info.uid === uid && info.gid === group
+      && (info.mode & 0o7777) === 0o750);
+    return info;
+  });
+  let server;
+  try {
+    server = await listen();
+    const owned = await restrictSocket(address, uid, group);
+    await recordSocket(lock, owned);
+    return { server, async close() {
+      try {
+        await new Promise((resolve) => server.close(resolve));
+        await removeSocket(address, owned);
+      } finally { await lock.close(); }
+    } };
+  } catch (error) {
+    server?.close();
+    await lock.close();
+    throw error;
+  }
+}
+
+export async function startAuthSocket({ ring, address, authUid }) {
+  const accept = createAuthSocket({ ring, authUid, peerUid: kernelUid });
+  let ready = false;
+  const listener = await listenPrivate({ address, group: authUid, listen() {
+    const server = net.createServer((socket) => ready ? accept(socket) : socket.destroy());
+    return new Promise((resolve, reject) => {
+      server.once('error', reject).listen({ path: address, backlog: 8 }, () => resolve(server));
+    });
+  } });
+  ready = true;
+  return listener;
 }

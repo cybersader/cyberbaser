@@ -15,6 +15,7 @@ export function publisherCall(address) {
       const timer = setTimeout(fail, 6000);
       socket.once('close', () => { clearTimeout(timer); fail(); });
       socket.once('error', fail);
+    socket.once('end', fail); // A rejected peer can end without returning a frame.
       readFrame(socket, (text) => {
         try {
           const value = parseUniqueJson(text);

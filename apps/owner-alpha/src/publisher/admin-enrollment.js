@@ -167,8 +167,12 @@ export function createAdminEnrollment({ checkpointDirectory, owner, uid, now, lo
       const policy = state?.policy ?? (await loadBootstrapPolicy(config?.source, publisher)).policy;
       const armed = state?.journal.phase === 'armed';
       const store = armed ? await pendingState(state) : empty();
+      // Unlike Device Authorization, passkey starts use the operator's
+      // anchored interval directly. Every grant still needs host approval.
+      const window = armed && policy.provider.kind === 'passkey' && state.at >= policy.opensAt
+        ? { opensAt: policy.opensAt, closesAt: policy.closesAt } : store.window;
       return { mode: policy.provider.kind, armed, pinned: state ? state.journal.phase === 'pinned' : (await readCheckpoint()) !== null,
-        window: store.window?.closesAt > state?.at ? store.window : null, pending: store.candidates.length };
+        window: window?.closesAt > state?.at ? window : null, pending: store.candidates.length };
     });
   }
   const challenge = ({ T, C }) => statement(owner, { v: 1, kind: 'admin-enrollment-challenge', publisher, T, C });

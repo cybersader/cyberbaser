@@ -2,6 +2,7 @@ import { expect, test } from 'bun:test';
 import { LAYOUT } from '../../../../packaging/src/platform/linux-systemd.js';
 import { CONTAINER_CONFIG } from '../../../../packaging/src/platform/container-config.js';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 const root = new URL('../truenas/', import.meta.url);
 const read = (name) => Bun.file(new URL(name, root)).text();
@@ -60,4 +61,38 @@ test('TrueNAS host paths have precise owners and disjoint private-state mounts',
     'publisher/state': '65533:65530:0700', 'publisher/checkpoint': '65533:65530:0700', 'publisher/config': '65533:65530:0700',
     'shared/workspace': '65532:65530:0770', 'shared/notes': '65532:65530:0770',
     'shared/mirror': '65533:65530:0750', 'shared/publisher-sockets': '65533:65530:0710' });
+});
+
+const compose = Bun.which('docker') && Bun.spawnSync(['docker', 'compose', 'version']).exitCode === 0;
+test.skipIf(!compose)('Compose resolves off, oidc-device and better-auth without sidecars or extra authority', () => {
+  function resolve(mode) {
+    const args = ['docker', 'compose', '-p', 'cyberbaser', '-f', 'compose.yaml'];
+    if (mode !== 'off') args.push('-f', `compose.${mode}.yaml`);
+    const result = Bun.spawnSync([...args, 'config', '--no-path-resolution', '--format', 'json'], {
+      cwd: fileURLToPath(root), env: { PATH: process.env.PATH, HOME: process.env.HOME,
+        CYBERBASER_IMAGE: 'cyberbaser:test', CYBERBASER_DATA: '/mnt/synthetic', CYBERBASER_ENROLLMENT_TICKET: 'endpoint1',
+        CYBERBASER_AUTH_PUBLIC_KEY: 'a'.repeat(64), CYBERBASER_AUTH_EPOCH: 'x'.repeat(43) },
+    });
+    expect(result.exitCode, result.stderr.toString()).toBe(0);
+    return JSON.parse(result.stdout.toString()).services;
+  }
+  const base = resolve('off');
+  const device = resolve('oidc-device');
+  const passkey = resolve('better-auth');
+  expect(Object.keys(base).sort()).toEqual(['config-reconciler', 'node', 'publisher']);
+  expect(Object.keys(device).sort()).toEqual(Object.keys(base).sort());
+  expect(Object.keys(passkey).sort()).toEqual(['auth', 'config-reconciler', 'node', 'publisher']);
+  for (const roles of [base, device, passkey]) {
+    expect(roles['config-reconciler']).toEqual(base['config-reconciler']);
+    for (const role of Object.values(roles)) {
+      expect(role.image).toBe('cyberbaser:test');
+      expect(role.ports).toBeUndefined();
+    }
+  }
+  expect(passkey.node).toEqual(device.node);
+  expect(passkey.publisher.group_add).toEqual(['65531']);
+  expect(passkey.auth.user).toBe('65531:65531');
+  expect(passkey.auth.volumes.map((v) => v.source).sort()).toEqual(['auth/ingress', 'auth/policy.json', 'auth/secrets', 'auth/state',
+    'shared/auth-socket'].map((name) => `/mnt/synthetic/${name}`));
+  expect(passkey.auth.volumes.every((v) => v.type === 'bind' && v.bind.create_host_path === false)).toBe(true);
 });

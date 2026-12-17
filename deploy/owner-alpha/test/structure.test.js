@@ -27,6 +27,35 @@ describe('owner-alpha container structure', () => {
     expect(overlay.publisher.environment.CYBERBASER_ENROLLMENT_POLICY).toBe('/etc/cyberbaser/enrollment/policy.json');
   });
 
+  test('Better Auth adds only the isolated same-image role and narrow sockets, never a proxy sidecar', async () => {
+    const recipe = 'deploy/owner-alpha/one-app/truenas/';
+    const base = Bun.YAML.parse(await text(recipe + 'compose.yaml'));
+    const device = Bun.YAML.parse(await text(recipe + 'compose.oidc-device.yaml')).services;
+    const overlay = Bun.YAML.parse(await text(recipe + 'compose.better-auth.yaml'));
+    expect(overlay['x-role']).toEqual(base['x-role']);
+    expect(Object.keys(overlay.services).sort()).toEqual(['auth', 'node', 'publisher']);
+    const { auth, node, publisher } = overlay.services;
+    expect(node).toEqual(device.node);
+    expect(publisher.group_add).toEqual(['65531']);
+    expect(publisher.volumes).toHaveLength(2);
+    expect(publisher.volumes[0]).toEqual(device.publisher.volumes[0]);
+    expect(publisher.volumes[1].source).toEndWith('/shared/auth-socket');
+    expect(publisher.environment.CYBERBASER_AUTH_PEER_UID).toBe('65531');
+    expect(publisher.environment.CYBERBASER_AUTH_SOCKET_PATH).toBe(auth.environment.CYBERBASER_AUTH_SOCKET_PATH);
+    expect(auth).toMatchObject({ ...base['x-role'], user: '65531:65531', command: ['truenas-auth'], network_mode: 'none',
+      mem_limit: '256m', memswap_limit: '256m', cpus: 0.5, pids_limit: 64, group_add: ['65529'] });
+    expect(auth.ports).toBeUndefined();
+    expect(auth.cap_add).toBeUndefined();
+    expect(auth.privileged).toBeUndefined();
+    for (const volume of [...auth.volumes, ...publisher.volumes]) expect(volume.bind.create_host_path).toBe(false);
+    expect(auth.volumes.map((v) => [v.source.split('}/').at(-1), v.read_only === true])).toEqual([
+      ['auth/policy.json', true], ['auth/state', false], ['auth/secrets', true], ['shared/auth-socket', true], ['auth/ingress', false],
+    ]);
+    const bundle = await text(recipe + 'bundle.sh');
+    expect(bundle).toContain('case ${CYBERBASER_BOOTSTRAP:-off} in');
+    for (const mode of ['oidc-device', 'better-auth']) expect(bundle).toContain(`${mode}) compose+=(-f "$here/compose.${mode}.yaml")`);
+  });
+
   test('contains the WP2 image, runtime, operator, and documentation artifacts', async () => {
     for (const relative of [
       'deploy/owner-alpha/README.md',
