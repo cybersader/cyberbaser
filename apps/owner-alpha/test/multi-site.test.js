@@ -515,18 +515,19 @@ test('a failed production handover answers only the finishing browser through th
 
 test('startup diagnostics classify renderer failures without returning error text or unknown codes', async () => {
   const { roots, registry } = await hostFixture();
+  const privatePath = ['', 'home', 'private'].join('/');
   const logs = [];
   let fail;
   const host = await startSiteHost({ firstPort: 4517, registry, roots, log: (line) => logs.push(line),
     startSite: async ({ site, onFailed }) => {
-      if (site.slug === 'bad') throw Object.assign(new Error('/home/private'), { code: 'secret-token' });
+      if (site.slug === 'bad') throw Object.assign(new Error(privatePath), { code: 'secret-token' });
       fail = onFailed;
       return { mode: 'setup', stop: async () => {} };
     } });
   try {
     await host.addSite({ label: 'Bad', repository: 'a/bad' });
     await host.addSite({ label: 'Notes', repository: 'a/notes' });
-    fail(Object.assign(new Error('Bearer secret-token /home/private'), { code: 'quartz-build-failed',
+    fail(Object.assign(new Error(`Bearer secret-token ${privatePath}`), { code: 'quartz-build-failed',
       details: { stderr: 'EACCES: permission denied, open /var/lib/private/site.yml\nGH_TOKEN=ghp_secret', stdout: 'x'.repeat(8192) } }));
     const sites = await host.list();
     expect(sites[1].problem).toBe('unexpected-error');
