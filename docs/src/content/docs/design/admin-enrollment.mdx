@@ -9,7 +9,7 @@ tags: [design, identity, administration, security, pairing]
 
 **No terminal during enrollment** with a provisioned, armed OIDC policy (Option A), or when adding devices after genesis. Option B has one exception: until there is a dedicated host management UI, an operator must approve the **first passkey** from the host admin CLI. Neither path requires a Linux desktop helper or a secret pasted between windows.
 
-**Decision, 2026-12-17:** support both bootstrap-only OpenID Connect (OIDC) and embedded Better Auth with WebAuthn passkeys over one device-initiated Iroh flow. **Design for review, not implemented or enabled.** The selection is the two options, not a particular issuer, domain, host change or public deployment. The mechanism below preserves [Owner identity](/cyberbaser/design/owner-identity/): the ring is the root after setup. Signing in is not signing a publication, a ring change or an administrative intent.
+**Decision, 2026-12-17:** support both bootstrap-only OpenID Connect (OIDC) and embedded Better Auth with WebAuthn passkeys over one device-initiated Iroh flow. **The wire contract and publisher gate are implemented and tested with synthetic evidence. Enrollment is not enabled.** The selection is the two options, not a particular issuer, domain, host change or public deployment. The mechanism below preserves [Owner identity](/cyberbaser/design/owner-identity/): the ring is the root after setup. Signing in is not signing a publication, a ring change or an administrative intent.
 
 ## What stops a second person from taking Site 1?
 
@@ -166,6 +166,10 @@ On Linux use distinct service accounts. In `deploy/owner-alpha/one-app/truenas/c
 ## Implementation and verification gates
 
 **Wave 1: contract and gatekeeper.** Freeze the pure encoding, cross-runtime vectors, policy loader, lock and durable decision recovery. Exercise the auth-only socket with raw fixture evidence and a dishonest relay, and the node-facing socket with a hostile client. Cover helper and CLI bypasses, crash points and concurrent processes before attaching any provider. No enabled listener.
+
+**Gatekeeper checkpoint, 2026-12-17:** The publisher accepts an explicit trusted `enrollment.source` path to a root-owned JSON anchor containing `mode: "authenticated"`, `policyDigest` and `policy`. The policy has `installationId`, `publisher`, `site`, `serverName`, `nodeId`, `origin`, `epoch`, `opensAt`, `closesAt` and exactly one `provider`. Times are Unix milliseconds. Both providers require `id` and `kind`. Option A adds `iss`, `sub`, `clientId`, `redirectUri`, `authorization_endpoint`, `token_endpoint`, `algorithms`, `amr` and/or `acr`, plus either `jwks` or `allowRotation: true` and `jwks_uri`. Rotation also requires a publisher-side HTTPS fetch adapter at launch. Option B adds `hostPublicKey` and `rpId`. Policy installation does not arm a window by itself.
+
+The publisher API has separate operator calls for arming and host approval. The node socket takes a canonical version-one frame with `op` and `record`. The auth-only accept handler takes a canonical version-one frame with `op` and `request` and requires a trusted peer UID reader. No production listener, UID adapter, host command or authentication page is installed by this wave. See [gatekeeper verification](/cyberbaser/agent-context/zz-log/2026-12-17-admin-enrollment-gatekeeper/).
 
 **Wave 2: carrier and plugin.** Build the separate ALPN, bounded pending manager, profile handoff, comparison page against a fixture verifier, durable pairing completion and verified Manage server gate. Exercise the actual browser plugin and Windows handoff with a synthetic installation. Test old helper-only setup and added-site invitations unchanged.
 

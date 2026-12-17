@@ -61,8 +61,8 @@ function snapshot(value, depth = 0) {
   return Object.freeze(copy);
 }
 
-/** Use on the raw canonical JSON frame, before a transport can discard duplicate names. */
-export function parseEnrollmentJson(input) {
+/** External signed JSON (JWT and WebAuthn) need not use our key order. */
+export function parseUniqueJson(input) {
   const text = input instanceof Uint8Array ? new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(input) : input;
   requireValid(typeof text === 'string', 'JSON');
   // Scan complete string tokens, not braces/quotes embedded in labels. Decode
@@ -79,7 +79,15 @@ export function parseEnrollmentJson(input) {
     }
   }
   const value = snapshot(JSON.parse(text));
-  requireValid(plain(value) && canonicalJson(value) === text, 'canonical JSON');
+  requireValid(plain(value), 'JSON object');
+  return value;
+}
+
+/** Use on the raw canonical JSON frame, before a transport can discard duplicate names. */
+export function parseEnrollmentJson(input) {
+  const text = input instanceof Uint8Array ? new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(input) : input;
+  const value = parseUniqueJson(text);
+  requireValid(canonicalJson(value) === text, 'canonical JSON');
   return value;
 }
 

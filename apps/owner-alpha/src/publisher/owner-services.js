@@ -21,9 +21,10 @@ export async function startOwnerServices({ owners, socketPath, uid, socketGroup 
   log = (line) => process.stdout.write(`${line}\n`), now = Date.now }) {
   requireEnforcedOwners(owners);
   const { directory, checkpointDirectory } = owners;
+  if (owners.enrollment != null && checkpointDirectory === undefined) throw new OwnerAlphaError('invalid-config', 'Enrollment requires ring authority.');
   const ownerKeys = checkpointDirectory === undefined ? await createOwnerKeys({ directory, uid, log, now })
     : await createOwnerRing({ directory, checkpointDirectory, uid, now, admin: owners.admin ?? null,
-      siteGatekeepers: owners.siteGatekeepers ?? null });
+      siteGatekeepers: owners.siteGatekeepers ?? null, enrollment: owners.enrollment ?? null });
   const gate = createApprovalGate({ ownerKeys, now });
   const publishStarter = mirror === null || starterCheckout === null ? null
     : ({ commit, record }) => mirror.publishStarter({ checkout: starterCheckout, commit,

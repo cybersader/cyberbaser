@@ -17,13 +17,16 @@
 import http from 'node:http';
 import { lstat, readFile, unlink } from 'node:fs/promises';
 import net from 'node:net';
+import { canonicalJson, parseEnrollmentJson } from '../../../../packages/signed-intent/src/index.js';
 import { OwnerAlphaError, fail } from '../errors.js';
 import { qrSvg } from '../qr.js';
 import { READ_TIMEOUT_MS, readFrame, restrictSocket, validSocketPath } from './protocol.js';
 import { APPROVAL_PROBLEMS } from './owner-keys.js';
 import { BUNDLE_PUBLISH_CODES } from './bundle-publish.js';
 
-export const OWNER_OPERATIONS = Object.freeze(['status', 'challenge', 'keys', 'ring-view', 'ring-page', 'ring-update', 'ring-claim', 'admin-claim-open', 'admin-claim-close', 'site-certificate', 'enroll', 'change', 'publish-starter', 'publish-bundle']);
+const enrollmentOps = new Map([['enrollment-begin', 'begin'], ['enrollment-submit', 'submit'], ['enrollment-status', 'status'],
+  ['site1-pair-challenge', 'pairChallenge'], ['site1-pair', 'pair']]);
+export const OWNER_OPERATIONS = Object.freeze([...enrollmentOps.keys(), 'status', 'challenge', 'keys', 'ring-view', 'ring-page', 'ring-update', 'ring-claim', 'admin-claim-open', 'admin-claim-close', 'site-certificate', 'enroll', 'change', 'publish-starter', 'publish-bundle']);
 export const MAX_OWNER_REQUEST_BYTES = 16 * 1024;
 export const MAX_OWNER_RESPONSE_BYTES = 64 * 1024;
 const HASH = /^[0-9a-f]{64}$/u;
@@ -48,6 +51,10 @@ function parseOwnerRequest(text) {
   try { value = JSON.parse(text); } catch { return null; }
   if (!value || typeof value !== 'object' || Array.isArray(value) || value.v !== 1 || !OWNER_OPERATIONS.includes(value.op)) return null;
   const keys = Object.keys(value).sort().join(',');
+  if (enrollmentOps.has(value.op)) {
+    if (keys !== 'op,record,v') return null;
+    try { return parseEnrollmentJson(text); } catch { return null; }
+  }
   if (['status', 'challenge', 'keys'].includes(value.op)) return keys === 'op,v' ? value : null;
   if (value.op === 'ring-view') return keys === 'challenge,nonce,op,v' && typeof value.challenge === 'string' && NONCE.test(value.challenge)
     && (value.nonce === null || (typeof value.nonce === 'string' && NONCE.test(value.nonce))) ? value : null;
@@ -97,7 +104,10 @@ export async function startOwnerControl({ socketPath, ownerKeys, uid = process.g
       if (request === null) return reply({ ok: false, code: 'owner-invalid-request' });
       let result;
       try {
-        switch (request.op) {
+        if (enrollmentOps.has(request.op)) {
+          if (!ownerKeys.enrollment) throw new OwnerAlphaError('owner-unsupported', 'this publisher has no key ring');
+          result = await ownerKeys.enrollment[enrollmentOps.get(request.op)](request.record);
+        } else switch (request.op) {
           case 'status': result = await ownerKeys.status(); break;
           case 'challenge': result = await ownerKeys.challenge(); break;
           case 'keys': result = await ownerKeys.list(); break;
@@ -156,14 +166,14 @@ export async function startOwnerControl({ socketPath, ownerKeys, uid = process.g
 /** The node's side: one owner-control request. Never carries a credential. */
 export function ownerRequest({ socketPath, op, record, commit, challenge, nonce, head, offset, entry, history, mac, site,
   timeoutMs = op.startsWith('publish-') ? 120_000 : 20_000 }) {
-  const frame = op === 'enroll' || op === 'change' || op === 'admin-claim-open' || op === 'admin-claim-close' ? { v: 1, op, record }
+  const frame = enrollmentOps.has(op) || op === 'enroll' || op === 'change' || op === 'admin-claim-open' || op === 'admin-claim-close' ? { v: 1, op, record }
     : op === 'publish-starter' || op === 'publish-bundle' ? { v: 1, op, commit, record }
       : op === 'ring-view' ? { v: 1, op, challenge, nonce }
         : op === 'ring-page' ? { v: 1, op, head, offset }
           : op === 'ring-update' ? { v: 1, op, entry }
             : op === 'ring-claim' ? { v: 1, op, history, mac }
               : op === 'site-certificate' ? { v: 1, op, site } : { v: 1, op };
-  const text = JSON.stringify(frame);
+  const text = enrollmentOps.has(op) ? canonicalJson(frame) : JSON.stringify(frame);
   if (!OWNER_OPERATIONS.includes(op) || parseOwnerRequest(text) === null || Buffer.byteLength(text) >= MAX_OWNER_REQUEST_BYTES) {
     return Promise.reject(new OwnerAlphaError('owner-invalid-request', 'invalid owner request'));
   }
