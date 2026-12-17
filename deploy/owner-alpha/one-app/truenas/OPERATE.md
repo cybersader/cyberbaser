@@ -66,6 +66,7 @@ location / {
     if ($scheme != https) { return 403; }
     if ($ssl_server_name != admin.example.test) { return 421; }
     if ($http_host != admin.example.test) { return 421; }
+    if ($http_x_real_ip != "") { return 400; }
     allow 192.168.20.0/24;
     allow 100.100.100.10/32;
     deny all;
@@ -84,7 +85,7 @@ location / {
 }
 ```
 
-Verify `nginx -t` and the effective configuration: exactly one proxy location, no competing custom paths, request logging, HTTP exposure or inherited identity injection. If this NPM version cannot replace its location or enforce these controls, do not activate. Check valid private TLS, wrong SNI/Host rejection, access from outside the allowlist denied and no direct backend reach from the node.
+Verify `nginx -t` and the effective configuration: exactly one proxy location, no competing custom paths, request logging, HTTP exposure or inherited identity injection. If this NPM version cannot replace its location or enforce these controls, do not activate. Check valid private TLS, wrong SNI/Host rejection, access from outside the allowlist denied (including a request carrying a spoofed `X-Real-IP` header from outside the allowlist), and no direct backend reach from the node.
 
 5. Use the verified publisher container as above: `publisher enroll-status`, `publisher enroll-arm` once, then `publisher enroll-link` within the policy interval. Unlike Device Authorization there is no `enroll-window` step. Verify the profile fingerprint independently, save the Recovery kit and compare the plugin request before proceeding to the registration screen.
 6. In a private root terminal on the host, use the matching independently verified release executable, the host policy and key, and the full inspected publisher container ID: `cyberbaser publisher approve-registration <policy> <host-key> docker:<publisher-id> <16-hex-code>`. The host CLI uses local `docker exec -i` as `65533:65530` for the public grant and signed response only. **Never run the signing command inside a service.** Compare the server, genesis and device comparison directly with the plugin, then the separate registration code with the intended browser. Type `APPROVE` only on exact matches. Complete registration, the fresh assertion and confirmation in the browser. Return to **Pair and verify** and check **Manage server**. After interruption restart the ceremony, not genesis if already pinned.

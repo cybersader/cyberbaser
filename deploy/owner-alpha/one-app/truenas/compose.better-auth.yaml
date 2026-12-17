@@ -59,6 +59,8 @@ services:
       CYBERBASER_AUTH_INGRESS_GID: "65529"
       CYBERBASER_AUTH_PUBLIC_KEY: "${CYBERBASER_AUTH_PUBLIC_KEY:?pin the console read public key}"
       CYBERBASER_AUTH_EPOCH: "${CYBERBASER_AUTH_EPOCH:?provide an independent auth epoch}"
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,noexec,mode=1777,size=16m
     volumes:
       - {<<: *bind, source: "${CYBERBASER_DATA:-/mnt/personal/cyberbaser}/auth/policy.json", target: /etc/cyberbaser/auth-policy.json, read_only: true}
       - {<<: *bind, source: "${CYBERBASER_DATA:-/mnt/personal/cyberbaser}/auth/state", target: /var/lib/cyberbaser-auth}
