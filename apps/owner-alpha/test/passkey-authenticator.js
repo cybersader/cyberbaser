@@ -3,12 +3,11 @@ import { sign } from 'node:crypto';
 import { sha256 } from '../../../packages/signed-intent/src/index.js';
 import { b64, ec, origin, passkey, token } from './enrollment-fixture.js';
 
-export async function authenticator(principal) {
+export async function authenticator(principal, id = token(88)) {
   await import('reflect-metadata');
   const { isoCBOR } = await import('@simplewebauthn/server/helpers');
   const { x, y } = ec.publicKey.export({ format: 'jwk' });
   const cose = isoCBOR.encode(new Map([[1, 2], [3, -7], [-1, 1], [-2, Buffer.from(x, 'base64url')], [-3, Buffer.from(y, 'base64url')]]));
-  const id = token(88);
   const credential = { id, rawId: id, type: 'public-key', clientExtensionResults: {} };
   let counter = 0;
   const authData = (flags) => Buffer.concat([sha256(passkey.rpId), Buffer.from([flags, 0, 0, 0, ++counter])]);

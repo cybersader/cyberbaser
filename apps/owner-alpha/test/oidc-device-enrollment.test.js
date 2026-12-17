@@ -142,11 +142,70 @@ test('invalid signatures, keys, identity, times, MFA and duplicate claims fail b
     const f = await prepared(() => success(idToken));
     const pending = (await f.read('pending')).data.candidates[0];
     await expectRejected(verifyOidcDeviceToken({ policy: f.policy, pending, idToken, now: f.clock.at }));
-    await expectRejected(f.poll());
+    expect(await f.poll()).toEqual({ state: 'failed' });
     await expectRejected(f.poll());
     expect((await f.read('journal')).data.phase).toBe('armed');
     expect(await f.disk()).not.toContain(idToken);
   }
+}, 30000);
+
+test('start and poll redact provider outages and timeouts, burn the attempt and leave enrollment unpinned', async () => {
+  for (const failure of [() => new Response('secret-unavailable', { status: 503 }),
+    () => new Response('secret-auth', { status: 401 }), () => { throw new DOMException('secret-timeout', 'TimeoutError'); }]) {
+    const f = await fixture({ provider });
+    await f.gate.openWindow();
+    const { B } = await f.prepare();
+    const { C } = (await f.read('pending')).data.candidates[0];
+    f.enrollment.deviceFetch = failure;
+    expect(await f.gate.startDeviceFlow({ C, B })).toEqual({ state: 'failed' });
+    await expectRejected(f.gate.startDeviceFlow({ C, B }));
+    const pending = await prepared(failure);
+    expect(await pending.poll()).toEqual({ state: 'failed' });
+    await expectRejected(pending.poll());
+    for (const candidate of [f, pending]) {
+      expect((await candidate.read('journal')).data.phase).toBe('armed');
+      expect(await candidate.disk()).not.toContain('secret-');
+    }
+  }
+});
+
+test('plugin stops after a failed start or stale IdP session, even on reopen, without receiving any raw error or token', async () => {
+  let starts = 0, polls = 0;
+  const stale = await token({ auth_time: start / 1000 - 1 });
+  const f = await installation(provider, {
+    async fetchKeys(url) {
+      if (String(url) === provider.deviceAuthorizationEndpoint) {
+        if (++starts === 1) throw new Error('secret-start');
+        return challenge();
+      }
+      polls++;
+      return success(stale);
+    },
+    async setup(f, ticket) {
+      await admin(f, 'enroll-arm');
+      await admin(f, 'enroll-window');
+      return admin(f, 'enroll-link', undefined, { CYBERBASER_ENROLLMENT_TICKET: ticket });
+    },
+  });
+  const offline = await f.device();
+  expect(offline.review.state).toBe('failed');
+  expect(offline.review.flow).toBeUndefined();
+  const owner = await f.device();
+  f.clock.at += 2000;
+  expect(await owner.flow.pollDevice()).toEqual({ state: 'failed' });
+  for (const client of [offline, owner]) {
+    const before = client.fault.wire.length;
+    const resumed = (await client.restart()).enrollment;
+    expect((await resumed.inspect()).review.state).toBe('failed');
+    expect(await resumed.pollDevice()).toEqual({ state: 'failed' });
+    expect(client.fault.wire.length).toBe(before);
+    for (const text of [...client.fault.wire, ...f.logs, await f.disk()]) {
+      expect(text).not.toMatch(/secret-|auth_time|access_token|refresh_token|id_token/u);
+      expect(text).not.toContain(stale);
+    }
+  }
+  expect(polls).toBe(1);
+  expect((await f.read('journal')).data.phase).toBe('armed');
 }, 30000);
 
 test('one reservation across outbound I/O, no lock held, no winner after restart or expiration', async () => {
@@ -183,7 +242,7 @@ test('production endpoint, key, secret and transport restrictions; bounded per-p
   }
   for (const response of [Response.json({ error: 'x'.repeat(65537) }), Response.redirect(oidc.iss), new Response('{"a":1,"a":2}', { headers: { 'content-type': 'application/json' } })]) {
     const pending = await prepared(() => response);
-    await expectRejected(pending.poll());
+    expect(await pending.poll()).toEqual({ state: 'failed' });
     await expectRejected(pending.poll());
   }
   let at = start;

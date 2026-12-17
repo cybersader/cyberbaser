@@ -432,7 +432,7 @@ export const CONSOLE_CERT_MS = 30 * 86400_000;
 export function consoleHandoff(input, keyId, now) {
   const request = snapshot(input);
   requireValid(exact(request, ['kind', 'action', 'expiresAt', 'binding']) && request.kind === 'cyberbaser.console-request.v1'
-    && ['allow', 'revoke'].includes(request.action) && time(now) && time(request.expiresAt)
+    && ['allow', 'revoke', 'revoke-lost'].includes(request.action) && time(now) && time(request.expiresAt)
     && now < request.expiresAt && request.expiresAt <= now + HANDOFF_MS && plain(request.binding)
     && !Object.hasOwn(request.binding, 'keyId'), 'console request');
   const certificate = validateConsoleCertificate({ ...request.binding, keyId });

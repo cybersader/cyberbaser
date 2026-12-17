@@ -364,7 +364,9 @@ export function createAdminEnrollment({ checkpointDirectory, owner, uid, now, lo
     if (reserved.previous) return reserved.previous;
     const { flow } = reserved;
     try {
-      const { display, deviceCode, seconds } = await deviceRequest(reserved.policy, config.deviceFetch);
+      const issued = await deviceRequest(reserved.policy, config.deviceFetch).catch(() => null);
+      if (!issued) return { state: 'failed' };
+      const { display, deviceCode, seconds } = issued;
       return await withFlow(flow, async (item, { policy, at }, persist) => {
         check(cancellation === reserved.cancellation && same(policy, reserved.policy) && item.B === B && same(item.C, C));
         const expiresAt = Math.min(item.T.expiresAt, item.attempt.createdAt + Math.min(seconds, 300) * 1000);
@@ -401,7 +403,11 @@ export function createAdminEnrollment({ checkpointDirectory, owner, uid, now, lo
     const { policy, at, entry } = reserved;
     let keep = false;
     try {
-      const result = await deviceRequest(policy, config.deviceFetch, { at, deviceCode: entry.deviceCode, getKeys: () => getKeys(policy, at) });
+      // Only report provider failures, not a potentially committed decision
+      // interrupted during journal recovery. The reserved attempt stays spent.
+      const result = await deviceRequest(policy, config.deviceFetch, { at, deviceCode: entry.deviceCode,
+        getKeys: () => getKeys(policy, at) }).catch(() => null);
+      if (!result) return { state: 'failed' };
       return await withFlow(flow, async (item, state, persist) => {
         check(same(policy, state.policy) && item.B === B && same(item.C, C));
         if (entry !== devices.get(flow) || state.at >= entry.expiresAt) return { state: 'expired' };
@@ -418,6 +424,7 @@ export function createAdminEnrollment({ checkpointDirectory, owner, uid, now, lo
         forget(flow);
         let proof;
         try { proof = await verifyOidcDeviceToken({ policy, pending: item, now: state.at, ...result }); }
+        catch { return { state: 'failed' }; }
         finally { result.idToken = null; }
         await decide(item, state, Math.min(entry.expiresAt, proof.facts.notAfter));
         return { state: 'pinned' };

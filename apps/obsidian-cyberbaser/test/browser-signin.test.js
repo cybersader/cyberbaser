@@ -65,7 +65,7 @@ test('browser review rejects foreign or stale bindings and the production tap ga
 test('one tap signs only the exact reviewed operation, never submits an admin intent or a publish approval', async () => {
   const taps = new WeakSet();
   const { server, prepare, commands, pins } = await setup(createTapGate(event => taps.has(event)));
-  for (const action of ['allow', 'revoke']) {
+  for (const action of ['allow', 'revoke', 'revoke-lost']) {
     const ticket = await prepare({}, action);
     expect(Object.isFrozen(ticket.certificate.head)).toBe(true);
     const tap = {};
@@ -75,8 +75,21 @@ test('one tap signs only the exact reviewed operation, never submits an admin in
     expect(Object.keys(signed).sort()).toEqual(['action', 'certificate', 'kind', 'signature']);
     expect(signed.certificate).toEqual(ticket.certificate);
     expect((await verifyConsoleCertificate({ ...pins, ...signed })).ok).toBe(action === 'allow');
-    expect((await verifyConsoleRevocation({ ...pins, ...signed })).ok).toBe(action === 'revoke');
+    expect((await verifyConsoleRevocation({ ...pins, ...signed })).ok).toBe(action !== 'allow');
     await expectRejected(server.confirmBrowserSignIn(await prepare(), tap), { reason: 'tap-required' });
   }
   expect([...new Set(commands)].sort()).toEqual(['readOwnerRing', 'readOwnerRingPage', 'readServerAdmin']);
+});
+
+test('lost passkey review pins the exact target and requires a trusted tap and unchanged head', async () => {
+  const { server, prepare, entries } = await setup();
+  const credentialIdHash = '1'.repeat(64);
+  const review = () => prepare({ credentialIdHash }, 'revoke-lost');
+  const ticket = await review();
+  expect(ticket.action).toBe('revoke-lost');
+  expect(ticket.certificate).toMatchObject({ credentialIdHash, origin, rpId: passkey.rpId });
+  await expectRejected(prepare({ credentialIdHash: 'invalid' }, 'revoke-lost'));
+  await expectRejected(server.confirmBrowserSignIn(await review(), { isTrusted: true, type: 'click' }), { reason: 'tap-required' });
+  entries.push(await entry(device, 'add-device', { device: other.record }, entries[0]));
+  await expectRejected(server.confirmBrowserSignIn(ticket, new Event('click')));
 });

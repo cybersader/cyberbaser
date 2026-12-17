@@ -7,7 +7,7 @@ import { device, origin } from './enrollment-fixture.js';
 
 async function pluginTab(browser, f) {
   const bundle = await Bun.build({ target: 'browser', format: 'esm', entrypoints: [
-    'test/browser-signin-fixture.js', 'src/manage-server.js',
+    'test/browser-signin-fixture.js', 'src/manage-server.js', 'src/setup-sheet.js',
   ].map(name => new URL('../../obsidian-cyberbaser/' + name, import.meta.url).pathname),
   plugins: [{ name: 'obsidian-dom', setup(build) {
     build.onResolve({ filter: /^obsidian$/ }, () => ({ path: 'obsidian', namespace: 'shim' }));
@@ -76,9 +76,15 @@ export async function exerciseBrowser(f, app) {
     const plugin = await pluginTab(browser, f);
     const click = (tab, name) => tab.getByRole('button', { name, exact: true }).click();
     const request = page.getByLabel('Browser request');
-    for (const revoke of [false, true]) {
+    for (const mode of ['create', 'revoke', 'create', 'lost']) {
+      const revoke = mode !== 'create';
+      const lost = mode === 'lost';
       await page.goto(origin + '/browser');
-      await click(page, revoke ? 'Revoke browser sign-in' : 'Create a passkey');
+      if (lost) {
+        await cdp.send('WebAuthn.disable');
+        await click(page, 'Revoke lost passkey');
+        await page.getByRole('button', { name: /^[a-f0-9]{64}$/ }).click();
+      } else await click(page, revoke ? 'Revoke browser sign-in' : 'Create a passkey');
       await request.waitFor();
       await click(plugin, 'Browser sign-in');
       const review = async () => {
@@ -88,7 +94,8 @@ export async function exerciseBrowser(f, app) {
         expect(await plugin.locator('strong').textContent()).toBe(await page.locator('strong').textContent());
       };
       await review();
-      const action = revoke ? 'Revoke browser sign-in' : 'Allow browser sign-in';
+      if (lost) await plugin.getByText(/Revokes this lost or stolen browser passkey permanently without needing the device/).waitFor();
+      const action = lost ? 'Revoke lost passkey' : revoke ? 'Revoke browser sign-in' : 'Allow browser sign-in';
       if (!revoke) {
         await plugin.getByRole('button', { name: action }).evaluate(button => button.click());
         await plugin.getByRole('status').waitFor();
@@ -108,5 +115,27 @@ export async function exerciseBrowser(f, app) {
       }
     }
     expect((await app.request('console')).status).toBe(403);
+    await exerciseFailedEnrollment(plugin);
   } finally { await browser.close(); }
+}
+
+// Exercise the real retry sheet with a simulated terminal publisher response.
+async function exerciseFailedEnrollment(plugin) {
+  await plugin.clock.install();
+  await plugin.evaluate(async () => {
+    const { EnrollmentSheet } = await import('/setup-sheet.js');
+    const review = { flow: 'fixture', intervalSeconds: 2, expiresAt: Date.now() + 180000, retryAt: Date.now() + 300000 };
+    window.polls = 0;
+    const enrollment = { async pollDevice() { window.polls++; return { state: 'failed' }; } };
+    const sheet = new EnrollmentSheet({ controller: { enrollment } }, { pending: true, canSubmit: true, review });
+    sheet.modalEl = { addClass() {} };
+    sheet.onOpen();
+  });
+  await plugin.clock.fastForward(2100);
+  await plugin.getByText(/Sign-in failed.*sign in fresh at your identity provider/).waitFor();
+  const retry = plugin.getByRole('button', { name: 'Retry request' });
+  expect(await retry.isDisabled()).toBe(true);
+  await plugin.clock.fastForward(300000);
+  expect(await retry.isEnabled()).toBe(true);
+  expect(await plugin.evaluate(() => window.polls)).toBe(1);
 }

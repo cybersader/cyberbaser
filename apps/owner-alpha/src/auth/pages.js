@@ -26,16 +26,38 @@ function add(tag, text, parent = main) {
 }
 async function manage(mode) {
   let options = await post(mode);
+  if (mode === 'targets') {
+    main.replaceChildren();
+    add('h1', 'Revoke lost passkey');
+    if (!options.length) {
+      add('p', 'No passkeys to revoke.');
+      add('a', 'Back to sign-in').href = '/login';
+      return;
+    }
+    add('p', 'Select the lost or stolen passkey by creation time and credential ID (SHA-256). Nothing changes until you sign the request in the plugin and finish here.');
+    for (const { credentialIdHash, createdAt } of options) {
+      const row = add('p', 'Created ' + new Date(createdAt).toLocaleString() + ' ');
+      const choose = add('button', '', row);
+      for (const part of credentialIdHash.match(/.{1,16}/g)) { choose.append(part); add('wbr', '', choose); }
+      choose.onclick = async () => {
+        for (const button of main.querySelectorAll('button')) button.disabled = true;
+        try { review(await post('lost', { credentialIdHash })); } catch { stop(); }
+      };
+    }
+    return;
+  }
   if (mode === 'create') {
     const publicKey = PublicKeyCredential.parseCreationOptionsFromJSON(options);
     const registration = (await navigator.credentials.create({ publicKey })).toJSON();
     options = await post('attest', { registration });
   }
-  const { request, comparison, csrf } = await post('prove', { authentication: await authenticate(options) });
+  review(await post('prove', { authentication: await authenticate(options) }));
+}
+function review({ request, comparison, csrf }) {
   main.dataset.certify = csrf;
   main.replaceChildren();
-  const revoke = request.action === 'revoke';
-  add('h1', revoke ? 'Revoke browser sign-in' : 'Allow browser sign-in');
+  const revoke = request.action !== 'allow';
+  add('h1', request.action === 'revoke-lost' ? 'Revoke lost passkey' : revoke ? 'Revoke browser sign-in' : 'Allow browser sign-in');
   add('p', 'In your plugin, open Manage server, then Browser sign-in. Only approve your own request. Compare this code before signing:');
   add('strong', comparison.match(/.{4}/g).join(' '));
   const facts = add('dl', '');
@@ -129,7 +151,8 @@ export function page(policy, state, action, message) {
 ${state.initial ? '<button disabled data-action="initial">Use the passkey just created</button>' : ''}
 <button disabled data-action="create">Create a passkey</button>
 <button disabled data-action="existing">Renew an existing passkey</button>
-<button disabled data-action="revoke">Revoke browser sign-in</button>`
+<button disabled data-action="revoke">Revoke browser sign-in</button>
+<button disabled data-action="targets">Revoke lost passkey</button>`
     : action ? `<button disabled data-action="${action}">${labels[action]}</button>` : '';
   const attributes = Object.entries(csrf).map(([name, token]) => `data-${name}="${token}"`).join(' ');
   return `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">

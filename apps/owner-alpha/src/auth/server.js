@@ -128,7 +128,7 @@ export function createAuthHandler({ policy: input, publisherSocket, publisher = 
         if (route === 'browser' && store) {
           const initial = active(state) && state.initial;
           if (initial) discard(key);
-          const actions = ['create', 'existing', 'revoke', 'attest', 'prove'];
+          const actions = ['create', 'existing', 'revoke', 'attest', 'prove', 'targets', 'lost'];
           if (initial) actions.push('initial');
           return html(save(pre, initial ? { initial, expires: state.expires } : {}, actions), 'browser',
             'Only your Site 1 administrator device can allow or revoke read-only browser sign-in.');
@@ -159,7 +159,7 @@ export function createAuthHandler({ policy: input, publisherSocket, publisher = 
       try {
         const data = await body(req);
         check(active(state) && sessions.get(key) === state);
-        const fields = { attest: ['registration'], prove: ['authentication'], certify: ['reply'], review: ['ref', 'B'],
+        const fields = { lost: ['credentialIdHash'], attest: ['registration'], prove: ['authentication'], certify: ['reply'], review: ['ref', 'B'],
           assertion: ['registration'], finish: ['authentication'], signin: ['authentication'] };
         check(exact(data, fields[route] ?? []));
         if (route === 'review') {
@@ -198,8 +198,17 @@ export function createAuthHandler({ policy: input, publisherSocket, publisher = 
           state.browser = result.state;
           return json(result.publicKey);
         }
-        if (route === 'prove') {
-          const { request, grant } = await store.browserProof(state.browser, data.authentication);
+        if (route === 'targets') {
+          check(!state.browser);
+          const targets = await store.browserTargets();
+          state.browser = { mode: 'lost', targets };
+          return json(targets);
+        }
+        if (route === 'prove' || route === 'lost') {
+          if (route === 'lost') check(state.browser?.mode === 'lost'
+            && state.browser.targets.some(item => item.credentialIdHash === data.credentialIdHash));
+          const { request, grant } = route === 'lost' ? await store.browserLost(data.credentialIdHash)
+            : await store.browserProof(state.browser, data.authentication);
           check(active(state) && sessions.get(key) === state);
           discard(key);
           const next = save(pre, { grant, expires: request.expiresAt }, ['certify']);

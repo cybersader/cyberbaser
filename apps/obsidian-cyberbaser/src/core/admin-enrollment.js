@@ -47,7 +47,9 @@ export async function submitCandidate(client, pending, ringKey, now) {
     return profile.kind === 'oidc-device' ? { ...common, C } : { ...common, url: `${profile.origin}/#ref=${ref}&b=${B}` };
   });
   if (profile.kind !== 'oidc-device') return result;
-  return { ...result, ...await startDeviceAuthorization(client, { ...pending, review: result }, now) };
+  // The provider code may expire earlier than the publisher's candidate.
+  // A burned attempt cannot be retried until that candidate expires.
+  return { ...result, retryAt: result.expiresAt, ...await startDeviceAuthorization(client, { ...pending, review: result }, now) };
 }
 
 export function startDeviceAuthorization(client, pending, now = Date.now) {
@@ -56,6 +58,7 @@ export function startDeviceAuthorization(client, pending, now = Date.now) {
   return client.enrollment(pending, async (ask, clientEndpointId) => {
     check(C.clientEndpointId === clientEndpointId);
     const reply = await ask({ op: 'device-start', C, B });
+    if (Object.keys(reply).join(',') === 'state' && reply.state === 'failed') return { state: 'failed' };
     check(Object.keys(reply).sort().join(',') === 'body,signature');
     const verified = await verifyDeviceChallenge({ ...profile, body: reply.body, signature: reply.signature, D: C.digest, B, now: now() });
     check(verified.ok && verified.body.expiresAt <= expiresAt);
@@ -72,7 +75,7 @@ export function pollDeviceAuthorization(client, pending) {
   return client.enrollment(pending, async (ask, clientEndpointId) => {
     check(C.clientEndpointId === clientEndpointId && C.nodeId === profile.nodeId);
     const result = await ask({ op: 'device-poll', C, B, flow });
-    check(Object.keys(result).join(',') === 'state' && ['pending', 'slow-down', 'pinned', 'expired', 'denied'].includes(result.state));
+    check(Object.keys(result).join(',') === 'state' && ['pending', 'slow-down', 'pinned', 'expired', 'denied', 'failed'].includes(result.state));
     return result;
   });
 }

@@ -375,7 +375,10 @@ export class EnrollmentSheet extends SetupSheet {
     const current = () => this.visible && this.state === 'pending' && this.pollGeneration === generation;
     let approvalReported = false;
     this.contentEl.createEl('p', { text: this.info.origin });
-    if (review) {
+    const failed = review?.state === 'failed';
+    if (failed) {
+      this.contentEl.createEl('p', { text: 'Sign-in failed. You may need to sign in fresh at your identity provider instead of reusing an existing session.' });
+    } else if (review) {
       this.contentEl.createEl('p', { text: review.flow ? `Device: ${review.deviceLabel}. Request identifier:`
         : `Device: ${review.deviceLabel}. Compare these values before approving:` });
       this.contentEl.createEl('strong', { text: review.display });
@@ -395,6 +398,7 @@ export class EnrollmentSheet extends SetupSheet {
         const state = review.flow ? (await this.enrollment.pollDevice().catch(() => null))?.state
           : await this.enrollment.status().catch(() => false) ? 'pinned' : 'pending';
         if (!current()) return;
+        if (state === 'failed') return this.compare({ ...review, state });
         if (state === 'pinned') {
           approvalReported = true;
           this.message.setText('Pair now to verify approval for this device.');
@@ -407,12 +411,15 @@ export class EnrollmentSheet extends SetupSheet {
       };
       this.timer = setTimeout(poll, delay);
     }
-    this.contentEl.createEl('p', { text: 'After approval, pair this device. If interrupted, retry with the same saved keys, even after the request expires.' });
+    if (!failed) this.contentEl.createEl('p', { text: 'After approval, pair this device. If interrupted, retry with the same saved keys, even after the request expires.' });
     const actions = this.buttons();
     this.action(actions, 'Pair and verify', async (tap) => {
       // A real tap may arrive before the next scheduled exchange. Poll once,
       // then try the independent ring path even if the pin reply was lost.
-      if (review?.flow && !approvalReported && Date.now() < review.expiresAt) await this.enrollment.pollDevice().catch(() => null);
+      if (!failed && review?.flow && !approvalReported && Date.now() < review.expiresAt) {
+        const result = await this.enrollment.pollDevice().catch(() => null);
+        if (result?.state === 'failed') return this.compare({ ...review, state: 'failed' });
+      }
       try { await this.enrollment.pair(tap, this.info.member ? { ref: this.info.ref, deviceLabel: this.deviceName } : null); }
       catch (error) {
         const current = await this.enrollment.inspect().catch(() => null);
@@ -425,8 +432,20 @@ export class EnrollmentSheet extends SetupSheet {
       this.plugin.serverAdminProbe = null;
       this.page('Administrator device verified');
       this.action(this.buttons(), 'Manage server', () => this.plugin.openManageServer(), true);
-    }, true);
-    if (this.info.canSubmit && (!review || review.flow || Date.now() >= review.expiresAt)) this.action(actions, 'Retry request', async (tap) => this.compare(await this.enrollment.resubmit(tap)));
+    }, !failed);
+    if (this.info.canSubmit && (!review || failed || review.flow || Date.now() >= review.expiresAt)) {
+      const retry = this.action(actions, 'Retry request', async tap => this.compare(await this.enrollment.resubmit(tap)), failed);
+      if (failed) {
+        const retryAt = review.retryAt ?? review.expiresAt;
+        const wait = retryAt - Date.now();
+        const ready = () => { this.message.setText('Retry with your saved keys.'); retry.disabled = false; };
+        if (wait > 0) {
+          this.message.setText(`Retry with your saved keys after ${new Date(retryAt).toLocaleTimeString()}.`);
+          retry.disabled = true;
+          this.timer = setTimeout(ready, wait);
+        } else ready();
+      }
+    }
     this.dismiss(actions);
   }
   showError(error) {

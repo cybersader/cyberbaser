@@ -79,6 +79,7 @@ function checkAssertion(response, principal) {
     && (response.response.userHandle == null || response.response.userHandle === principal));
 }
 
+const credentialHash = id => sha256Hex(fromB64url(id, 1, 1023));
 const idle = 15 * 60_000;
 const absolute = 8 * 3600_000;
 // Single-process under the auth UID. The HTTP handoff can never supply a
@@ -119,17 +120,23 @@ export async function createPasskeyStore({ policy: input, directory, secret, aut
     await (await getMigrations(options)).runMigrations();
     db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS unique_credential ON passkey(credentialID);
       CREATE TABLE IF NOT EXISTS certified (digest TEXT PRIMARY KEY, principal TEXT UNIQUE NOT NULL,
-        credential TEXT UNIQUE NOT NULL, certificate TEXT NOT NULL, signature TEXT NOT NULL, revoked INTEGER NOT NULL)`);
+        credential TEXT UNIQUE NOT NULL, certificate TEXT NOT NULL, signature TEXT NOT NULL, revoked INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS revoked_provisional (credentialIdHash TEXT PRIMARY KEY)`);
     ({ api } = betterAuth(options));
   } catch (error) { db.close(); throw error; }
   let revocations = 0;
   const grants = new Map();
   const nonces = new Map();
+  const provisionals = new Map();
   const logins = new WeakSet();
   const handoffs = new WeakSet();
   function prune(book) {
     for (const [key, item] of book) if (now() >= item.expires) book.delete(key);
     check(book.size < 128);
+  }
+  function checkNotRevoked(id) {
+    check(!db.query('SELECT 1 FROM certified WHERE credential=? AND revoked=1').get(id)
+      && !db.query('SELECT 1 FROM revoked_provisional WHERE credentialIdHash=?').get(credentialHash(id)));
   }
   function lookup(digest) {
     const row = db.query(`SELECT c.*, p.publicKey, p.counter FROM certified c JOIN passkey p ON c.credential=p.credentialID
@@ -137,7 +144,7 @@ export async function createPasskeyStore({ policy: input, directory, secret, aut
     check(row);
     const certificate = parseUniqueJson(row.certificate);
     check(certificate.principal === row.principal && certificate.authEpoch === authEpoch && certificate.expiresAt > now()
-      && certificate.credentialIdHash === sha256Hex(fromB64url(row.credential, 1, 1023))
+      && certificate.credentialIdHash === credentialHash(row.credential)
       && certificate.cosePublicKeyHash === sha256Hex(Buffer.from(row.publicKey, 'base64')));
     return { certificate, certificateSignature: row.signature };
   }
@@ -154,10 +161,11 @@ export async function createPasskeyStore({ policy: input, directory, secret, aut
     const ring = await readRing();
     check(fromB64url(id, 1, 1023) && fromB64url(publicKey, 1, 4096) && fromB64url(principal, 32)
       && expiresAt > now() && ring.devices.some((device) => device.keyId === keyId));
+    checkNotRevoked(id);
     prune(grants);
     const challenge = random();
     const certificate = { ...pins, head: ring.head, keyId, principal, scope: 'console-read', challenge, expiresAt,
-      credentialIdHash: sha256Hex(fromB64url(id, 1, 1023)), cosePublicKeyHash: sha256Hex(fromB64url(publicKey, 1, 4096)) };
+      credentialIdHash: credentialHash(id), cosePublicKeyHash: sha256Hex(fromB64url(publicKey, 1, 4096)) };
     const assertion = { challenge: random(), rpId, userVerification: 'required', allowCredentials: [{ id, type: 'public-key' }] };
     grants.set(challenge, { expected: canonicalJson(certificate), id, publicKey, revocations,
       challenge: assertion.challenge, expires: now() + 60_000 });
@@ -190,6 +198,7 @@ export async function createPasskeyStore({ policy: input, directory, secret, aut
     const { id, publicKey, info } = grant;
     const key = fromB64url(publicKey, 1, 4096);
     db.transaction(() => {
+      checkNotRevoked(id);
       const at = new Date(now()).toISOString();
       db.query('INSERT OR IGNORE INTO user(id,name,email,emailVerified,createdAt,updatedAt) VALUES(?,?,?,0,?,?)')
         .run(principal, principal, principal + '@local.invalid', at, at);
@@ -200,9 +209,10 @@ export async function createPasskeyStore({ policy: input, directory, secret, aut
         .run(info.newCounter, id, grant.priorCounter, principal, key.toString('base64')).changes === 1);
       db.query('DELETE FROM session WHERE userId=?').run(principal);
       db.query(`INSERT INTO certified VALUES(?,?,?,?,?,0) ON CONFLICT(credential) DO UPDATE SET
-        digest=excluded.digest, certificate=excluded.certificate, signature=excluded.signature, revoked=0`)
+        digest=excluded.digest, certificate=excluded.certificate, signature=excluded.signature WHERE certified.revoked=0`)
         .run(admitted.digest, principal, id, grant.expected, signature);
     })();
+    provisionals.delete(admitted.certificate.credentialIdHash);
     return admitted.digest;
   }
 
@@ -219,11 +229,24 @@ export async function createPasskeyStore({ policy: input, directory, secret, aut
     const credential = await verifyRegistration(registration, registration.id, origin, rpId, challenge);
     return { id: credential.id, principal, publicKey: Buffer.from(credential.publicKey).toString('base64url'), counter: credential.counter };
   }
+  // Only verified provisional credentials are selectable. Keep just their
+  // binding until expiry, never a second copy of the raw key or assertion.
+  function rememberProvisional({ id, publicKey, principal }) {
+    checkNotRevoked(id);
+    if (db.query('SELECT 1 FROM certified WHERE credential=?').get(id)) return;
+    const hash = credentialHash(id);
+    const at = now();
+    prune(provisionals);
+    const createdAt = provisionals.get(hash)?.createdAt ?? new Date(at).toISOString();
+    provisionals.set(hash, { principal, cosePublicKeyHash: sha256Hex(fromB64url(publicKey, 1, 4096)),
+      createdAt, expires: at + HANDOFF_MS, digest: null });
+  }
   async function bootstrapCredential({ G, registration, authentication }) {
     const challenge = await creationChallenge({ grantHash: await grantHash(G), D: G.D, B: G.B, flow: G.flow });
     const credential = await provisional(registration, G.userHandle, challenge);
     // Called only after publisher approval of this exact evidence.
     credential.counter = fromB64url(authentication.response.authenticatorData, 37, 4096).readUInt32BE(33);
+    rememberProvisional(credential);
     return credential;
   }
   async function browserOptions(mode, initial) {
@@ -238,6 +261,7 @@ export async function createPasskeyStore({ policy: input, directory, secret, aut
     }
     if (mode === 'initial') {
       check(initial);
+      checkNotRevoked(initial.id);
       state.credential = initial;
     } else check(mode === 'existing' || mode === 'revoke');
     return assertionOptions(state);
@@ -260,17 +284,50 @@ export async function createPasskeyStore({ policy: input, directory, secret, aut
     const row = db.query(`SELECT c.digest, c.principal, p.publicKey FROM certified c JOIN passkey p ON p.credentialID=c.credential
       AND p.userId=c.principal WHERE c.credential=? AND c.revoked=0`).get(id);
     check(state.credential || row);
+    checkNotRevoked(id);
     const credential = state.credential ?? { id, principal: row.principal, publicKey: Buffer.from(row.publicKey, 'base64').toString('base64url') };
     const proof = await possession({ ...credential, challenge: state.challenge }, authentication);
     const ring = await browserRing();
     const at = now();
     check(state.head === ring.head.hash && state.expires > at && state.revocations === revocations);
+    if (!row) rememberProvisional(credential);
     const action = state.mode === 'revoke' ? 'revoke' : 'allow';
     const binding = { ...pins, head: ring.head, principal: credential.principal, scope: 'console-read', challenge: random(),
-      expiresAt: at + (action === 'allow' ? CONSOLE_CERT_MS : HANDOFF_MS), credentialIdHash: sha256Hex(fromB64url(id, 1, 1023)),
+      expiresAt: at + (action === 'allow' ? CONSOLE_CERT_MS : HANDOFF_MS), credentialIdHash: credentialHash(id),
       cosePublicKeyHash: sha256Hex(fromB64url(credential.publicKey, 1, 4096)) };
     const request = { kind: 'cyberbaser.console-request.v1', action, binding, expiresAt: at + HANDOFF_MS };
-    const grant = parseUniqueJson(canonicalJson({ ...credential, ...proof, request, revocations, digest: row?.digest ?? null }));
+    return handoff(request, { ...credential, ...proof, digest: row?.digest ?? null });
+  }
+  function targets() {
+    const all = new Map();
+    for (const [hash, item] of provisionals) {
+      if (now() < item.expires) all.set(hash, item);
+      else provisionals.delete(hash);
+    }
+    // Include expired and old-head certificates: they too could be renewed.
+    for (const row of db.query(`SELECT c.digest,c.credential,c.principal,p.createdAt,p.publicKey FROM certified c
+      JOIN passkey p ON c.credential=p.credentialID AND c.principal=p.userId WHERE c.revoked=0`).all()) {
+      all.set(credentialHash(row.credential), { digest: row.digest, principal: row.principal, createdAt: row.createdAt,
+        cosePublicKeyHash: sha256Hex(Buffer.from(row.publicKey, 'base64')) });
+    }
+    return all;
+  }
+  async function browserTargets() {
+    await browserRing();
+    return Array.from(targets(), ([credentialIdHash, { createdAt }]) => ({ credentialIdHash, createdAt }));
+  }
+  async function browserLost(credentialIdHash) {
+    const ring = await browserRing();
+    const target = targets().get(credentialIdHash);
+    check(target);
+    const { digest, principal, cosePublicKeyHash } = target;
+    const expiresAt = target.expires ?? now() + HANDOFF_MS;
+    const binding = { ...pins, head: ring.head, principal, scope: 'console-read', challenge: random(), expiresAt,
+      credentialIdHash, cosePublicKeyHash };
+    return handoff({ kind: 'cyberbaser.console-request.v1', action: 'revoke-lost', binding, expiresAt }, { digest });
+  }
+  function handoff(request, data) {
+    const grant = parseUniqueJson(canonicalJson({ ...data, request, revocations }));
     handoffs.add(grant);
     return { request, grant };
   }
@@ -284,14 +341,18 @@ export async function createPasskeyStore({ policy: input, directory, secret, aut
     const verify = reply.action === 'allow' ? verifyConsoleCertificate : verifyConsoleRevocation;
     const admitted = await verify({ ...pins, certificate, signature, ring, now: now() });
     check(admitted.ok && grant.revocations === revocations && grant.request.expiresAt > now());
+    // Revocation never enters the write path that creates a certificate.
+    if (reply.action !== 'allow') {
+      const target = targets().get(certificate.credentialIdHash);
+      check(target && target.digest === grant.digest && target.principal === certificate.principal
+        && target.cosePublicKeyHash === certificate.cosePublicKeyHash);
+      return revoke(grant.digest, certificate.credentialIdHash);
+    }
     // A renewal or removal while the plugin was showing the request wins,
     // including for synchronized authenticators whose counter stays at zero.
     const current = db.query('SELECT digest FROM certified WHERE credential=? AND revoked=0').get(grant.id);
     check((current?.digest ?? null) === grant.digest);
-    if (reply.action === 'revoke') {
-      check(grant.digest);
-      revoke(grant.digest);
-    } else persist({ ...grant, expected }, admitted, signature);
+    persist({ ...grant, expected }, admitted, signature);
   }
   async function beginLogin() {
     const ring = await readRing();
@@ -369,16 +430,24 @@ export async function createPasskeyStore({ policy: input, directory, secret, aut
       return result;
     };
   }
-  function revoke(digest) {
-    revocations++;
-    grants.clear();
+  function revoke(digest, provisionalHash) {
     db.transaction(() => {
-      db.query('UPDATE certified SET revoked=1 WHERE digest=?').run(digest);
+      if (digest === null) {
+        // A provisional credential has no account or sessions yet.
+        check(provisionals.has(provisionalHash));
+        db.query('INSERT INTO revoked_provisional VALUES(?)').run(provisionalHash);
+        return;
+      }
+      check(db.query('UPDATE certified SET revoked=1 WHERE digest=? AND revoked=0').run(digest).changes === 1);
       db.query('DELETE FROM session WHERE userId=(SELECT principal FROM certified WHERE digest=?)').run(digest);
     })();
+    revocations++;
+    grants.clear();
+    provisionals.clear();
+    nonces.clear();
   }
   return Object.freeze({ bootstrapCredential, browserOptions, browserAttest, browserProof: serial(browserProof), browserFinish: serial(browserFinish),
-    certificationOptions, certify: serial(certify), beginLogin, login: serial(login), issueRead, access,
+    browserTargets, browserLost, certificationOptions, certify: serial(certify), beginLogin, login: serial(login), issueRead, access,
     logout(token) { db.query('DELETE FROM session WHERE token=?').run(hmac(token)); },
-    revoke, close: () => db.close() });
+    revoke: digest => revoke(digest), close: () => db.close() });
 }

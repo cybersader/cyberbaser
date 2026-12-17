@@ -103,7 +103,7 @@ export class ManageServerModal extends Modal {
     const help = contentEl.createEl('p');
     help.appendText('Open ');
     help.createEl('a', { text: `${origin}/browser`, href: `${origin}/browser` });
-    help.appendText(' and verify your passkey. Paste the request here to allow or revoke read-only sign-in.');
+    help.appendText(' and verify your passkey, or choose Revoke lost passkey and select its fingerprint without the device. Paste the browser request here.');
     const input = contentEl.createEl('textarea', { cls: 'cyberbaser-code', attr: { rows: '4', maxlength: '8192',
       autocomplete: 'off', spellcheck: 'false', 'aria-label': 'Browser request' } });
     const actions = contentEl.createDiv({ cls: 'cyberbaser-actions' });
@@ -112,11 +112,13 @@ export class ManageServerModal extends Modal {
       if (!input.isConnected) return;
       const cert = ticket.certificate;
       const allow = ticket.action === 'allow';
-      const title = allow ? 'Allow browser sign-in' : 'Revoke browser sign-in';
+      const lost = ticket.action === 'revoke-lost';
+      const title = allow ? 'Allow browser sign-in' : lost ? 'Revoke lost passkey' : 'Revoke browser sign-in';
       contentEl.empty();
       this.setTitle?.(title);
       contentEl.createEl('p', { text: allow ? 'Read-only status only — cannot publish or change sites.'
-        : 'This passkey will no longer sign in. Its open sessions will close immediately.' });
+        : lost ? 'Revokes this lost or stolen browser passkey permanently without needing the device. Its open sessions will close immediately.'
+        : 'This permanently revokes the passkey and closes its open sessions immediately.' });
       contentEl.createEl('p', { text: 'Only continue if this code matches your own browser request.' });
       contentEl.createEl('strong', { text: ticket.comparison });
       const facts = contentEl.createEl('dl', { cls: 'cyberbaser-facts' });

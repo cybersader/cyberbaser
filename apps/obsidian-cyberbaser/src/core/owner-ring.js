@@ -254,7 +254,17 @@ export function createOwnerRingClient({ backend, scope, request, tapGate, enroll
       check(record.enrollment.genesis && !await pairingStore.load());
       return authorize(tap).withKey(record, 'submit your administrator request', saveRetry(record), (key) => submit(record, key));
     }),
-    pollDevice: serial(async () => pollDeviceAuthorization(enrollmentClient, (await pending()).enrollment)),
+    pollDevice: serial(async () => {
+      const record = await pending();
+      const { enrollment } = record;
+      if (enrollment.review?.state === 'failed') return { state: 'failed' };
+      const result = await pollDeviceAuthorization(enrollmentClient, enrollment);
+      if (result.state === 'failed') {
+        // Do not resume a burned exchange when the sheet is reopened.
+        await save({ ...record, enrollment: { ...enrollment, review: { ...enrollment.review, state: 'failed' } } });
+      }
+      return result;
+    }),
     status: serial(async () => enrollmentStatus(enrollmentClient, (await pending()).enrollment)),
     pair: serial(async (tap, member = null) => {
       const provider = authorize(tap);

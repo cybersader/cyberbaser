@@ -100,6 +100,12 @@ test('device authorization displays only the pinned publisher response for the e
   const wrong = await crypto.subtle.generateKey('Ed25519', true, ['sign', 'verify']);
   response = { body, signature: await signDeviceChallenge(wrong.privateKey, body) };
   await expectRejected(start());
+  response = { state: 'failed' };
+  expect(await start()).toEqual(response);
+  expect(await pollDeviceAuthorization(client, pending)).toEqual(response);
+  response = { state: 'failed', error: 'provider details' };
+  await expectRejected(start());
+  await expectRejected(pollDeviceAuthorization(client, pending));
   response = { state: 'pinned', grants: ['publish'] };
   await expectRejected(pollDeviceAuthorization(client, pending));
 });

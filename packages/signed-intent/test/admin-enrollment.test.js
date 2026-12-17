@@ -305,6 +305,8 @@ test('browser handoff fixes the lease, excludes supplied signer IDs and separate
   }
   expect(() => wire.consoleHandoff(request, keyId, request.expiresAt)).toThrow();
   const revoke = wire.consoleHandoff({ ...request, action: 'revoke', binding: { ...fields, expiresAt: request.expiresAt } }, keyId, now);
+  expect(wire.consoleHandoff({ ...request, action: 'revoke-lost', binding: { ...fields, expiresAt: request.expiresAt } }, keyId, now)).toEqual(revoke);
+  expect(() => wire.consoleHandoff({ ...request, action: 'revoke-lost' }, keyId, now)).toThrow();
   const signed = { ...certPins, certificate: revoke, signature: await wire.signConsoleRevocation(device.cryptoKey, revoke) };
   expect((await wire.verifyConsoleRevocation(signed)).ok).toBe(true);
   expect((await wire.verifyConsoleCertificate(signed)).ok).toBe(false);
