@@ -6,7 +6,7 @@ import path from 'node:path';
 import { canonicalJson, ed25519FromSeed, ed25519PublicKeyObject, fromB64url, signStatement } from '../../../../packages/signed-intent/src/index.js';
 import { validEd25519Signature } from '../../../../packages/signed-intent/src/ring.js';
 import { ENROLLMENT_DOMAINS, admitSite1PairRequest, enrollmentBinding, enrollmentDigest, enrollmentFrame,
-  parseEnrollmentJson, parseUniqueJson, site1PairReceiptBody, verifyEnrollmentGenesis, verifyEnrollmentProofs } from '../../../../packages/signed-intent/src/admin-enrollment.js';
+  parseEnrollmentJson, parseUniqueJson, registrationCode, site1PairReceiptBody, verifyEnrollmentGenesis, verifyEnrollmentProofs } from '../../../../packages/signed-intent/src/admin-enrollment.js';
 import { readPrivate, writePrivate } from './owner-keys.js';
 import { exact, hash, loadBootstrapPolicy, requireEnrollment as check, time } from './enrollment-policy.js';
 import { assertion, bootstrapProofs, checkGrant, creation, issuerKeys, randomToken } from './enrollment-proofs.js';
@@ -204,6 +204,19 @@ export function createAdminEnrollment({ checkpointDirectory, owner, uid, now, lo
     });
   }
   // Host management only. Neither operation is in either relay's allowlist.
+  async function grantForCode({ code }) {
+    check(typeof code === 'string' && /^[a-f0-9]{16}$/u.test(code));
+    return transact(async (state) => {
+      const matches = [];
+      for (const item of (await pendingState(state)).candidates) {
+        const attempt = item.attempt;
+        if (attempt?.G && attempt.instance === instance && !attempt.reserved && !attempt.grantHash
+          && await registrationCode(attempt.G) === code) matches.push(item);
+      }
+      check(matches.length === 1);
+      return { G: matches[0].attempt.G, review: review(matches[0]) };
+    });
+  }
   async function grant({ flow }) {
     return withFlow(flow, (item) => {
       check(item.attempt.G);
@@ -328,7 +341,7 @@ export function createAdminEnrollment({ checkpointDirectory, owner, uid, now, lo
   }
   return Object.freeze({ exclusive, helperOnly, initialize: () => locked(inspect),
     api: Object.freeze({ arm, begin, submit, status, review: (request) => reviewed(request, false), startFlow: (request) => reviewed(request, true),
-      grant, approve, registrationOptions, assertionOptions, submitEvidence,
+      grant, grantForCode, approve, registrationOptions, assertionOptions, submitEvidence,
       requirePinned: () => transact(({ journal }) => check(journal.phase === 'pinned')),
       pairChallenge: (request) => pairing(request, false), pair: (request) => pairing(request, true) }) });
 }

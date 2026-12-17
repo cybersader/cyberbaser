@@ -1,13 +1,16 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
 import { link, lstat, mkdir, open, readdir, realpath, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { createDeviceKeyRegistry, createLiveDeviceKeyRegistry, isKeyId } from './device-keys.js';
+import { SITE1_OWNER_GRANTS, validateSite1PairRequest } from '../../../../packages/signed-intent/src/admin-enrollment.js';
+import { canonicalJson } from '../json.js';
 import { readPrivateKeyJson } from './device-key-files.js';
 
 // Devices and agents the owner paired, kept as create-once records in one
 // owner-only directory outside the vault:
 //   <keyId>.key.json      the enrolled registry entry, written once
+//   <keyId>.site1.json    permanent reservation for a Site 1 signer, if any
 //   <keyId>.revoked.json  the revocation, written once and never removed
 // A key with a revocation record never verifies again, whatever else changes.
 // Records from the optional static registry file are merged in read-only.
@@ -51,10 +54,16 @@ async function createOnce(directory, name, value) {
 
 async function readRecords(directory) {
   const keys = [];
+  const bindings = new Map();
   const revoked = new Set();
   for (const name of (await readdir(directory)).sort()) {
     if (name.startsWith('.tmp-')) { await rm(path.join(directory, name), { force: true }); continue; }
-    if (name.endsWith(KEY_SUFFIX)) {
+    if (name.endsWith('.site1.json')) {
+      const binding = await readPrivateKeyJson(path.join(directory, name), MAX_RECORD_BYTES);
+      const id = bindingId(binding);
+      if (name !== `${id}.site1.json`) throw new Error('invalid Site 1 binding');
+      bindings.set(id, binding);
+    } else if (name.endsWith(KEY_SUFFIX)) {
       const entry = await readPrivateKeyJson(path.join(directory, name), MAX_RECORD_BYTES);
       if (entry?.keyId !== name.slice(0, -KEY_SUFFIX.length)) throw new Error('device record name mismatch');
       keys.push(entry);
@@ -65,7 +74,21 @@ async function readRecords(directory) {
       revoked.add(keyId);
     } else throw new Error('unexpected file in device store');
   }
-  return { keys, revoked };
+  for (const entry of keys) {
+    if (entry.keyId.startsWith('site1-') && !matchesBinding(entry, bindings.get(entry.keyId))) throw new Error('invalid Site 1 device');
+  }
+  return { keys, revoked, bindings };
+}
+
+// Reserve one permanent slot per ring signer. Write the reservation before
+// publishing the registry entry: a missing entry is never recreated by retry.
+function bindingId(binding) {
+  return `site1-${createHash('sha256').update(binding.signer).digest('hex')}`;
+}
+function matchesBinding(entry, binding) {
+  return binding && entry.actor.kind === 'owner-device' && entry.actor.id === entry.keyId && entry.actor.label === binding.deviceLabel
+    && entry.publicKey === binding.pairingPublicKey && entry.irohNodeId === binding.clientEndpointId
+    && canonicalJson(entry.grants) === canonicalJson(SITE1_OWNER_GRANTS);
 }
 
 function merged(ownerId, staticEntries, records) {
@@ -109,7 +132,7 @@ export async function openDeviceStore({ directory, ownerId, staticInput = null, 
         const notBefore = clock();
         const entry = { keyId, publicKey, actor: { kind, id: keyId, label }, grants: [...grants],
           notBefore, notAfter: notBefore + YEAR_MS, revoked: false, irohNodeId };
-        const next = { keys: [...records.keys, entry], revoked: records.revoked };
+        const next = { ...records, keys: [...records.keys, entry] };
         // Validate the whole next set (agent grant limit, unique public key,
         // curve point) before anything is written.
         createDeviceKeyRegistry(merged(ownerId, staticEntries, next));
@@ -120,6 +143,38 @@ export async function openDeviceStore({ directory, ownerId, staticInput = null, 
       });
     },
 
+    installSite1(request) {
+      const P = validateSite1PairRequest(request);
+      return serial(async () => {
+        const { installationId, publisher, head, keyId: signer, pairingPublicKey, nodeId, clientEndpointId, deviceLabel } = P;
+        const binding = { installationId, publisher, ringId: head.ringId, signer, pairingPublicKey, nodeId, clientEndpointId, deviceLabel };
+        const keyId = bindingId(binding);
+        const at = clock();
+        const refuse = () => { throw new Error('Site 1 pairing refused'); };
+        if (!Number.isSafeInteger(at) || at < P.issuedAt || at >= P.expiresAt || records.revoked.has(keyId)) refuse();
+        const existing = records.bindings.get(keyId);
+        if (existing) {
+          const key = live.registry.find(keyId);
+          if (!key || key.revoked || at < key.notBefore || at >= key.notAfter || canonicalJson(existing) !== canonicalJson(binding)) refuse();
+          const stored = await readPrivateKeyJson(path.join(directory, `${keyId}${KEY_SUFFIX}`), MAX_RECORD_BYTES);
+          if (canonicalJson(stored) !== canonicalJson(records.keys.find((entry) => entry.keyId === keyId))) refuse();
+          return { keyId };
+        }
+        if ([...records.bindings.values()].some((b) => b.clientEndpointId === clientEndpointId || b.pairingPublicKey === pairingPublicKey)
+          || [...staticEntries, ...records.keys].some((e) => e.irohNodeId === clientEndpointId)) refuse();
+        const entry = { keyId, publicKey: pairingPublicKey, actor: { kind: 'owner-device', id: keyId, label: deviceLabel },
+          grants: [...SITE1_OWNER_GRANTS], notBefore: at, notAfter: at + YEAR_MS, revoked: false, irohNodeId: clientEndpointId };
+        const next = { ...records, keys: [...records.keys, entry] };
+        createDeviceKeyRegistry(merged(ownerId, staticEntries, next));
+        await createOnce(directory, `${keyId}.site1.json`, binding);
+        records.bindings.set(keyId, binding);
+        await createOnce(directory, `${keyId}${KEY_SUFFIX}`, entry);
+        records = next;
+        live.replace(merged(ownerId, staticEntries, records));
+        return { keyId };
+      });
+    },
+
     revoke(keyId) {
       return serial(async () => {
         const key = isKeyId(keyId) ? live.registry.find(keyId) : null;
@@ -127,7 +182,7 @@ export async function openDeviceStore({ directory, ownerId, staticInput = null, 
         if (!records.revoked.has(keyId)) {
           await createOnce(directory, `${keyId}${REVOKED_SUFFIX}`, { keyId, revokedAt: clock() })
             .catch((error) => { if (error?.code !== 'EEXIST') throw error; });
-          records = { keys: records.keys, revoked: new Set([...records.revoked, keyId]) };
+          records = { ...records, revoked: new Set([...records.revoked, keyId]) };
           live.replace(merged(ownerId, staticEntries, records));
         }
         try { revokeListener(key); } catch { /* closing connections is best effort */ }

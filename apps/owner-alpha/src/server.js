@@ -45,7 +45,8 @@ import { assertOutsideVault, loadDeviceKeyRegistry } from './core/device-key-fil
 import { openDeviceStore } from './core/device-store.js';
 import { createPairingManager, OWNER_INVITATION_TTL_MS } from './core/pairing.js';
 import { createRingJoinRelay } from './core/ring-join.js';
-import { bindIrohNode, CMD_ALPN, irohAudience, loadNodeSecret, PAIR_ALPN, startIrohCarrier } from './iroh-carrier.js';
+import { readNodePins } from './iroh-enrollment.js';
+import { bindIrohNode, CMD_ALPN, ENROLL_ALPN, irohAudience, loadNodeSecret, PAIR_ALPN, startIrohCarrier } from './iroh-carrier.js';
 import { qrMatrix, qrPath } from './qr.js';
 import { createNoteStatus } from './note-status.js';
 import { openNoteLinks } from './note-links.js';
@@ -2817,6 +2818,7 @@ export async function runOwnerAlphaServer({
   // signing devices. Null until the publisher offers them: devices then get
   // a plain "signing-unavailable".
   publisherSigning = null,
+  enrollmentPolicy = null,
   pairingClock = Date.now,
   // The starter publish.yml commit first-run setup prepared, handed over in
   // the same process; kept on disk until the owner's device approves it.
@@ -3034,9 +3036,16 @@ export async function runOwnerAlphaServer({
       // without rewriting owner policy or changing the publisher's copy.
       const reachOverride = process.env.CYBERBASER_CONTAINER_REACH;
       const irohConfig = reachOverride === undefined ? config.iroh : { ...config.iroh, reach: reachOverride };
-      const binding = await bindIrohNode({ secretKey, config: irohConfig, alpns: [CMD_ALPN, PAIR_ALPN] })
+      const enrollment = enrollmentPolicy === null ? null : { policy: enrollmentPolicy, store: devices.store,
+        socketPath: config.publisher.socketPath };
+      const alpns = enrollment ? [CMD_ALPN, PAIR_ALPN, ENROLL_ALPN] : [CMD_ALPN, PAIR_ALPN];
+      const binding = await bindIrohNode({ secretKey, config: irohConfig, alpns })
         .finally(() => secretKey.fill(0));
       const nodeId = binding.endpoint.id().toString();
+      if (enrollment && enrollment.policy.nodeId !== nodeId) {
+        await binding.endpoint.close();
+        fail('iroh-state-invalid', 'Administrator enrollment pins must match this node.');
+      }
       const verifier = createDevicePrincipalAdapter({ registry, audience: irohAudience(nodeId), requireChannelBinding: true });
       const commands = createDeviceCommands({ config, projectRoot, verifier, proposalReview, lookupJob,
         publication: ownerPublication, noteStatus: devices.noteStatus, noteLinks: devices.links, approvals, bundleDesk, ringJoin: devices.ringJoin,
@@ -3045,7 +3054,7 @@ export async function runOwnerAlphaServer({
         adminConsole: siteAdmin === null || signingPublisher === null ? null
           : createAdminConsole({ siteAdmin: () => siteAdmin.current, readRing: gatekeeperRing({ gatekeeper: signingPublisher }),
             certifySite: typeof signingPublisher.siteCertificate === 'function' ? (slug) => signingPublisher.siteCertificate(slug) : null }) });
-      iroh = startIrohCarrier({ ...binding, commands, verifier, pairing: devices.pairing });
+      iroh = startIrohCarrier({ ...binding, commands, verifier, enrollment, pairing: devices.pairing });
       devices.store.setRevokeListener((key) => { if (key.irohNodeId) iroh.closePeer(key.irohNodeId); });
       devices.pairing.attachNode({ nodeId, ticket: iroh.ticket });
     }
@@ -3082,12 +3091,14 @@ export async function runOwnerAlphaServer({
     managementFetch: ownerFetch.managementFetch,
     issueManagedSignin: ownerFetch.issueManagedSignin,
     issuePairing: () => {
+      if (enrollmentPolicy !== null) throw new Error('pairing-unavailable');
       const { code, expiresAt } = devices?.pairing.start({ kind: 'owner-device', access: 'full', label: 'This computer', confirm: 'in-hand' }) ?? {};
       if (code === undefined) throw new Error('pairing-unavailable');
       return { code, expiresAt };
     },
     // The administrator's owner invitation for this site: single use, 30 minutes.
     issueOwnerInvitation: () => {
+      if (enrollmentPolicy !== null) throw new Error('pairing-unavailable');
       const { code, expiresAt, enrollmentId } = devices?.pairing.start({ kind: 'owner-device', access: 'full', label: 'Site owner',
         confirm: 'in-hand', ttlMs: OWNER_INVITATION_TTL_MS }) ?? {};
       if (code === undefined) throw new Error('pairing-unavailable');
@@ -3212,7 +3223,11 @@ if (import.meta.main) {
     // the administrator's site, and the added sites start beside it.
     const multiSite = process.env.CYBERBASER_SITES === '1';
     const siteAdmin = multiSite ? { current: null } : null;
-    runtime = await runOwnerAlphaServer({ configFile, siteAdmin });
+    // Only the public installation pins belong on the node. Never mount the
+    // publisher's bootstrap policy, account identifiers or host key here.
+    const source = process.env.CYBERBASER_NODE_ENROLLMENT_PINS;
+    const enrollmentPolicy = source ? await readNodePins(source) : null;
+    runtime = await runOwnerAlphaServer({ configFile, siteAdmin, enrollmentPolicy });
     if (managedSetup) {
       const port = Number(process.argv[5]);
       if (runtime.ownerOrigin !== `http://127.0.0.1:${port}` || !path.isAbsolute(process.argv[4] ?? '')) throw new Error('wrong-managed-origin');

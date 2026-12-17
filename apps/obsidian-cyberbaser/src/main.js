@@ -15,9 +15,9 @@ import { createSigningStore, ENROL_LINK_ACTION, signingDatabase, siteName } from
 import { approvalHeading, renderPages, showsPages } from './core/approval-sheet.js';
 import { ringDatabase } from './core/owner-ring.js';
 import { OwnerRingModal, unlockSetting } from './owner-ring-modal.js';
-import { AddPhoneSheet, ScanRingSheet, SetupSheet } from './setup-sheet.js';
+import { AddPhoneSheet, EnrollmentSheet, ScanRingSheet, ServerProfileSheet, SetupSheet } from './setup-sheet.js';
 import { ManageServerModal } from './manage-server.js';
-import { ADD_PHONE_ACTION, ADD_RING_ACTION, JOIN_ACTION, SETUP_ACTION, setupFromLink } from './core/setup-link.js';
+import { ADD_PHONE_ACTION, ADD_RING_ACTION, ENROLL_ACTION, enrollmentRef, JOIN_ACTION, SETUP_ACTION, setupFromLink } from './core/setup-link.js';
 import { createRenderGate, isBrowserRuntime, persistStorageOnce, takeHashPayload } from './core/browser-runtime.js';
 import { createLocalUnlockPrompt } from './local-unlock-modal.js';
 import { desktopLocalUnlock } from './touch-id-unlock.js';
@@ -522,6 +522,10 @@ class CyberbaserSettingTab extends PluginSettingTab {
   draw({ paired, ringIdentity, signer, admin }) {
     const { containerEl } = this;
     containerEl.empty();
+    if (!paired || ringIdentity?.pendingEnrollment) new Setting(containerEl).setName('Server administrator')
+      .setDesc('Use a verified server profile to set up Site 1 or continue an interrupted request.')
+      .addButton((button) => button.setButtonText(ringIdentity?.pendingEnrollment ? 'Continue' : 'Add server').onClick(() =>
+        ringIdentity?.pendingEnrollment ? this.plugin.openEnrollment(null) : new ServerProfileSheet(this.plugin).open()));
     if (admin) new Setting(containerEl).setName('Manage server')
       .setDesc('Add a site, pause one, or invite its owner. Only on devices in your first site\u2019s key ring.')
       .addButton((button) => button.setButtonText('Open').setCta().onClick(() => this.plugin.openManageServer()));
@@ -597,6 +601,8 @@ export default class CyberbaserPlugin extends Plugin {
   }
 
   async onload() {
+    this.browserRuntime = isBrowserRuntime({ platform: Platform });
+    const initial = this.browserRuntime ? takeHashPayload() : null;
     this.settings = { ...DEFAULT_SETTINGS, ...publicSettings(await this.loadData()) };
     const scope = `vault:${this.app.appId ?? this.app.vault.getName()}`;
     this.touchIdProvider = desktopLocalUnlock({ platform: Platform });
@@ -608,7 +614,6 @@ export default class CyberbaserPlugin extends Plugin {
     // computer. PIN (with optional Touch ID) is a switch in Owner key ring.
     const deviceUnlock = createDeviceKeyUnlockProvider({ probe: () => probeDeviceKeys({ backend: ringBackend, scope: `probe:${scope}` }) });
     void deviceUnlock.ready();
-    this.browserRuntime = isBrowserRuntime({ platform: Platform });
     this.#localUnlock = keepStorageOnNewKey(createLocalUnlockProvider({ pin: this.#pinUnlock, device: deviceUnlock }),
       this.browserRuntime ? persistStorageOnce() : () => {});
     const lock = () => { this.#localUnlock.lock(); unlockPrompt.close(); };
@@ -694,12 +699,15 @@ export default class CyberbaserPlugin extends Plugin {
       menu.addItem((item) => item.setTitle('Cyberbaser: send or publish').setIcon('upload').onClick(() => new SendModal(this, view).open()));
       if (this.signingEnrolled) menu.addItem((item) => item.setTitle('Cyberbaser: approvals waiting').setIcon('check-circle').onClick(() => new ApprovalsModal(this).open()));
     }));
+    this.registerObsidianProtocolHandler(ENROLL_ACTION, (params) => { void this.openEnrollment(params); });
     this.registerObsidianProtocolHandler(SETUP_ACTION, (params) => { void this.openSetupLink(params, false); });
     this.registerObsidianProtocolHandler(JOIN_ACTION, (params) => { void this.openSetupLink(params, true); });
     // A browser tab (for example OpenClast) gets the same links in its address.
     if (this.browserRuntime) {
-      const open = (payload) => { if (payload !== null) void this.openSetupLink(payload.params ?? {}, payload.action === JOIN_ACTION); };
-      const initial = takeHashPayload(); // stripped now, opened once the workspace is ready
+      const open = (payload) => {
+        if (payload?.action === ENROLL_ACTION) void this.openEnrollment(payload.params ?? {});
+        else if (payload !== null) void this.openSetupLink(payload.params ?? {}, payload.action === JOIN_ACTION);
+      };
       this.app.workspace.onLayoutReady(() => open(initial));
       this.registerDomEvent(window, 'hashchange', () => open(takeHashPayload()));
     }
@@ -766,6 +774,20 @@ export default class CyberbaserPlugin extends Plugin {
     } catch { return 0; }
   }
 
+  async openEnrollment(input) {
+    const ref = enrollmentRef(input);
+    if (input !== null && !ref) { new Notice('Invalid administrator enrollment link.'); return; }
+    try {
+      if (this.setupSheet?.visible) return;
+      const info = await this.controller.enrollment.inspect(ref);
+      if (this.setupSheet?.visible) return;
+      this.setupSheet = new EnrollmentSheet(this, info);
+      this.setupSheet.open();
+    } catch {
+      new Notice('Use an unpaired vault with a verified server profile. Open Cyberbaser settings to add a server or continue setup.');
+    }
+  }
+
   async openSetupLink(params, phone) {
     const link = setupFromLink(params, phone);
     if (link === null) { new Notice('This setup link is incomplete. Open it again from the device that showed it.'); return; }
@@ -786,6 +808,7 @@ export default class CyberbaserPlugin extends Plugin {
     if (this.setupSheet?.canResume()) { if (!this.setupSheet.visible) this.setupSheet.open(); return; }
     try {
       const identity = await this.controller.ring.identity();
+      if (identity?.pendingEnrollment) return this.openEnrollment(null);
       if (identity?.pendingClaim) {
         this.setupSheet = new SetupSheet(this, null);
         this.setupSheet.open();
@@ -808,7 +831,7 @@ export default class CyberbaserPlugin extends Plugin {
     this.setupMarkBusy = true;
     void (async () => {
       const identity = await this.controller.ring.identity();
-      if (!this.setupSheet?.visible && (this.setupSheet?.canResume() || identity?.pendingClaim)) {
+      if (!this.setupSheet?.visible && (this.setupSheet?.canResume() || identity?.pendingClaim || identity?.pendingEnrollment)) {
         this.setupMark.setText('Finish setting up publishing');
         this.setupMark.show();
       } else if (identity?.joined && (await this.controller.ring.pendingComparisons()).length > 0) {

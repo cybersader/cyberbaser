@@ -126,7 +126,7 @@ async function server() {
     return reply;
   };
   const adminIdentity = { joined: true, pendingClaim: false, publisher: site1.ownerKeys.publisher, keyId: adminRing.device.keyId };
-  const client = (overrides = {}) => createServerAdmin({ request: request(), ring: { identity: async () => adminIdentity,
+  const client = (overrides = {}) => createServerAdmin({ request: request(), ring: { adminReady: async () => adminIdentity,
     signAdmin: (intent) => signAdminIntent(adminRing.device.privateKey, intent) }, ...overrides });
   return { root, siteBSocket, gatekeeperKeys, site1Owners, siteBOptions, failNextInvite, site1, siteB, host, commands, commandsFor, principal, request, client, adminRing, adminIdentity, logs, sent, wire };
 }
@@ -160,7 +160,7 @@ test('a non-admin device, a site B device and a site B node are refused', async 
   const siteBRing = await createFirstOwnerRing({ sites: [s.siteB.ownerKeys.publisher] });
   const siteBIdentity = { joined: true, publisher: s.siteB.ownerKeys.publisher, keyId: siteBRing.device.keyId };
   let signedBy = 0;
-  const wrongServer = s.client({ ring: { identity: async () => siteBIdentity, signAdmin: async () => { signedBy += 1; return 'x'; } } });
+  const wrongServer = s.client({ ring: { adminReady: async () => siteBIdentity, signAdmin: async () => { signedBy += 1; return 'x'; } } });
   await expectRejected(wrongServer.pause('cyberchief', 'tap'), { reason: 'admin-wrong-server' });
   expect(signedBy).toBe(0);
   // Even when it signs for site 1 deliberately, site 1's ring does not hold its key.
@@ -389,7 +389,7 @@ test('the administrator connects a site\'s public website: the token is sealed t
 test('first use: a node that substitutes its own sealing key, with or without a certificate, gets nothing sealed', async () => {
   const { s, choice } = await publicWebsiteFixture();
   let signs = 0;
-  const ring = { identity: async () => s.adminIdentity, signAdmin: (intent) => { signs += 1; return signAdminIntent(s.adminRing.device.privateKey, intent); } };
+  const ring = { adminReady: async () => s.adminIdentity, signAdmin: (intent) => { signs += 1; return signAdminIntent(s.adminRing.device.privateKey, intent); } };
   // Self-signed substitute, keeping site 1's real certificate for the real key.
   const keepCertificate = s.client({ ring, request: substituting(s, (reply) => ({ ...reply, statement: forgedStatement(reply).statement })) });
   await expectRejected(keepCertificate.connectPublicWebsite('cyberchief', choice, 'tap'), { reason: 'public-website-unverified' });
@@ -410,7 +410,7 @@ test('reconnect: a changed gatekeeper key is refused even when site 1 certifies 
   const { s, choice } = await publicWebsiteFixture();
   const pins = memoryPins();
   let signs = 0;
-  const ring = { identity: async () => s.adminIdentity, signAdmin: (intent) => { signs += 1; return signAdminIntent(s.adminRing.device.privateKey, intent); } };
+  const ring = { adminReady: async () => s.adminIdentity, signAdmin: (intent) => { signs += 1; return signAdminIntent(s.adminRing.device.privateKey, intent); } };
   await s.client({ ring, pins }).connectPublicWebsite('cyberchief', choice, 'tap');
   const connected = signs;
   // The node offers a different, self-signed key on the next connect.
@@ -430,7 +430,7 @@ test('Publish current version signs only a challenge from the certified, pinned 
   const { s, fake, service, choice, head, redeploys } = await publicWebsiteFixture();
   const pins = memoryPins();
   let signs = 0;
-  const ring = { identity: async () => s.adminIdentity, signAdmin: (intent) => { signs += 1; return signAdminIntent(s.adminRing.device.privateKey, intent); } };
+  const ring = { adminReady: async () => s.adminIdentity, signAdmin: (intent) => { signs += 1; return signAdminIntent(s.adminRing.device.privateKey, intent); } };
   await s.client({ ring, pins }).connectPublicWebsite('cyberchief', choice, 'tap');
   const connected = signs;
   // A node that raises the generation in the challenge, keeping the real signature: refused before signing.
@@ -474,7 +474,7 @@ test('Publish current version: the certified version is fetched and shown before
   const { s, choice, head, redeploys, branch } = await publicWebsiteFixture();
   const pins = memoryPins();
   let signs = 0;
-  const ring = { identity: async () => s.adminIdentity, signAdmin: (intent) => { signs += 1; return signAdminIntent(s.adminRing.device.privateKey, intent); } };
+  const ring = { adminReady: async () => s.adminIdentity, signAdmin: (intent) => { signs += 1; return signAdminIntent(s.adminRing.device.privateKey, intent); } };
   const admin = s.client({ ring, pins });
   await admin.connectPublicWebsite('cyberchief', choice, 'tap');
   const before = signs;

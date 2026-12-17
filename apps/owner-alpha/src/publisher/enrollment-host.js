@@ -1,0 +1,82 @@
+// A separate host-only socket in the publisher's private checkpoint directory.
+// It never accepts authentication evidence, enrollments, or arbitrary signing.
+import net from 'node:net';
+import { randomBytes } from 'node:crypto';
+import path from 'node:path';
+import { lstat, unlink } from 'node:fs/promises';
+import { canonicalJson, enrollmentFrame, enrollmentHash, fromB64url, parseEnrollmentJson, sha256Hex, registrationCode, signRegistrationGrant, verifyRegistrationGrant } from '../../../../packages/signed-intent/src/index.js';
+import { verifiedReview } from '../auth/publisher.js';
+import { exact, requireEnrollment as check } from './enrollment-policy.js';
+import { readFrame, READ_TIMEOUT_MS, restrictSocket, validSocketPath } from './protocol.js';
+import { publisherCall } from './socket-client.js';
+
+export function enrollmentLinks(ref) {
+  check(fromB64url(ref, 16));
+  return { browser: `#cyberbaser-enroll=${ref}`, app: `obsidian://cyberbaser-enroll?ref=${ref}` };
+}
+
+// Separate from the links. The operator conveys this public file and its
+// fingerprint independently. Never include provider account details or keys.
+export async function enrollmentProfile(policy, ticket) {
+  const { EndpointTicket } = await import('@number0/iroh');
+  const target = EndpointTicket.fromString(ticket).endpointAddr();
+  const { installationId, publisher, serverName, origin, nodeId, closesAt } = policy;
+  const relay = target.relayUrl();
+  check(target.id().toString() === nodeId && (relay === null || new URL(relay).protocol === 'https:'));
+  const profile = { installationId, publisher, serverName, origin, nodeId, ticket, relay, kind: policy.provider.kind,
+    ref: randomBytes(16).toString('base64url'), expiresAt: closesAt, policyDigest: sha256Hex(canonicalJson(policy)) };
+  const hash = await enrollmentHash(enrollmentFrame('cyberbaser.admin-enrollment.profile.v1', profile));
+  return { profile, fingerprint: group(hash.slice(0, 16)) };
+}
+
+export async function startHostApproval({ checkpointDirectory, gate, uid = process.getuid() }) {
+  const address = path.join(checkpointDirectory, 'host-approval.sock');
+  const dir = await lstat(checkpointDirectory);
+  check(dir.isDirectory() && dir.uid === uid && !(dir.mode & 0o077) && validSocketPath(address));
+  const stale = await lstat(address).catch((error) => { if (error.code !== 'ENOENT') throw error; });
+  if (stale) {
+    check(stale.isSocket() && stale.uid === uid);
+    await unlink(address);
+  }
+  const server = net.createServer((socket) => {
+    socket.on('error', () => socket.destroy());
+    const timer = setTimeout(() => socket.destroy(), READ_TIMEOUT_MS);
+    socket.once('close', () => clearTimeout(timer));
+    readFrame(socket, async (text) => {
+      clearTimeout(timer);
+      try {
+        const frame = parseEnrollmentJson(text);
+        check(exact(frame, ['v', 'op', 'request']) && frame.v === 1);
+        const { op, request } = frame;
+        check((op === 'grant' && exact(request, ['code'])) || op === 'approve');
+        const result = op === 'grant' ? await gate.grantForCode(request) : await gate.approve(request);
+        socket.end(`${JSON.stringify({ ok: true, result })}\n`, () => socket.destroy());
+      } catch { socket.destroy(); }
+    }, () => socket.destroy(), { maxBytes: 8192 });
+  });
+  await new Promise((resolve, reject) => server.once('error', reject).listen(address, resolve));
+  const close = async () => {
+    await new Promise((resolve) => server.close(resolve));
+    await unlink(address).catch((error) => { if (error.code !== 'ENOENT') throw error; });
+  };
+  try { await restrictSocket(address, uid, null); } catch (error) { await close(); throw error; }
+  return { address, close };
+}
+
+const group = (text) => text.match(/.{4}/gu).join(' ');
+export async function approveRegistration({ address, policy, code, confirm, loadHostKey, now = Date.now }) {
+  check(policy.provider.kind === 'passkey' && /^[0-9a-f]{16}$/u.test(code));
+  const call = publisherCall(address);
+  const { G, review } = await call('grant', { code });
+  const binding = await verifiedReview(policy, review, { ref: review.body.ref, B: G.B }, now());
+  check(G.D === binding.D && G.B === binding.B && G.policyDigest === binding.C.policyDigest && G.origin === policy.origin
+    && G.rpId === policy.provider.rpId && G.expiresAt <= binding.T.expiresAt && now() < G.expiresAt
+    && await registrationCode(G) === code);
+  const approved = await confirm({ server: policy.serverName, origin: policy.origin, site: 'Site 1',
+    fingerprint: binding.T.genesisFingerprint, binding: binding.display, registration: group(code) });
+  check(approved === true && now() < G.expiresAt);
+  const signature = await signRegistrationGrant(await loadHostKey(), G);
+  check((await verifyRegistrationGrant({ G, signature, hostPublicKey: policy.provider.hostPublicKey, expected: G,
+    T: binding.T, C: binding.C, now: now() })).ok);
+  check((await call('approve', { G, signature })).approved === true);
+}

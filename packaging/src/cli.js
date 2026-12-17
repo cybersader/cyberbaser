@@ -35,6 +35,11 @@ Usage: cyberbaser <mode> [arguments]
   intake --config <file>             Run the suggestion intake (the node starts it).
   pair <code or link> [--state <file>]
                                      Pair this machine's agent with an owner node.
+  server enrollment-profile <policy> <ticket>
+                                     Export a public server descriptor.
+  server enroll-link <ref>           Print only the two non-secret launch links.
+  server approve-registration <policy> <host-key> <socket> <code>
+                                     Compare and approve one passkey on the host.
   server setup                       Open a paired Cyberbaser server (desktop).
   server add                         Open the trusted Add server dialog (desktop).
   install                            Install as a background service (asks for the
@@ -60,7 +65,7 @@ Creates the accounts "cyberbaser" (node) and "cyberbaser-publisher" (publisher),
 --renderer: the site's own renderer, copied into the node's state and owned by the node account.`,
   uninstall: 'Usage: cyberbaser uninstall [--purge] [--yes] [--dry-run]\nStops and removes the services and program files. Keeps your data and accounts unless --purge.',
   status: 'Usage: cyberbaser status\nShows what is installed, which services run, and the local address.',
-  server: 'Usage: cyberbaser server setup | add\nOpen a paired server or add an existing server from the trusted installer.',
+  server: 'Usage: cyberbaser server setup | add | enrollment-profile <policy> <ticket> | enroll-link <ref> | approve-registration <policy> <host-key> <socket> <code>\nOpen a paired server or add an existing server from the trusted installer.',
 };
 
 // Used by the installed services and container entrypoint, not listed in help.
@@ -180,7 +185,22 @@ export async function main(argv) {
   if (mode === 'server') {
     const [action, ...values] = args;
     try {
-      if (action === 'setup' && values.length === 0) {
+      if (action === 'enrollment-profile' && values.length === 2) {
+        const { loadHostAnchor } = await import('../../apps/owner-alpha/src/publisher/enrollment-policy.js');
+        const { enrollmentProfile } = await import('../../apps/owner-alpha/src/publisher/enrollment-host.js');
+        const { policy } = await loadHostAnchor(values[0]);
+        const { profile, fingerprint } = await enrollmentProfile(policy, values[1]);
+        out(JSON.stringify(profile));
+        process.stderr.write(`Convey this fingerprint independently: ${fingerprint}\n`);
+      } else if (action === 'enroll-link' && values.length === 1) {
+        const { enrollmentLinks } = await import('../../apps/owner-alpha/src/publisher/enrollment-host.js');
+        const links = enrollmentLinks(values[0]);
+        out(links.browser);
+        out(links.app);
+      } else if (action === 'approve-registration' && values.length === 4) {
+        const { approveOnHost } = await import('./approve-registration.js');
+        await approveOnHost(...values);
+      } else if (action === 'setup' && values.length === 0) {
         const { desktopServerSetup } = await import('./setup-desktop.js');
         const worker = [...(isCompiled() ? [process.execPath] : [process.execPath, path.join(import.meta.dir, 'cli.js')]),
           'server', 'browser-worker'];

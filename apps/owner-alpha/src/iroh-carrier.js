@@ -3,6 +3,7 @@ import { constants } from 'node:fs';
 import { link, open, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { Endpoint, EndpointAddr, EndpointTicket, RelayMode, SecretKey, presetMinimal } from '@number0/iroh';
+import { enrollmentSession } from './iroh-enrollment.js';
 import { executeSigned } from './core/commands.js';
 import { readPrivateKeyJson } from './core/device-key-files.js';
 import { decodeBase64, isIrohNodeId, plainData } from './core/device-keys.js';
@@ -12,12 +13,13 @@ import { ADMIN_SITE_CODES } from './sites/admin-console.js';
 import { canonicalJson } from './json.js';
 import { SIGNED_REQUEST_MAX_BYTES, SIGNED_REQUEST_REFUSAL } from './signed-request-socket.js';
 
-// The owner node's Iroh carrier. Two ALPNs:
+// The owner node's Iroh carrier. Two default ALPNs and an optional Site 1 enrollment ALPN:
 //   cyberbaser/cmd/1   the same signed envelopes the local Unix socket accepts
 //   cyberbaser/pair/1  enrolment of a new device or agent (see core/pairing.js)
 // One request per bidirectional stream, canonical JSON plus a newline, the same
 // 512 KiB cap, five-second read deadline and single generic refusal.
 
+export const ENROLL_ALPN = 'cyberbaser/admin-enroll/1';
 export const CMD_ALPN = 'cyberbaser/cmd/1';
 export const PAIR_ALPN = 'cyberbaser/pair/1';
 // n0's public relay: the one explicit default when Iroh is enabled without a
@@ -150,8 +152,8 @@ function withTimeout(promise, ms) {
     .finally(() => clearTimeout(timer));
 }
 
-async function readFrame(recv) {
-  const bytes = Buffer.from(await withTimeout(recv.readToEnd(SIGNED_REQUEST_MAX_BYTES), READ_TIMEOUT_MS));
+async function readFrame(recv, limit = SIGNED_REQUEST_MAX_BYTES) {
+  const bytes = Buffer.from(await withTimeout(recv.readToEnd(limit), READ_TIMEOUT_MS));
   const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
   if (!text.endsWith('\n') || text.indexOf('\n') !== text.length - 1) throw new Error('frame');
   const line = text.slice(0, -1);
@@ -182,7 +184,7 @@ async function writeFrame(send, value) {
 
 // Start the carrier on an already bound endpoint. `verifier` is the device
 // principal adapter for this node's Iroh audience; `pairing` may be null.
-export function startIrohCarrier({ endpoint, commands, verifier, pairing = null, relay,
+export function startIrohCarrier({ endpoint, commands, verifier, pairing = null, enrollment = null, relay,
   directAddresses = relay === 'none' ? endpoint.boundSockets() : [] }) {
   const nodeId = endpoint.id().toString();
   const connections = new Map(); // connection -> remote endpoint id
@@ -241,6 +243,20 @@ export function startIrohCarrier({ endpoint, commands, verifier, pairing = null,
     }
   }
 
+  async function serveEnrollment(connection, remote) {
+    const exchange = enrollmentSession(enrollment, { nodeId, clientEndpointId: remote, audience: irohAudience(nodeId) });
+    for (let i = 0; i < 2; i++) {
+      const stream = await withTimeout(connection.acceptBi(), IDLE_TIMEOUT_MS);
+      try {
+        const result = await exchange(await readFrame(stream.recv, 16 * 1024));
+        await writeFrame(stream.send, { ok: true, result });
+      } catch {
+        await writeFrame(stream.send, REFUSED).catch(() => {});
+        return;
+      }
+    }
+  }
+
   async function handle(incoming) {
     let connection;
     try {
@@ -251,6 +267,7 @@ export function startIrohCarrier({ endpoint, commands, verifier, pairing = null,
       connections.set(connection, remote);
       const alpn = connection.alpn();
       if (sameAlpn(alpn, CMD_ALPN)) await serveCommands(connection, remote);
+      else if (enrollment && sameAlpn(alpn, ENROLL_ALPN)) await serveEnrollment(connection, remote);
       else if (sameAlpn(alpn, PAIR_ALPN)) await servePairing(connection, remote);
     } catch { /* never log request details or peer identities */ }
     finally {

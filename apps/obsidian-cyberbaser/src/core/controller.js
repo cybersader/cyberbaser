@@ -184,6 +184,7 @@ export function createController({ client, store, signingStore = null, ringStore
     return current;
   };
   const ring = ringStore === null ? null : createOwnerRingClient({ backend: ringStore, scope: ringScope, tapGate, unlockProvider, now, random,
+    enrollmentClient: client, pairingStore: store, onPaired: (record) => { pairing = record; },
     request: async (name, payload) => client.request(await requirePairing(), name, payload) });
   const preparedRings = new WeakMap();
   const requireSigning = async () => {
@@ -204,7 +205,7 @@ export function createController({ client, store, signingStore = null, ringStore
     changeUnlock: ring.changeUnlock, add: ring.add,
     addScanned: ring.addScanned, remove: ring.remove });
   // Manage server: site 1's admin console, signed by this device's ring key.
-  const server = ring === null ? null : createServerAdmin({ ring: { identity: ring.identity, signAdmin: ring.signAdmin },
+  const server = ring === null ? null : createServerAdmin({ ring: { adminReady: ring.adminReady, signAdmin: ring.signAdmin },
     ...(gatekeeperPins === undefined ? {} : { pins: gatekeeperPins }),
     request: async (name, payload) => client.request(await requirePairing(), name, payload) });
   async function pairInHand(code) {
@@ -215,6 +216,7 @@ export function createController({ client, store, signingStore = null, ringStore
   }
   return Object.freeze({
     ring: exposedRing,
+    enrollment: ring?.enrollment ?? null,
     server,
     async paired() {
       const current = await loaded();

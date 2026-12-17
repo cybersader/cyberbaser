@@ -1,3 +1,4 @@
+import { expectRejected } from '../../owner-alpha/test/async-assert.js';
 import { afterEach, expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
 import { chmod, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
@@ -277,17 +278,17 @@ test('relay: enrol with the one-time code, then approve a publish the node relay
 
   // A code typed wrong is refused by the publisher; nothing is kept.
   const wrong = `cyberbaser-enroll:v1?publisher=${publisher.publisher}&code=${reference.formatCode(randomBytes(20))}`;
-  await expect(phone.enrol(wrong, { label: 'Phone', tap: finger() })).rejects.toMatchObject({ reason: 'enroll-refused' });
+  await expectRejected(phone.enrol(wrong, { label: 'Phone', tap: finger() }), { reason: 'enroll-refused' });
   expect(await phone.signingDevice()).toBe(null);
   // No tap, no enrolment.
-  await expect(phone.enrol(publisher.enrolLink, { label: 'Phone' })).rejects.toMatchObject({ reason: 'tap-required' });
+  await expectRejected(phone.enrol(publisher.enrolLink, { label: 'Phone' }), { reason: 'tap-required' });
   const enrolled = await phone.enrol(publisher.enrolLink, { label: 'Pixel', tap: finger() });
   expect(enrolled.fingerprint).toBe(reference.keyFingerprint(publisher.keys.get(enrolled.keyId)));
   expect(signingBackend.map.get('vault:phone').privateKey.extractable).toBe(false);
   // The code works once.
   const again = make('vault:again');
   await pairedDevice({ pairing, controller: again, access: 'full' });
-  await expect(again.enrol(publisher.enrolLink, { label: 'Other', tap: finger() })).rejects.toMatchObject({ reason: 'enroll-refused' });
+  await expectRejected(again.enrol(publisher.enrolLink, { label: 'Other', tap: finger() }), { reason: 'enroll-refused' });
 
   // The node asks for an approval (as the publish path will), with the bytes.
   const before = Buffer.from('# Garden\n\nWater daily.\n');
@@ -312,13 +313,13 @@ test('relay: enrol with the one-time code, then approve a publish the node relay
   const declined = approvals.request({ askedBy: 'Agent', intent: publishIntent({ publisher: publisher.publisher, nonce: second, path: 'garden.md', before, after }),
     files: [{ path: 'garden.md', before: before.toString('base64'), after: after.toString('base64') }] });
   await phone.decline(declined.requestId);
-  await expect(declined.result).rejects.toMatchObject({ code: 'approval-declined' });
+  await expectRejected(declined.result, { code: 'approval-declined' });
 
   // A device that may only propose never reaches the approvals.
   const proposer = make('vault:proposer');
   await pairedDevice({ pairing, controller: proposer, access: 'propose' });
   await signing.createSigningStore(signingBackend, 'vault:proposer').save({ ...signingBackend.map.get('vault:phone') });
-  await expect(proposer.waitingApprovals()).rejects.toMatchObject({ kind: 'refused', reason: null });
+  await expectRejected(proposer.waitingApprovals(), { kind: 'refused', reason: null });
   expect(sha256Hex(before)).toBe(signed.intent.changes[0].before.sha256);
 }, 90_000);
 
@@ -441,8 +442,7 @@ test('real publisher: the plugin enrols with the code from the publisher log and
   expect(authorization.admitted.keyId).toBe(enrolled.keyId);
   await authorization.verifyCommit(gitIn(checkout), commit);
   // Spent: the same approval cannot be used twice.
-  await expect(services.gate.authorize(attached[0].record, { remote: config.repository.remote.url, branch: config.repository.branch }))
-    .rejects.toHaveProperty('code');
+  expect(await expectRejected(services.gate.authorize(attached[0].record, { remote: config.repository.remote.url, branch: config.repository.branch }))).toHaveProperty('code');
 }, 90_000);
 
 test('relay: the node refuses requests whose bytes disagree with the intent, and answers that differ from the request', async () => {
@@ -534,8 +534,8 @@ test('installed ring: bootstrap, compare four words, approve exact Git bytes wit
   expect(await phone.device.signingDevice()).toBeNull();
   expect(recoveryKit.length).toBeGreaterThan(40);
   expect(JSON.stringify([...phone.ringStore.map.values(), first.publicHandoff])).not.toContain(recoveryKit);
-  await expect(phone.device.ring.bootstrap(publisher, finger())).rejects.toMatchObject({ reason: 'ring-already-configured' });
-  await expect(service.ownerKeys.importHistory(history)).rejects.toMatchObject({ details: { reason: 'genesis-pin-required' } });
+  await expectRejected(phone.device.ring.bootstrap(publisher, finger()), { reason: 'ring-already-configured' });
+  await expectRejected(service.ownerKeys.importHistory(history), { details: { reason: 'genesis-pin-required' } });
   await service.ownerKeys.importHistory(history, { pin: fingerprint });
   expect((await phone.device.ring.refresh()).active).toBe(true);
   expect((await phone.device.ring.identity()).handoff).toBeNull();
@@ -544,9 +544,9 @@ test('installed ring: bootstrap, compare four words, approve exact Git bytes wit
   expect(invitation.words).toHaveLength(4);
   expect(await tablet.device.ring.joinCode()).toEqual(invitation);
   expect((await tablet.device.ring.refresh()).active).toBe(false);
-  await expect(phone.device.ring.add(invitation.code, Array(4).fill('wrong').join(' '), finger())).rejects.toMatchObject({ reason: 'ring-words-mismatch' });
+  await expectRejected(phone.device.ring.add(invitation.code, Array(4).fill('wrong').join(' '), finger()), { reason: 'ring-words-mismatch' });
   expect((await service.ownerKeys.status()).devices).toBe(1);
-  await expect(phone.device.ring.remove(history[0].signer, finger())).rejects.toMatchObject({ reason: 'ring-last-device' });
+  await expectRejected(phone.device.ring.remove(history[0].signer, finger()), { reason: 'ring-last-device' });
   const added = await phone.device.ring.add(invitation.code, invitation.words.join(' '), finger());
   expect(added.state.devices).toHaveLength(2);
   expect((await tablet.device.ring.refresh()).active).toBe(true);
@@ -562,7 +562,7 @@ test('installed ring: bootstrap, compare four words, approve exact Git bytes wit
     const unable = createController({ ...tablet.options, ...extra });
     const preview = await unable.readApproval(waiting.requestId);
     expect(preview.ringPolicy.requireLocalUnlock).toBe(true);
-    await expect(unable.approve(preview, tap)).rejects.toMatchObject({ reason });
+    await expectRejected(unable.approve(preview, tap), { reason });
     expect((await tablet.device.waitingApprovals()).map(({ requestId }) => requestId)).toContain(waiting.requestId);
   }
   const { intent: waitingIntent } = approvals.read({ requestId: waiting.requestId });
@@ -571,10 +571,10 @@ test('installed ring: bootstrap, compare four words, approve exact Git bytes wit
     request: (pairing, name, payload) => name === 'readOwnerRing' ? Promise.resolve(oldProof)
       : tablet.options.client.request(pairing, name, payload),
   } });
-  await expect(replayed.readApproval(waiting.requestId)).rejects.toMatchObject({ reason: 'ring-unverified' });
+  await expectRejected(replayed.readApproval(waiting.requestId), { reason: 'ring-unverified' });
   const prepared = await tablet.device.readApproval(waiting.requestId);
   expect(prepared.summary.files[0].preview.filter(({ kind }) => kind === 'added')).toEqual([{ kind: 'added', text: 'weekly.' }]);
-  await expect(tablet.device.approve({ ...prepared }, finger())).rejects.toMatchObject({ reason: 'approval-invalid' });
+  await expectRejected(tablet.device.approve({ ...prepared }, finger()), { reason: 'approval-invalid' });
   await tablet.device.approve(prepared, finger());
   const signed = await waiting.result;
   const tabletId = (await tablet.device.ring.identity()).keyId;
@@ -587,10 +587,10 @@ test('installed ring: bootstrap, compare four words, approve exact Git bytes wit
   const stale = await tablet.device.readApproval(beforeRemoval.requestId);
   const removed = await phone.device.ring.remove(tabletId, finger());
   expect(removed.state.devices.map(({ keyId }) => keyId)).toEqual([history[0].signer]);
-  await expect(tablet.device.approve(stale, finger())).rejects.toMatchObject({ reason: 'ring-approval-stale' });
+  await expectRejected(tablet.device.approve(stale, finger()), { reason: 'ring-approval-stale' });
   expect(tablet.unlocks).toHaveLength(2);
   const afterRemoval = await offer();
-  await expect(tablet.device.readApproval(afterRemoval.requestId)).rejects.toMatchObject({ reason: 'ring-device-inactive' });
+  await expectRejected(tablet.device.readApproval(afterRemoval.requestId), { reason: 'ring-device-inactive' });
   expect((await tablet.device.ring.refresh()).active).toBe(false);
   expect(phone.unlocks).toEqual(['create your Cyberbaser key ring', 'add a Cyberbaser device', 'remove a Cyberbaser device']);
 
@@ -612,7 +612,7 @@ test('installed ring: bootstrap, compare four words, approve exact Git bytes wit
   const changed = await offer();
   const relaxed = await noProvider.readApproval(changed.requestId);
   expect(relaxed.ringPolicy.requireLocalUnlock).toBe(false);
-  await expect(noProvider.approve(relaxed, finger())).rejects.toMatchObject({ reason: 'ring-unlock-unavailable' });
+  await expectRejected(noProvider.approve(relaxed, finger()), { reason: 'ring-unlock-unavailable' });
   await phone.device.approve(await phone.device.readApproval(changed.requestId), finger());
   await (await service.gate.authorize(await changed.result, target)).verifyCommit(gitIn(checkout), commit);
 }, 90_000);

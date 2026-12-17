@@ -73,7 +73,7 @@ export function validateBootstrapPolicy(input) {
 
 // Operator provisioned file, not install.json or a request. Tests may supply
 // an independent trusted reader instead of mounting a root-owned policy.
-export async function loadBootstrapPolicy(source, publisher) {
+export async function loadHostAnchor(source) {
   try {
     let bytes;
     if (typeof source === 'function') bytes = await source();
@@ -90,7 +90,13 @@ export async function loadBootstrapPolicy(source, publisher) {
     const anchor = parseUniqueJson(bytes);
     requireEnrollment(exact(anchor, ['mode', 'policy', 'policyDigest']) && anchor.mode === 'authenticated');
     const policy = validateBootstrapPolicy(anchor.policy);
-    requireEnrollment(policy.publisher === publisher && anchor.policyDigest === sha256Hex(canonicalJson(policy)));
+    requireEnrollment(anchor.policyDigest === sha256Hex(canonicalJson(policy)));
     return anchor;
   } catch { requireEnrollment(false); }
+}
+
+export async function loadBootstrapPolicy(source, publisher) {
+  const anchor = await loadHostAnchor(source);
+  requireEnrollment(anchor.policy.publisher === publisher);
+  return anchor;
 }

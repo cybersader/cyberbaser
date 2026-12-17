@@ -38,6 +38,12 @@ export async function startOwnerServices({ owners, socketPath, uid, socketGroup 
   const opened = [];
   try {
     opened.push(await startOwnerControl({ socketPath, ownerKeys, uid, socketGroup, publishStarter, publishBundle }));
+    if (owners.enrollment != null) {
+      const { startHostApproval } = await import('./enrollment-host.js');
+      const { loadBootstrapPolicy } = await import('./enrollment-policy.js');
+      const { policy } = await loadBootstrapPolicy(owners.enrollment.source, ownerKeys.publisher);
+      if (policy.provider.kind === 'passkey') opened.push(await startHostApproval({ checkpointDirectory, gate: ownerKeys.enrollment, uid }));
+    }
     // Only the independent administrative handoff or authorized loopback page
     // may display enrollment material. Never put it in service logs.
     if (await ownerKeys.ensureEnrollment() !== null) {

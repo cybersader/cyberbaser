@@ -1,12 +1,13 @@
 // Obsidian running as a web page (for example OpenClast) instead of the
 // desktop or mobile app. Such a tab never receives obsidian:// links, so setup
 // and join links can also arrive in the page address:
+//   #cyberbaser-enroll=<one raw non-secret reference>
 //   #cyberbaser-setup=<the query string of the obsidian://cyberbaser-setup link>
 //   #cyberbaser-join=<the query string of the obsidian://cyberbaser-join link>
 // The payload is read once and removed from the address and history at once.
-import { JOIN_ACTION, SETUP_ACTION } from './setup-link.js';
+import { ENROLL_ACTION, enrollmentRef, JOIN_ACTION, SETUP_ACTION } from './setup-link.js';
 
-export const HASH_ACTIONS = Object.freeze([SETUP_ACTION, JOIN_ACTION]);
+export const HASH_ACTIONS = Object.freeze([ENROLL_ACTION, SETUP_ACTION, JOIN_ACTION]);
 const MAX_HASH_LENGTH = 4096;
 
 /** True only in a plain browser tab: http(s) page, not the Obsidian desktop (app://) or mobile app. */
@@ -21,6 +22,10 @@ export function isBrowserRuntime({ location = globalThis.location, platform = {}
  */
 export function readHashPayload(hash) {
   if (typeof hash !== 'string') return null;
+  if (hash.startsWith(`#${ENROLL_ACTION}`) || /[&#]cyberbaser-enroll=/u.test(hash)) {
+    const ref = hash.length <= MAX_HASH_LENGTH && enrollmentRef(hash);
+    return { action: ENROLL_ACTION, params: ref ? { action: ENROLL_ACTION, ref } : null };
+  }
   const action = HASH_ACTIONS.find((name) => hash.startsWith(`#${name}=`));
   if (action === undefined) return null;
   const query = hash.slice(action.length + 2);

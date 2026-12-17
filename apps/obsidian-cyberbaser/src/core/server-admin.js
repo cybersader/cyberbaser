@@ -70,14 +70,18 @@ export function memoryPins() {
 
 /**
  * request(command, input): one signed request to the paired node.
- * ring: { identity(), signAdmin(intent, tap) } from the owner-ring client.
+ * ring: { adminReady(), signAdmin(intent, tap) } from the owner-ring client.
  */
 // pins: { get(site), set(site, key) }, this device's record of each added
 // site's gatekeeper key, set the first time a certified key is used.
 export function createServerAdmin({ request, ring, pins = memoryPins() }) {
+  async function ready() {
+    const identity = await ring?.adminReady?.();
+    if (!identity?.joined || identity.pendingClaim || identity.pendingEnrollment || !HASH.test(identity.publisher ?? '')) refuse('admin-not-ring');
+    return identity;
+  }
   async function signed(kind, subject, tap) {
-    const identity = await ring.identity();
-    if (!identity?.joined || identity.pendingClaim) refuse('admin-not-ring');
+    const identity = await ready();
     const challenge = await request('readAdminChallenge', { admin: true });
     // The node's site 1 must be the site this device's ring was made for.
     if (challenge?.admin !== identity.publisher || typeof challenge.nonce !== 'string'
@@ -92,6 +96,7 @@ export function createServerAdmin({ request, ring, pins = memoryPins() }) {
   return Object.freeze({
     /** The server's sites, or null when this node is not a server's first site. */
     async sites() {
+      await ready();
       const reply = await request('readServerAdmin', { sites: true });
       if (!Array.isArray(reply?.sites) || reply.sites.length > 64) refuse('admin-unavailable');
       return reply.sites.map(site).filter((entry) => entry !== null);
@@ -115,8 +120,7 @@ export function createServerAdmin({ request, ring, pins = memoryPins() }) {
       // Who may receive the token is decided here, not by the node: site 1's
       // gatekeeper (the key this device's ring was made for) must certify the
       // added site's gatekeeper key, and that key must sign the sealing key.
-      const identity = await ring.identity();
-      if (!identity?.joined || identity.pendingClaim || !HASH.test(identity.publisher ?? '')) refuse('admin-not-ring');
+      const identity = await ready();
       const reply = await request('readPublicSealKey', { site: slug });
       const certificate = reply?.certificate?.body;
       const body = reply?.statement?.body;
@@ -149,8 +153,7 @@ export function createServerAdmin({ request, ring, pins = memoryPins() }) {
      * device's pin. Returns what the confirmation shows; nothing is signed.
      */
     async prepareRedeploy(slug) {
-      const identity = await ring.identity();
-      if (!identity?.joined || identity.pendingClaim || !HASH.test(identity.publisher ?? '')) refuse('admin-not-ring');
+      const identity = await ready();
       const reply = await request('readPublicRedeployChallenge', { site: slug });
       const certificate = reply?.certificate?.body;
       if (certificate?.v !== 1 || certificate.kind !== 'site-gatekeeper' || certificate.admin !== identity.publisher || certificate.site !== slug

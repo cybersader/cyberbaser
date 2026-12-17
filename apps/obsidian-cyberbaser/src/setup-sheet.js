@@ -3,7 +3,7 @@ import { qrMatrix, qrPath } from '../../owner-alpha/src/qr.js';
 import { messageFor } from './core/controller.js';
 import { validNewPin } from './core/pin-key.js';
 import { checkKitWords, recoveryKitDocument, saveRecoveryKit } from './core/recovery-kit.js';
-import { ADD_RING_ACTION } from './core/setup-link.js';
+import { ADD_RING_ACTION, enrollmentRef } from './core/setup-link.js';
 import { desktopRecoveryStorage } from './recovery-kit-save.js';
 
 const PIN_HINT = '8+ digits, or a passphrase of 12+ characters.';
@@ -306,6 +306,110 @@ export class SetupSheet extends GuidedModal {
       this.close();
       new AddPhoneSheet(this.plugin, this.siteName).open();
     });
+  }
+}
+
+export class ServerProfileSheet extends GuidedModal {
+  onOpen() {
+    this.page('Add server');
+    this.contentEl.createEl('p', { text: 'Choose the public profile supplied by your server operator. Get its 16-digit fingerprint independently, not from the download page.' });
+    const file = this.contentEl.createEl('input', { attr: { type: 'file', accept: '.json', 'aria-label': 'Public server profile' } });
+    const pin = this.contentEl.createEl('input', { attr: { placeholder: 'Profile fingerprint', autocomplete: 'off' } });
+    const actions = this.buttons();
+    this.action(actions, 'Verify profile', async () => {
+      const selected = file.files?.[0];
+      if (!selected || selected.size > 8192) throw new Error('profile-required');
+      await this.plugin.controller.enrollment.install(await selected.text(), pin.value);
+      this.busy = false;
+      this.close();
+      await this.plugin.openEnrollment(null);
+    }, true);
+    this.contentEl.createEl('p', { text: 'Already verified this server? Enter its non-secret reference or open a pending setup.' });
+    const input = this.contentEl.createEl('input', { attr: { placeholder: 'Enrollment reference', autocomplete: 'off' } });
+    this.action(this.contentEl, 'Continue', async () => {
+      const ref = input.value ? enrollmentRef(input.value.trim()) : null;
+      if (input.value && !ref) throw new Error('invalid-reference');
+      this.busy = false;
+      this.close();
+      await this.plugin.openEnrollment(ref);
+    });
+  }
+  showError() { this.message.setText('Check the public profile, independent fingerprint or enrollment reference.'); }
+}
+
+// Reuse the same local unlock choice, verified save and printed-kit challenge
+// as helper setup, never its claim, pairing code or automatic success path.
+export class EnrollmentSheet extends SetupSheet {
+  constructor(plugin, info) {
+    super(plugin, { siteName: `${info.serverName}, Site 1` });
+    this.enrollment = plugin.controller.enrollment;
+    this.info = info;
+  }
+  onOpen() {
+    if (this.info.pending || this.info.member) { this.visible = true; this.compare(this.info.review); }
+    else super.onOpen();
+  }
+  async connect(pin, tap) {
+    this.ticket = await this.enrollment.prepare({ pin, deviceLabel: this.deviceName, ref: this.info.ref }, tap);
+    this.kit = await recoveryKitDocument({ recoveryKit: this.ticket.recoveryKit, siteName: this.siteName });
+    this.state = 'kit';
+    this.kitStep();
+  }
+  async finishKit(save) {
+    try {
+      const review = await this.enrollment.saveKit(this.ticket, save);
+      if (review) { this.info = { ...this.info, canSubmit: true }; this.compare(review); }
+    } catch (error) {
+      const info = await this.enrollment.inspect().catch(() => null);
+      if (!info?.pending) throw error;
+      this.info = info;
+      this.compare(info.review);
+    }
+  }
+  compare(review) {
+    this.ticket = this.kit = null;
+    this.state = 'pending';
+    clearTimeout(this.timer);
+    this.page(this.siteName);
+    this.contentEl.createEl('p', { text: this.info.origin });
+    if (review) {
+      this.contentEl.createEl('p', { text: `Device: ${review.deviceLabel}. Compare these values before approving:` });
+      this.contentEl.createEl('strong', { text: review.display });
+      this.contentEl.createEl('p', { text: 'Genesis fingerprint' });
+      this.contentEl.createEl('code', { text: review.fingerprint });
+      this.contentEl.createEl('p').createEl('a', { text: 'Open approval page', attr: { href: review.url, target: '_blank', rel: 'noopener noreferrer' } });
+      let delay = 2000;
+      const poll = async () => {
+        if (!this.visible || this.state !== 'pending' || Date.now() >= review.expiresAt) return;
+        const pinned = await this.enrollment.status().catch(() => false);
+        if (!this.visible || this.state !== 'pending') return;
+        if (pinned) this.message.setText('Approval received. Pair now to verify this device.');
+        else this.timer = setTimeout(poll, delay = Math.min(delay * 2, 30000));
+      };
+      this.timer = setTimeout(poll, delay);
+    }
+    this.contentEl.createEl('p', { text: 'After approval, pair this device. If interrupted, retry with the same saved keys, even after the request expires.' });
+    const actions = this.buttons();
+    this.action(actions, 'Pair and verify', async (tap) => {
+      try { await this.enrollment.pair(tap, this.info.member ? { ref: this.info.ref, deviceLabel: this.deviceName } : null); }
+      catch (error) {
+        const current = await this.enrollment.inspect().catch(() => null);
+        if (current?.pending) this.info = current;
+        throw error;
+      }
+      clearTimeout(this.timer);
+      this.state = 'done';
+      this.plugin.signingEnrolled = true;
+      this.plugin.serverAdminProbe = null;
+      this.page('Administrator device verified');
+      this.action(this.buttons(), 'Manage server', () => this.plugin.openManageServer(), true);
+    }, true);
+    if (this.info.canSubmit && (!review || Date.now() >= review.expiresAt)) this.action(actions, 'Retry request', async (tap) => this.compare(await this.enrollment.resubmit(tap)));
+    this.dismiss(actions);
+  }
+  showError(error) {
+    if (this.state === 'pending') this.message.setText('Not verified. Check approval and connectivity, then retry with this device.');
+    else super.showError(error);
   }
 }
 
