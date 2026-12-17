@@ -9,7 +9,7 @@ tags: [design, identity, administration, security, pairing]
 
 **No terminal during enrollment** with a provisioned, armed OIDC policy (Option A), or when adding devices after genesis. Option B has one exception: until there is a dedicated host management UI, an operator must approve the **first passkey** from the host admin CLI. Neither path requires a Linux desktop helper or a secret pasted between windows.
 
-**Decision, 2026-12-17:** support both bootstrap-only OpenID Connect (OIDC) and embedded Better Auth with WebAuthn passkeys over one device-initiated Iroh flow. **The wire contract and publisher gate are implemented and tested with synthetic evidence. Enrollment is not enabled.** The selection is the two options, not a particular issuer, domain, host change or public deployment. The mechanism below preserves [Owner identity](/cyberbaser/design/owner-identity/): the ring is the root after setup. Signing in is not signing a publication, a ring change or an administrative intent.
+**Decision, 2026-12-17:** support both bootstrap-only OpenID Connect (OIDC) and embedded Better Auth with WebAuthn passkeys over one device-initiated Iroh flow. **The wire contract, publisher gate and [private authentication backend](/cyberbaser/agent-context/zz-log/2026-12-17-admin-enrollment-auth/) are implemented with synthetic verification. Enrollment is not enabled.** The selection is the two options, not a particular issuer, domain, host change or public deployment. The mechanism below preserves [Owner identity](/cyberbaser/design/owner-identity/): the ring is the root after setup. Signing in is not signing a publication, a ring change or an administrative intent.
 
 ## What stops a second person from taking Site 1?
 
