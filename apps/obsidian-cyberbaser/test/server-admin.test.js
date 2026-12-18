@@ -2,6 +2,7 @@
 // carrier to site 1's node, which admits ring-signed admin intents against
 // site 1's real gatekeeper, and an added site's real gatekeeper that seals
 // its first-device claim to this device.
+import { expectRejected } from '../../owner-alpha/test/async-assert.js';
 import { afterEach, expect, test } from 'bun:test';
 import { randomBytes } from 'node:crypto';
 import { chmod, mkdir, mkdtemp, realpath } from 'node:fs/promises';
@@ -128,8 +129,7 @@ test('Manage server over Iroh: a ring device adds, pauses and invites with real 
 
   expect((await admin.server.sites()).map((site) => site.slug)).toEqual(['site-1']);
   // A tap that is not real signs nothing and changes nothing.
-  await expect(admin.server.addSite({ label: 'Cyberchief', repository: 'cybersader/cyberchief' }, { isTrusted: true }))
-    .rejects.toMatchObject({ reason: 'tap-required' });
+  await expectRejected(admin.server.addSite({ label: 'Cyberchief', repository: 'cybersader/cyberchief' }, { isTrusted: true }), { reason: 'tap-required' });
   expect((await host.list()).length).toBe(1);
   await admin.server.addSite({ label: 'Cyberchief', repository: 'cybersader/cyberchief', owner: 'Dad' }, finger());
   await admin.server.pause('cyberchief', finger());
@@ -152,6 +152,6 @@ test('Manage server over Iroh: a ring device adds, pauses and invites with real 
   const other = make('vault:other');
   await other.pair(pairing.start({ kind: 'owner-device', access: 'full', label: 'Phone' }).code, { requireInHand: true });
   await other.ring.bootstrap(siteB.ownerKeys.publisher, finger());
-  await expect(other.server.pause('cyberchief', finger())).rejects.toBeDefined();
+  expect(await expectRejected(other.server.pause('cyberchief', finger()))).toBeDefined();
   expect((await host.list()).find((site) => site.slug === 'cyberchief').state).not.toBe('paused');
 });

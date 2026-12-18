@@ -40,6 +40,16 @@ function pollReady() {
       // Setup never redirects `/`; only the signed-in owner server does. Do
       // not follow the redirect, which can point to the separate reader port.
       const home = await probe('/');
+      // A plain 503 can be a temporary proxy error. Only the private setup
+      // probe marks a terminal failure. Never display a header verbatim.
+      const failure = home.status === 503 && home.headers.get('X-Cyberbaser-Startup-Failure');
+      if (failure) {
+        document.getElementById('setup-ready-heading').textContent = 'The site could not start';
+        const build = ['quartz-build-failed', 'quartz-setup-failed', 'site-render-failed', 'renderer-build-failed'].includes(failure);
+        status.textContent = (build ? 'Cyberbaser could not build the private site.' : 'Cyberbaser could not start this site.')
+          + ' Return to Sites to see what went wrong. After fixing it, choose Pause, then Resume to try again.';
+        return;
+      }
       if (home.type === 'opaqueredirect' || home.status === 302) {
         status.textContent = 'Cyberbaser is ready to open.';
         actions.hidden = false;
@@ -52,7 +62,12 @@ function pollReady() {
         return;
       }
     } catch { /* No listener during handover. */ }
-    if (Date.now() - started >= 30_000) status.textContent = 'Still starting. This can take a minute the first time.';
+    const elapsed = Date.now() - started;
+    if (elapsed >= 15 * 60_000) {
+      status.textContent = 'Cyberbaser could not confirm that the site started. Check the server status before trying again.';
+      return;
+    }
+    if (elapsed >= 30_000) status.textContent = 'Still starting. This can take a minute the first time.';
     setTimeout(check, 1500);
   }
   void check();

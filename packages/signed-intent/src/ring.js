@@ -103,8 +103,8 @@ function littleEndian(bytes) {
 }
 
 function validPoint(bytes) {
-  if (bytes.length !== 32) return false;
-  const encodedY = bytes.slice();
+  if (!(bytes instanceof Uint8Array) || bytes.length !== 32) return false;
+  const encodedY = new Uint8Array(bytes);
   encodedY[31] &= 127;
   const y = littleEndian(encodedY);
   if (y >= P || SMALL_ORDER.has(hex(encodedY))) return false;
@@ -121,10 +121,18 @@ function validPoint(bytes) {
   return result === 1n;
 }
 
+// Detached ring-device proofs use the same point and scalar checks as entries.
+export function validEd25519Signature(signature) {
+  return signature instanceof Uint8Array && signature.length === 64
+    && validPoint(signature.subarray(0, 32)) && littleEndian(signature.subarray(32)) < L;
+}
+
+export { validPoint as validEd25519Point };
+
 const ed25519 = Object.freeze({
   validatePublicKey: validPoint,
   async verify({ publicKey, message, signature }) {
-    if (signature.length !== 64 || !validPoint(signature.subarray(0, 32)) || littleEndian(signature.subarray(32)) >= L) return null;
+    if (!validEd25519Signature(signature)) return null;
     const subtle = globalThis.crypto.subtle;
     const key = await subtle.importKey('raw', publicKey, 'Ed25519', false, ['verify']);
     return await subtle.verify('Ed25519', key, signature, message) ? 'device' : null;

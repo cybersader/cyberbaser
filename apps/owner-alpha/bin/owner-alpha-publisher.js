@@ -129,7 +129,7 @@ export async function enrollCodeCli({ directory, reset = false, out = (line) => 
 
 // Standard input is the public signed history only. The administrator obtains
 // the first pin independently from the installed client, not from the site app.
-export async function importOwnerRingCli({ directory, checkpointDirectory, pin = null, input = process.stdin,
+export async function importOwnerRingCli({ directory, checkpointDirectory, enrollment = null, pin = null, input = process.stdin,
   out = (line) => process.stdout.write(`${line}\n`) }) {
   let size = 0;
   const chunks = [];
@@ -140,7 +140,7 @@ export async function importOwnerRingCli({ directory, checkpointDirectory, pin =
     chunks.push(bytes);
   }
   const history = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks)));
-  const ring = await createOwnerRing({ directory, checkpointDirectory });
+  const ring = await createOwnerRing({ directory, checkpointDirectory, enrollment });
   const { head } = await ring.importHistory(history, { pin });
   out(`Accepted key ring ${head.ringId}, entry ${head.seq}.`);
   return head;

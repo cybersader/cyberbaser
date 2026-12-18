@@ -7,10 +7,16 @@
 //   CYBERBASER_QUARTZ_SEED_DIR=/path/to/verified/seed bun test packaging/test/binary-smoke.test.js
 import { afterAll, beforeAll, expect, test } from 'bun:test';
 import { spawn, spawnSync } from 'node:child_process';
-import { copyFile, mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
+import { chmod, copyFile, mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
+import { startAuthSocket } from '../../apps/owner-alpha/src/publisher/auth-socket.js';
+import { approveRegistration, startHostApproval } from '../../apps/owner-alpha/src/publisher/enrollment-host.js';
+import { clean, cleanup, fixture, host, passkey } from '../../apps/owner-alpha/test/enrollment-fixture.js';
+import { daemonEnv } from '../../apps/owner-alpha/test/auth-daemon-fixture.js';
+import { authBrowser } from '../../apps/owner-alpha/test/auth-fixture.js';
+import { authenticator } from '../../apps/owner-alpha/test/passkey-authenticator.js';
 
 const REPO = path.resolve(import.meta.dir, '..', '..');
 const SEED = process.env.CYBERBASER_QUARTZ_SEED_DIR ?? null;
@@ -37,7 +43,7 @@ test('every mode answers --help from an empty directory', () => {
   spawnSync('mkdir', [empty]);
   const main = run(['--help'], { cwd: empty });
   expect(main.status).toBe(0);
-  for (const mode of ['node', 'publisher', 'intake', 'pair', 'install', 'uninstall', 'status']) {
+  for (const mode of ['node', 'publisher', 'auth', 'intake', 'pair', 'install', 'uninstall', 'status']) {
     expect(main.stdout).toContain(`  ${mode}`);
     const one = run([mode, '--help'], { cwd: empty });
     expect(one.status).toBe(0);
@@ -52,6 +58,79 @@ test('the Iroh addon is inside the program: pairing loads it with no files besid
   const result = run(['pair', 'not-a-code'], { cwd: path.join(scratch, 'empty') });
   expect(result.stderr.trim()).toBe('invalid-pairing-code');
 });
+
+// Map this user to the production auth UID. Namespace root creates the
+// policy on private tmpfs, then drops privilege before launching the CLI.
+// No Docker daemon, network, source imports, preload or host root required.
+const namespace = (uid, gid) => ['--user', '--map-auto', `--map-user=${uid}`, `--map-group=${gid}`, '--setuid=0', '--setgid=0', '--mount', '--net'];
+const canMap = process.platform === 'linux' && spawnSync('unshare', [...namespace(65531, 65531), 'true']).status === 0;
+test.skipIf(!canMap)('compiled truenas-auth initializes SQLite and relays a passkey over a read-only publisher mount', async () => {
+  const f = await fixture({ provider: passkey, arm: false });
+  try {
+    f.policy.opensAt = f.clock.at = Date.now();
+    f.policy.closesAt = f.clock.at + 60000;
+    await f.gate.arm();
+    const review = await f.prepare();
+    const env = await daemonEnv(f.root, 65531);
+    const publisher = await startAuthSocket({ ring: f.ring, address: env.CYBERBASER_AUTH_SOCKET_PATH, authUid: process.getuid() });
+    clean.push(() => publisher.close());
+    const management = await startHostApproval({ checkpointDirectory: f.options.checkpointDirectory, gate: f.gate });
+    clean.push(() => management.close());
+    const empty = await mkdtemp(path.join(scratch, 'auth-'));
+    await chmod(f.root, 0o711); // allow traversal to the synthetic bind source
+    const child = spawn('unshare', [...namespace(65531, 65531), 'sh', '-ec', `
+      mount -t tmpfs -o mode=0755,size=1m tmpfs /mnt
+      umask 022
+      cat > /mnt/policy.json
+      mkdir /mnt/publisher
+      mount --bind "$1" /mnt/publisher
+      mount -o remount,bind,ro /mnt/publisher
+      exec setpriv --reuid 65531 --regid 65531 --keep-groups "$2" truenas-auth
+    `, 'auth-smoke', path.dirname(env.CYBERBASER_AUTH_SOCKET_PATH), program], { cwd: empty,
+      env: { ...env, PATH: '/usr/bin:/bin', CYBERBASER_AUTH_POLICY: '/mnt/policy.json', CYBERBASER_AUTH_SOCKET_PATH: '/mnt/publisher/publisher.sock' } });
+    let output = '';
+    for (const stream of [child.stdout, child.stderr]) stream.on('data', (chunk) => { output += chunk; });
+    const exited = new Promise((resolve) => child.once('close', resolve));
+    clean.push(async () => { if (child.exitCode === null) child.kill(); await exited; });
+    child.stdin.end(await f.enrollment.source());
+    const app = authBrowser(env.CYBERBASER_AUTH_INGRESS_SOCKET);
+    for (let i = 0; i < 200 && child.exitCode === null; i++) {
+      if ((await readdir(path.dirname(app.socket))).includes('auth.sock')) break;
+      await delay(25);
+    }
+    expect(child.exitCode, output).toBeNull();
+    expect(await readdir(env.CYBERBASER_AUTH_STATE)).toContain('accounts.sqlite');
+    expect((await app.begin(review)).status).toBe(200);
+    const page = await app.request('register');
+    const code = page.text.match(/registration code on the host: <strong>([a-f0-9 ]+)</u)[1].replaceAll(' ', '');
+    // Exercise both compiled docker-exec subcommands under the publisher
+    // identity. Only the public grant and signature cross the pipe.
+    async function call(op, request) {
+      const exchange = Bun.spawn(['unshare', ...namespace(65533, 65530), 'sh', '-ec', `
+        mount -t tmpfs -o mode=0755,size=1m tmpfs /var/lib
+        mkdir /var/lib/cyberbaser-publisher-checkpoint
+        mount --bind "$1" /var/lib/cyberbaser-publisher-checkpoint
+        exec setpriv --reuid 65533 --regid 65530 --keep-groups "$2" publisher registration-exchange "$3"
+      `, 'approval-smoke', f.options.checkpointDirectory, program, op], { cwd: empty, env: { PATH: '/usr/bin:/bin' },
+        stdin: Buffer.from(JSON.stringify(request)), stdout: 'pipe', stderr: 'pipe' });
+      const text = await new Response(exchange.stdout).text();
+      expect(await exchange.exited, await new Response(exchange.stderr).text()).toBe(0);
+      return JSON.parse(text);
+    }
+    await approveRegistration({ call, policy: f.policy, code, confirm: () => true, loadHostKey: () => host.cryptoKey });
+    const options = (await app.post('register')).json();
+    const auth = await authenticator(options.user.id);
+    const registration = auth.register(options);
+    const authentication = auth.get((await app.post('assertion', { registration })).json());
+    expect((await app.post('finish', { authentication })).status).toBe(200);
+    await app.request('confirm');
+    expect((await app.post('confirm')).status).toBe(200);
+    expect((await f.gate.operatorStatus()).pinned).toBe(true);
+    child.kill('SIGTERM');
+    expect(await exited, output).toBe(0);
+    expect(output).toBe('');
+  } finally { await cleanup(); }
+}, 30000);
 
 async function prepareAppRoot() {
   const root = path.join(scratch, 'app');

@@ -1,0 +1,12 @@
+---
+title: Added sites report repository setup and startup failures
+description: How a connected site leaves setup, and how a failed build reaches the setup window without exposing renderer output.
+---
+
+The [first added site](/cyberbaser/agent-context/zz-log/2026-11-30-multi-site-and-cyberchief-in-openclast/) exposed three problems. The repository prompt survived a successful build, the setup window kept waiting after a failed build, and the server log did not distinguish a settings error from a permission problem.
+
+On handover, restart or reload, a site that reaches normal operation while still marked `setting-up` now shows **Waiting for the owner** without an invitation. A name in the registry is not proof of ownership. If the site's own gatekeeper confirms a pinned owner, the site goes to `ready` instead. The registry checks the prior state inside its write queue so a late build cannot undo a pause. Resume starts the same checks rather than assuming a successful build.
+
+Setup releases its port before the build starts. If startup fails, the private management connection can still answer the finishing browser's `HEAD /` probe for 15 minutes. It does not reopen setup or grant a session on the finished site. The window stops polling and directs the administrator back to Sites. If contact is lost entirely, the window stops after 15 minutes without claiming that the build failed. The site list and logs use fixed descriptions selected from known failure signals, never excerpts from a renderer or a repository.
+
+**Local verification only.** On Bun 1.3.11, 190 tests passed across 14 files, with the opt-in real Quartz test skipped. A disposable setup and private management socket exercised a failed handover and rejected probes from the wrong session. Synthetic renderer failures covered settings and permission errors, including credentials and paths in the error text. No live site or registry was changed.

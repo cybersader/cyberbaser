@@ -2,9 +2,11 @@ import { ringEntryHash, verifyRing } from '../../../../packages/signed-intent/sr
 import { b64url, fromB64url, hex, sha256, verifyPublisherStatement } from '../../../../packages/signed-intent/src/webcrypto.js';
 import { createFirstOwnerRing, createGenesis, createRingDevice, prepareRecoveryKit, signRingEntry } from './ring-bootstrap.js';
 import { ringClaimMac } from '../../../../packages/signed-intent/src/ring-claim.js';
+import { consoleHandoff, signConsoleCertificate, signConsoleRevocation } from '../../../../packages/signed-intent/src/admin-enrollment.js';
 import { signAdminIntent } from '../../../../packages/signed-intent/src/admin-intent.js';
 import { approvalFor, ApprovalProblem, intentDigest } from './signing.js';
-import { PAIRING_WORDS, utf8 } from './wire.js';
+import { check, enrollmentStatus, pairSite1, pollDeviceAuthorization, serverProfile, submitCandidate } from './admin-enrollment.js';
+import { createDeviceKey, PAIRING_WORDS, utf8 } from './wire.js';
 import { calibratePinIterations, validNewPin, wrapDeviceKey } from './pin-key.js';
 import { validWrappedKey, wrappedKeyMethod } from './device-key.js';
 import { validPinRetry } from './pin-unlock.js';
@@ -37,7 +39,7 @@ function genesisAnchor(fingerprint) {
 }
 
 /** Owns the vault-local checkpoint and sealed key. The paired site only relays public data. */
-export function createOwnerRingClient({ backend, scope, request, tapGate, unlockProvider = null, now = Date.now,
+export function createOwnerRingClient({ backend, scope, request, tapGate, enrollmentClient = null, pairingStore = null, onPaired = null, unlockProvider = null, now = Date.now,
   random = (n) => globalThis.crypto.getRandomValues(new Uint8Array(n)), pinIterations = calibratePinIterations }) {
   const load = async () => {
     const record = await backend.get(scope);
@@ -63,9 +65,9 @@ export function createOwnerRingClient({ backend, scope, request, tapGate, unlock
     return next;
   };
 
-  async function signedHead(publisher, nonce = null) {
+  async function signedHead(publisher, nonce = null, send = request) {
     const challenge = b64url(random(32));
-    const { body, signature } = await request('readOwnerRing', { challenge, nonce }) ?? {};
+    const { body, signature } = await send('readOwnerRing', { challenge, nonce }) ?? {};
     const head = body?.head;
     if (body?.v !== 1 || body.kind !== 'owner-ring-view' || body.publisher !== publisher || body.challenge !== challenge
       || body.nonce !== nonce || !isHash(head?.ringId) || !isHash(head.hash)
@@ -74,16 +76,18 @@ export function createOwnerRingClient({ backend, scope, request, tapGate, unlock
     return head;
   }
 
-  async function checked(record, nonce = null, { exactGenesis = false } = {}) {
+  async function checked(record, nonce = null, { exactGenesis = false, pairingRequest = null } = {}) {
     if (record === null) refuse('ring-not-configured');
-    const head = await signedHead(record.publisher, nonce);
+    if (record.enrollment && !pairingRequest) refuse('ring-unverified');
+    const send = pairingRequest ?? request;
+    const head = await signedHead(record.publisher, nonce, send);
     if (head.ringId !== record.anchor.ringId || head.seq < record.anchor.seq
       || (exactGenesis && !sameHead(record.anchor, head))) refuse('ring-unverified');
 
     const history = [];
     let bytes = 0;
     while (history.length <= head.seq) {
-      const page = await request('readOwnerRingPage', { head: head.hash, offset: history.length });
+      const page = await send('readOwnerRingPage', { head: head.hash, offset: history.length });
       if (!Array.isArray(page?.entries) || page.entries.length === 0 || history.length + page.entries.length > head.seq + 1) refuse('ring-unverified');
       bytes += utf8(JSON.stringify(page.entries)).length;
       if (bytes > MAX_HISTORY_BYTES) refuse('ring-unverified');
@@ -95,12 +99,12 @@ export function createOwnerRingClient({ backend, scope, request, tapGate, unlock
     if (!result.ok || !sameHead(result.state.head, head)) refuse('ring-unverified');
     const { state } = result;
     const active = state.devices.some((entry) => entry.keyId === record.device.keyId);
-    if (!sameHead(record.anchor, head) || (active && !record.joined)) {
-      record = { ...record, anchor: head, joined: record.joined || active, handoff: null };
+    if (!state.policy.sites.includes(record.publisher)) refuse('ring-site-not-covered');
+    if (!pairingRequest && (!sameHead(record.anchor, head) || active !== record.joined)) {
+      record = { ...record, anchor: head, joined: active, handoff: null };
       if (active) delete record.pendingClaim;
       await save(record);
     }
-    if (!state.policy.sites.includes(record.publisher)) refuse('ring-site-not-covered');
     return { state, active, record };
   }
 
@@ -179,7 +183,173 @@ export function createOwnerRingClient({ backend, scope, request, tapGate, unlock
     return confirmed.state;
   }
 
+  const profileScope = `admin-profile:${scope}`;
+  const pending = async () => {
+    const record = await load();
+    check(record?.enrollment && !record.joined && record.publisher === record.enrollment.profile.publisher);
+    return record;
+  };
+  async function newPairing(profile, deviceLabel) {
+    return { profile, deviceLabel, ...await createDeviceKey(), irohSecret: random(32) };
+  }
+  async function submit(record, key) {
+    const review = await submitCandidate(enrollmentClient, record.enrollment, key, now);
+    // The one-time display code and complete URI belong only to the live sheet.
+    const { userCode, verificationUri, verificationUriComplete, ...stored } = review;
+    await save({ ...record, enrollment: { ...record.enrollment, review: stored } });
+    return review;
+  }
+  // Use the ring queue for every transition. Pending keys are device-local,
+  // never a reusable setup link. A lost reply cannot erase or replace them.
+  const enrollment = Object.freeze({
+    install: serial(async (text, fingerprint) => {
+      const record = await load();
+      if (await pairingStore.load() || record?.pendingClaim || record?.enrollment || record?.handoff) refuse('ring-already-configured');
+      const profile = await serverProfile(text, fingerprint);
+      check(record ? record.publisher === profile.publisher : now() < profile.expiresAt);
+      await backend.put(profileScope, profile);
+      return profile.ref;
+    }),
+    // Settings may display the verified profile name, never its ticket or keys.
+    // A verified profile alone can be resumed before genesis is saved.
+    connection: serial(async () => {
+      const profile = await backend.get(profileScope);
+      if (!profile) return null;
+      const record = await load();
+      const pairing = await pairingStore.load();
+      if (record && profile.publisher !== record.publisher) return null;
+      if (pairing && profile.nodeId !== pairing.nodeId) return null;
+      if (!record && now() >= profile.expiresAt) return null;
+      return { serverName: profile.serverName, pending: !pairing && !record };
+    }),
+    inspect: serial(async (ref = null) => {
+      const record = await load();
+      const profile = record?.enrollment?.profile ?? await backend.get(profileScope);
+      const existing = await pairingStore.load();
+      if (existing && (!record?.enrollment || existing.publicKey !== record.enrollment.publicKey)) refuse('ring-already-configured');
+      check(profile && (ref === null || ref === profile.ref && now() < profile.expiresAt));
+      if (!record) check(now() < profile.expiresAt);
+      else check(!record.pendingClaim && !record.handoff && profile.publisher === record.publisher);
+      return { ref: profile.ref, serverName: profile.serverName, origin: profile.origin, pending: Boolean(record?.enrollment), member: Boolean(record && !record.enrollment),
+        canSubmit: Boolean(record?.enrollment?.genesis),
+        review: record?.enrollment?.review ?? null };
+    }),
+    prepare: serial(async ({ pin = null, deviceLabel, ref }, tap) => {
+      if (await load() || await pairingStore.load()) refuse('ring-already-configured');
+      const profile = await backend.get(profileScope);
+      check(profile && ref === profile.ref && now() < profile.expiresAt);
+      tapGate.consume(tap);
+      const key = await sealNew(pin);
+      const { recoveryKit, recoveryKey } = await prepareRecoveryKit();
+      const ticket = Object.freeze({ recoveryKit });
+      staged.set(ticket, { key, recoveryKey, enrollment: await newPairing(profile, deviceLabel) });
+      return ticket;
+    }),
+    saveKit: serial(async (ticket, verifySaved) => {
+      const stage = staged.get(ticket);
+      check(stage?.enrollment && !await load() && !await pairingStore.load());
+      if (await verifySaved(ticket.recoveryKit) !== true) return null;
+      const { key: { device, privateKey, wrappedKey }, recoveryKey, enrollment } = stage;
+      const { publisher } = enrollment.profile;
+      const { history, fingerprint } = await createGenesis({ device: { ...device, privateKey }, recoveryKey, sites: [publisher] });
+      check(!await pairingStore.load());
+      await backend.add(scope, { v: 2, publisher, device, wrappedKey, pinRetry: null, anchor: genesisAnchor(fingerprint),
+        joined: false, handoff: null, enrollment: { ...enrollment, genesis: history[0] } });
+      staged.delete(ticket);
+      const saved = await pending();
+      check(saved.device.keyId === device.keyId && saved.enrollment.privateKey?.extractable === false
+        && saved.enrollment.irohSecret?.length === 32 && saved.enrollment.publicKey === enrollment.publicKey);
+      return submit(saved, privateKey);
+    }),
+    resubmit: serial(async (tap) => {
+      const record = await pending();
+      check(record.enrollment.genesis && !await pairingStore.load());
+      return authorize(tap).withKey(record, 'submit your administrator request', saveRetry(record), (key) => submit(record, key));
+    }),
+    pollDevice: serial(async (expectedB = null) => {
+      const record = await pending();
+      const { enrollment } = record;
+      check(expectedB === null || enrollment.review?.B === expectedB);
+      if (enrollment.review?.state === 'failed') return { state: 'failed' };
+      const result = await pollDeviceAuthorization(enrollmentClient, enrollment);
+      if (result.state === 'failed') {
+        // Do not resume a burned exchange when the sheet is reopened.
+        await save({ ...record, enrollment: { ...enrollment, review: { ...enrollment.review, state: 'failed' } } });
+      }
+      return result;
+    }),
+    status: serial(async (expectedB = null) => {
+      const { enrollment } = await pending();
+      // A concurrent resubmission must not light up the old sheet's match code.
+      check(expectedB === null || enrollment.review?.B === expectedB);
+      return enrollmentStatus(enrollmentClient, enrollment);
+    }),
+    pair: serial(async (tap, member = null) => {
+      const provider = authorize(tap);
+      // An independently added ring member can pair without any live bootstrap
+      // transaction. Do not replace an existing pairing, even for the same site.
+      if (member) {
+        const current = await load();
+        const profile = await backend.get(profileScope);
+        check(current && !current.pendingClaim && !current.handoff && !current.enrollment && !await pairingStore.load()
+          && profile?.publisher === current.publisher && profile.ref === member.ref);
+        await save({ ...current, joined: false, enrollment: await newPairing(profile, member.deviceLabel) });
+      }
+      const record = await pending();
+      const existing = await pairingStore.load();
+      if (existing && existing.publicKey !== record.enrollment.publicKey) refuse('ring-already-configured');
+      const { head, pairing } = await provider.withKey(record, 'pair this administrator device', saveRetry(record),
+        (key) => pairSite1(enrollmentClient, record, key, now));
+      const { state, active } = await checked(record, null, {
+        pairingRequest: (name, input) => enrollmentClient.request(pairing, name, input) });
+      check(active && sameHead(head, state.head) && !state.pendingRecovery && state.policy.ringChangeStrength === 'device');
+      if (existing) check(existing.keyId === pairing.keyId && existing.nodeId === pairing.nodeId);
+      else await pairingStore.add(pairing);
+      const { enrollment: completed, ...joined } = record;
+      await save({ ...joined, joined: true, anchor: state.head });
+      onPaired(pairing);
+      return state.head;
+    }),
+  });
+
+  async function administrator() {
+    const loaded = await load();
+    if (!loaded?.joined || loaded.enrollment || loaded.pendingClaim) refuse('admin-not-ring');
+    const { state, record } = await member(loaded);
+    if (state.pendingRecovery || state.policy.ringChangeStrength !== 'device') refuse('admin-not-ring');
+    return { state, record };
+  }
+  // The independently imported profile survives genesis. Never learn an
+  // installation, publisher or auth origin from the pasted request.
+  async function browserPins(record) {
+    const profile = await backend.get(profileScope);
+    if (profile?.kind !== 'passkey' || profile.publisher !== record.publisher || !isHash(profile.nodeId)
+      || !fromB64url(profile.installationId, 32) || (await pairingStore?.load())?.nodeId !== profile.nodeId) return null;
+    const url = new URL(profile.origin);
+    check(url.protocol === 'https:' && url.origin === profile.origin);
+    return { publisher: record.publisher, origin: profile.origin, installationId: profile.installationId };
+  }
   return Object.freeze({
+    enrollment,
+    adminReady: serial(async ({ browser = false } = {}) => {
+      const { state, record } = await administrator();
+      return { publisher: record.publisher, keyId: record.device.keyId, joined: true,
+        ...(browser ? { head: state.head, browser: await browserPins(record) } : {}) };
+    }),
+    signBrowser: serial(async (request, tap) => {
+      const { state, record } = await administrator();
+      const pins = await browserPins(record);
+      const certificate = consoleHandoff(request, record.device.keyId, now());
+      check(pins && certificate.publisher === pins.publisher && certificate.origin === pins.origin
+        && certificate.installationId === pins.installationId && sameHead(state.head, certificate.head));
+      const provider = authorize(tap, state.policy.ringChangeStrength, state.policy.requireLocalUnlock);
+      const allow = request.action === 'allow';
+      const sign = allow ? signConsoleCertificate : signConsoleRevocation;
+      return provider.withKey(record, allow ? 'allow read-only browser sign-in' : 'revoke browser sign-in', saveRetry(record), async (key) => {
+        check(now() < request.expiresAt);
+        return { kind: 'cyberbaser.console-cert.v1', action: request.action, certificate, signature: await sign(key, certificate) };
+      });
+    }),
     prepareClaim: serial(async ({ publisher, claim, pin = null }, tap, pair) => {
       if (!isHash(publisher) || !isHash(claim)) refuse('ring-pin-invalid');
       if (await load() !== null) refuse('ring-already-configured');
@@ -222,7 +392,7 @@ export function createOwnerRingClient({ backend, scope, request, tapGate, unlock
     }),
     requestComparison: serial(async () => {
       const record = await load();
-      if (!record || record.joined || record.handoff !== null || record.pendingClaim) refuse('ring-join-unavailable');
+      if (!record || record.joined || record.handoff !== null || record.pendingClaim || record.enrollment) refuse('ring-join-unavailable');
       const code = codeFor(record);
       await request('requestRingComparison', { code });
       return comparisonWords(code);
@@ -278,7 +448,7 @@ export function createOwnerRingClient({ backend, scope, request, tapGate, unlock
     identity: serial(async () => {
       const record = await load();
       return record === null ? null : { keyId: record.device.keyId, publisher: record.publisher,
-        fingerprint: record.anchor.ringId, joined: record.joined, handoff: record.handoff, pendingClaim: Boolean(record.pendingClaim),
+        fingerprint: record.anchor.ringId, joined: record.joined, ...(record.enrollment ? { pendingEnrollment: true } : {}), handoff: record.handoff, pendingClaim: Boolean(record.pendingClaim),
         unlock: wrappedKeyMethod(record.wrappedKey) };
     }),
     bootstrap: serial(async (publisher, tap) => {
@@ -306,7 +476,7 @@ export function createOwnerRingClient({ backend, scope, request, tapGate, unlock
     }),
     joinCode: serial(async () => {
       const record = await load();
-      if (record === null || record.joined || record.handoff !== null || record.pendingClaim) return null;
+      if (record === null || record.joined || record.handoff !== null || record.pendingClaim || record.enrollment) return null;
       const code = codeFor(record);
       return { code, words: await comparisonWords(code) };
     }),
@@ -363,6 +533,7 @@ export function createOwnerRingClient({ backend, scope, request, tapGate, unlock
       const loaded = await load();
       if (loaded === null || intent?.admin !== loaded.publisher || intent.keyId !== loaded.device.keyId) refuse('admin-invalid');
       const { state, record } = await member(loaded);
+      if (state.pendingRecovery) refuse('admin-not-ring');
       const provider = authorize(tap, state.policy.ringChangeStrength, state.policy.requireLocalUnlock);
       return provider.withKey(record, 'manage your Cyberbaser server', saveRetry(record), (key) => {
         if (intent.expiresAt <= now()) refuse('approval-expired');
