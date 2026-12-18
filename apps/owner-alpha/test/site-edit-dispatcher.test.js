@@ -180,7 +180,7 @@ test('server maps relative UTF-8 only; rejects splits, coverage, hidden ranges a
 test('client model is identical apart from random identifiers across private lengths, no owner methods or source metadata', async () => {
   const a = await fixture();
   const b = await fixture(chief, { p: page(prose, prefix.replace('Private', 'Private'.repeat(500))) });
-  expect(Object.keys(a.api).sort()).toEqual(['open', 'registerRevocation', 'status', 'submit']);
+  expect(Object.keys(a.api).sort()).toEqual(['dispatch', 'open', 'pin', 'registerRevocation', 'status', 'submit']);
   const first = await a.open();
   const second = await b.open();
   for (const result of [first, second]) {

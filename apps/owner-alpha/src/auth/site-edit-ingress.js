@@ -140,7 +140,10 @@ export function createSiteEditIngress({ registry, providersBySite, dispatchersBy
       // The receiver must independently verify and consumeNonce before lookup.
       // Pass no HTTP request, session cookie, generic RPC verb or provider API.
       const result = await dispatch({ action, body, request: proof.request, signature: proof.signature,
-        certificate: proof.certificate, certificateSignature: proof.certificateSignature });
+        certificate: proof.certificate, certificateSignature: proof.certificateSignature, now: now(), peerId: pin.origin });
+      if (action === 'open' && result?.ok === false && result?.code === 'page-unverified' && typeof result?.message === 'string') {
+        return send(409, JSON.stringify({ ok: false, code: 'page-unverified', message: result.message }), 'application/json');
+      }
       check(result?.ok === true);
       return json(result);
     } catch { return send(403, 'Request refused.'); }

@@ -1,14 +1,17 @@
 import { afterEach, expect, test } from 'bun:test';
-import { generateKeyPairSync, randomBytes, sign } from 'node:crypto';
+import { createHash, generateKeyPairSync, randomBytes, sign } from 'node:crypto';
 import { chmodSync, lstatSync, mkdtempSync, readdirSync, rmdirSync, symlinkSync, unlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Database } from 'bun:sqlite';
-import { canonicalJson, sha256, signConsoleCertificate, signSiteEditCertificate, signSiteEditRevocation,
-  siteEditCertificateDigest, validateSiteEditRegistry, verifySiteEditCertificate, verifySiteEditRequest } from '../../../packages/signed-intent/src/index.js';
+import { canonicalJson, sha256, signConsoleCertificate, signSiteEditApply, signSiteEditCertificate, signSiteEditDecision,
+  signSiteEditRevocation, siteEditCertificateDigest, siteEditDecisionDigest, validateSiteEditRegistry,
+  verifySiteEditCertificate, verifySiteEditRequest } from '../../../packages/signed-intent/src/index.js';
 import { DEFAULT_RING_POLICY, ringEntryBytes, ringEntryHash, ringKeyId, verifyRing } from '../../../packages/signed-intent/src/ring.js';
 import { countEditorsNeedingRenewal, createSiteEditPasskeyProvider, validateEditIdentityProvider } from '../src/auth/site-edit-provider.js';
 import { createSiteEditIngress, validateIngressProxyConfig } from '../src/auth/site-edit-ingress.js';
+import { buildSiteEditIndex } from '../src/site-edit/index-store.js';
+import { createSiteEditDispatcher, verifySiteEditOwnerApply, verifySiteEditOwnerDecision } from '../src/site-edit/dispatcher.js';
 import { expectRejected } from './async-assert.js';
 
 const b64 = bytes => Buffer.from(bytes).toString('base64url');
@@ -335,11 +338,11 @@ function ingress(fixtures) {
         return { ok: true, handle };
       }
       if (action === 'submit' && handles.get(body.handle) === admitted.sessionBinding) {
-        const receipt = token();
-        receipts.set(receipt, request.principal);
-        return { ok: true, receipt };
+        const receiptId = token();
+        receipts.set(receiptId, request.principal);
+        return { ok: true, receiptId };
       }
-      return { ok: action === 'status' && receipts.get(body.receipt) === request.principal };
+      return { ok: action === 'status' && receipts.get(body.receiptId) === request.principal };
     } });
   }
   const config = { registry, providersBySite, dispatchersBySite, now: () => fixtures[0].at };
@@ -419,7 +422,7 @@ test('inert GET, same-site hostile reader, action CSRF, duplicate fields and ide
   const session = await browserLogin(app.handle, f);
   const reads = f.reads;
   for (const [route, s, body] of [[loginStart, pre, {}], [loginFinish, pre, { authentication: {} }], [logout, session, {}], [editOpen, session, open.body],
-    [editSubmit, session, { handle: token(), requestId: token(), operations: [{}] }], [editStatus, session, { receipt: token() }]]) {
+    [editSubmit, session, { handle: token(), requestId: token(), operations: [{}] }], [editStatus, session, { receiptId: token() }]]) {
     for (const patch of [{ origin: pin.publicBaseUrl }, { origin: null }, { origin: 'null' }, { fetch: 'same-site' }, { fetch: null },
       { csrf: null }, { csrf: token() }, { csrf: route === editOpen ? session.csrf[editStatus] : session.csrf[editOpen] }]) {
       expect((await post(app, f, s, route, body, patch)).status).toBe(403);
@@ -478,7 +481,7 @@ test('two publishers sharing a ring never share credentials, dispatchers, sessio
   const submission = { handle: opened.json.handle, requestId: token(), operations: [{ text: 'Saturday' }] };
   const sent = await post(app, a, aSession, editSubmit, submission);
   expect(sent.status).toBe(200);
-  const status = { receipt: sent.json.receipt };
+  const status = { receiptId: sent.json.receiptId };
   expect((await post(app, a, aSession, editStatus, status)).status).toBe(200);
   expect(a.calls.map(item => item.action)).toEqual(['open', 'submit', 'status']);
   expect(b.calls.length).toBe(0);
@@ -517,4 +520,95 @@ test('NPM preflight requires one exact TLS vhost, spoof rejection before allowli
     ...['127.0.0.1:4000', 'localhost', 'app:1234', '[::1]:9090', 'unix:/another.sock'].map(host => ['unix:' + socketPath, host])]) {
     expect(valid(config.replace(part, replacement))).toBe(false);
   }
+});
+
+test('end-to-end Wave 1 vertical slice wires ingress, passkey provider, real dispatcher, span index and owner guards across two sites', async () => {
+  const a = await certify(await fixture(pins[0]));
+  const b = await certify(await fixture(pins[1]));
+  const sourceA = Buffer.from('---\ntitle: Chief Post\ndraft: false\n---\nOn Friday.\r\n', 'utf8');
+  const sourceB = Buffer.from('---\ntitle: Base Note\n---\nOn Monday.\n', 'utf8');
+  const gitBlob = (bytes) => createHash('sha1').update(`blob ${bytes.length}\0`).update(bytes).digest('hex');
+  const pageHash = (text) => createHash('sha256').update(Buffer.from(text, 'utf8')).digest('hex');
+  const commitA = 'a'.repeat(40);
+  const commitB = 'b'.repeat(40);
+  const digestA = pageHash('On Friday.');
+  const digestB = pageHash('On Monday.');
+  const indexA = buildSiteEditIndex({
+    pin: a.pin, deploymentVersion: 'dep-a1', commit: commitA, policyRevision: 'pol-a1', rendererPin: 'quartz-4.5.2',
+    pages: [{ pagePath: '/some-post', repository: 'https://github.com/cybersader/cyberchief.git', repoPath: 'content/some-post.md', mode: '100644',
+      blobSha: gitBlob(sourceA), pageDigest: digestA, sourceBytes: sourceA, publicText: 'On Friday.', hiddenRanges: [],
+      blocks: [{ kind: 'paragraph', startByte: sourceA.indexOf('On Friday.'), endByte: sourceA.indexOf('On Friday.') + 10, text: 'On Friday.' }] }],
+  });
+  const indexB = buildSiteEditIndex({
+    pin: b.pin, deploymentVersion: 'dep-b1', commit: commitB, policyRevision: 'pol-b1', rendererPin: 'quartz-4.5.2',
+    pages: [{ pagePath: '/some-post', repository: 'https://github.com/cybersader/cyberbase.git', repoPath: 'content/some-post.md', mode: '100644',
+      blobSha: gitBlob(sourceB), pageDigest: digestB, sourceBytes: sourceB, publicText: 'On Monday.', hiddenRanges: [],
+      blocks: [{ kind: 'paragraph', startByte: sourceB.indexOf('On Monday.'), endByte: sourceB.indexOf('On Monday.') + 10, text: 'On Monday.' }] }],
+  });
+  const inboxA = new Map();
+  const inboxB = new Map();
+  const realA = createSiteEditDispatcher({
+    pin: a.pin, siteAuthPublicKey: a.provider.siteAuthPublicKey, getRingView: () => a.view,
+    getIndex: () => ({ index: indexA, currentCommit: commitA, currentPolicyRevision: 'pol-a1', confirmedDeploymentVersion: 'dep-a1', currentPageDigest: digestA }),
+    readSourceBytes: () => sourceA, ownerInbox: inboxA,
+    consumeNonce: async (call) => (await a.provider.consumeNonce({ request: call.request, signature: call.signature, action: call.action, body: call.body })).ok,
+  });
+  const realB = createSiteEditDispatcher({
+    pin: b.pin, siteAuthPublicKey: b.provider.siteAuthPublicKey, getRingView: () => b.view,
+    getIndex: () => ({ index: indexB, currentCommit: commitB, currentPolicyRevision: 'pol-b1', confirmedDeploymentVersion: 'dep-b1', currentPageDigest: digestB }),
+    readSourceBytes: () => sourceB, ownerInbox: inboxB,
+    consumeNonce: async (call) => (await b.provider.consumeNonce({ request: call.request, signature: call.signature, action: call.action, body: call.body })).ok,
+  });
+  const handle = createSiteEditIngress({
+    registry, providersBySite: new Map([[a.pin.site, a.provider], [b.pin.site, b.provider]]),
+    dispatchersBySite: new Map([[a.pin.site, realA], [b.pin.site, realB]]), now: () => a.at,
+  });
+  const app = { handle };
+  const aSession = await browserLogin(handle, a);
+  const bSession = await browserLogin(handle, b);
+
+  // Open on Cyberchief via HTTPS ingress -> opaque block-relative text only, no frontmatter or file offsets.
+  const opened = await post(app, a, aSession, editOpen, { pagePath: '/some-post' });
+  expect(opened.status).toBe(200);
+  expect(opened.json.ok).toBe(true);
+  expect(opened.json.blocks).toHaveLength(1);
+  expect(opened.json.blocks[0].text).toBe('On Friday.');
+  expect(JSON.stringify(opened.json)).not.toContain('title: Chief Post');
+  expect(JSON.stringify(opened.json)).not.toContain('content/some-post.md');
+
+  // Submit exact block-relative UTF-8 edit ("Friday" -> "Saturday") and poll status.
+  const reqId = token();
+  const ops = [{ blockId: opened.json.blocks[0].blockId, startByte: 3, endByte: 9, expectedText: 'Friday', replacementText: 'Saturday' }];
+  const sent = await post(app, a, aSession, editSubmit, { handle: opened.json.handle, requestId: reqId, operations: ops });
+  expect(sent.status).toBe(200);
+  expect(sent.json.status).toBe('waiting-for-owner');
+  expect(inboxA.size).toBe(1);
+  expect(inboxB.size).toBe(0);
+
+  // Cross-site submit/status with Cyberchief handle/receipt against Cyberbase is refused closed.
+  expect((await post(app, b, bSession, editSubmit, { handle: opened.json.handle, requestId: token(), operations: ops })).status).toBe(403);
+  expect((await post(app, b, bSession, editStatus, { receiptId: sent.json.receiptId })).status).toBe(403);
+  const polled = await post(app, a, aSession, editStatus, { receiptId: sent.json.receiptId });
+  expect(polled.status).toBe(200);
+  expect(polled.json).toEqual({ ok: true, receiptId: sent.json.receiptId, status: 'waiting-for-owner' });
+
+  // Owner ring approves and applies strictly that exact revision.
+  const [receipt] = [...inboxA.values()];
+  const decisionChallenge = token();
+  const decisionBody = { installationId: a.pin.installationId, site: a.pin.site, publisher: a.pin.publisher,
+    ringId: a.pin.ringId, head: ring.head.hash, keyId: owner.keyId, action: 'approve', queueId: receipt.queueId,
+    proposalDigest: receipt.proposalDigest, evidenceDigest: receipt.evidenceDigest, challenge: decisionChallenge,
+    issuedAt: a.at, deadline: a.at + 60_000 };
+  const decisionSig = await signSiteEditDecision(owner.privateKey, decisionBody);
+  expect((await verifySiteEditOwnerDecision({ pin: a.pin, ringView: a.view, body: decisionBody, signature: decisionSig,
+    expectedChallenge: decisionChallenge, receipt, now: a.at })).ok).toBe(true);
+  const applyChallenge = token();
+  const applyBody = { installationId: a.pin.installationId, site: a.pin.site, publisher: a.pin.publisher,
+    ringId: a.pin.ringId, head: ring.head.hash, keyId: owner.keyId, action: 'apply', queueId: receipt.queueId,
+    proposalDigest: receipt.proposalDigest, evidenceDigest: receipt.evidenceDigest,
+    decisionDigest: await siteEditDecisionDigest(decisionBody), challenge: applyChallenge,
+    issuedAt: a.at, deadline: a.at + 60_000 };
+  const applySig = await signSiteEditApply(owner.privateKey, applyBody);
+  expect((await verifySiteEditOwnerApply({ pin: a.pin, ringView: a.view, body: applyBody, signature: applySig,
+    expectedChallenge: applyChallenge, receipt, decisionBody, now: a.at })).ok).toBe(true);
 });
