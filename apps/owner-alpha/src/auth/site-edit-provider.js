@@ -37,14 +37,17 @@ export function countEditorsNeedingRenewal(provider, ringView) {
 
 // No caller can attach a site, publisher, principal or alternate command to
 // the payload. Only the receiver can resolve handles and validate operations.
+const scopedToken = (value) => typeof value === 'string' && (/^[\w-]{32}\.[\w-]{43}$/u.test(value) || Boolean(fromB64url(value, 32)));
+
 export function checkSiteEditBody(action, body) {
   if (action === 'open') {
     check(exact(body, ['pagePath']));
     canonicalPublicPagePath(body.pagePath);
   } else if (action === 'submit') {
-    check(exact(body, ['handle', 'requestId', 'operations']) && fromB64url(body.handle, 32) && fromB64url(body.requestId, 32)
+    check(exact(body, ['handle', 'requestId', 'operations']) && scopedToken(body.handle)
+      && typeof body.requestId === 'string' && /^[a-zA-Z0-9_-]{1,128}$/u.test(body.requestId)
       && Array.isArray(body.operations) && body.operations.length >= 1 && body.operations.length <= 50);
-  } else check(action === 'status' && exact(body, ['receipt']) && fromB64url(body.receipt, 32));
+  } else check(action === 'status' && exact(body, ['receiptId']) && scopedToken(body.receiptId));
 }
 
 async function privateDatabase(directory) {

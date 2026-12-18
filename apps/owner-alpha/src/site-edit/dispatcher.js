@@ -182,7 +182,7 @@ export function createSiteEditDispatcher({ pin, siteAuthPublicKey, getRingView, 
       live();
       const scopedPrincipal = canonicalJson([pin.installationId, pin.site, pin.publisher, certificate.providerId, certificate.principal]);
       rate(canonicalJson([peerId, scopedPrincipal, pin.site]), now);
-      requireValid(await consumeNonce({ ...request, scopedPrincipal, peerId, now }) === true);
+      requireValid(await consumeNonce({ ...request, request, signature, action, body: payload, scopedPrincipal, peerId, now }) === true);
       live();
       const handleScope = ['handle', scopedPrincipal, certificateDigest];
       const receiptScope = ['receipt', scopedPrincipal];
@@ -250,8 +250,14 @@ export function createSiteEditDispatcher({ pin, siteAuthPublicKey, getRingView, 
     } catch { throw new TypeError('Site edit unavailable'); }
     finally { inFlight--; }
   }
-  return Object.freeze({ registerRevocation, open: (input) => dispatch('open', input),
-    submit: (input) => dispatch('submit', input), status: (input) => dispatch('status', input) });
+  async function ingressDispatch({ action, body, request, signature, certificate, certificateSignature, now, peerId }) {
+    requireValid(action === 'open' || action === 'submit' || action === 'status');
+    const result = await dispatch(action, { request, signature, certificate, certificateSignature, payload: body, now, peerId });
+    return result?.ok === false ? result : Object.freeze({ ok: true, ...result });
+  }
+  return Object.freeze({ pin, registerRevocation, dispatch: ingressDispatch,
+    open: (input) => dispatch('open', input), submit: (input) => dispatch('submit', input),
+    status: (input) => dispatch('status', input) });
 }
 
 // Paired command channel only. A caller cannot manufacture a receipt or a prior
