@@ -350,7 +350,7 @@ function ingress(fixtures) {
 }
 
 async function http(handle, pin, route, { method = 'POST', sni = pin.rpId, host = pin.rpId, origin = pin.origin,
-  fetch = 'same-origin', csrf, cookie, body = {}, extra = [], length } = {}) {
+  fetch = 'same-origin', csrf, cookie, body = {}, extra = [], length, remoteAddress } = {}) {
   const rawHeaders = ['Host', host, ...extra];
   if (method === 'POST') {
     rawHeaders.push('Content-Type', 'application/json');
@@ -360,7 +360,7 @@ async function http(handle, pin, route, { method = 'POST', sni = pin.rpId, host 
   }
   if (csrf) rawHeaders.push('X-CSRF-Token', csrf);
   if (cookie) rawHeaders.push('Cookie', cookie);
-  const req = { method, rawHeaders, socket: { servername: sni }, url: route,
+  const req = { method, rawHeaders, socket: { servername: sni, ...(remoteAddress ? { remoteAddress } : {}) }, url: route,
     async *[Symbol.asyncIterator]() { yield Buffer.from(typeof body === 'string' ? body : JSON.stringify(body)); } };
   const res = { writeHead(status, headers) { Object.assign(res, { status, headers }); }, end(text) { res.text = text; } };
   await handle(req, res);
@@ -501,6 +501,7 @@ test('NPM preflight requires one exact TLS vhost, spoof rejection before allowli
     allow 10.0.0.0/8; deny all;
     location / {
       client_max_body_size 48k;
+      limit_req zone=edit_req burst=10 nodelay;
       proxy_pass_request_headers off;
       proxy_set_header Host $http_host;
       proxy_set_header Cookie $http_cookie;
@@ -516,10 +517,21 @@ test('NPM preflight requires one exact TLS vhost, spoof rejection before allowli
   for (const [part, replacement] of [['listen 443 ssl;', 'listen 80;'], ['443 ssl;', '443 ssl; listen 80;'], ['access_log off;', 'access_log /tmp/log;'],
     ['proxy_pass_request_headers off;', ''], ['proxy_pass_request_headers off;', '# proxy_pass_request_headers off;'], ['proxy_pass ', 'include proxy.conf; proxy_pass '],
     ['$ssl_server_name', '$host'], ['$http_host', '$host'], ['if ($http_x_real_ip != "") { return 403; }', ''], ['if ($http_x_real_ip', 'allow all; if ($http_x_real_ip'],
+    ['limit_req zone=edit_req burst=10 nodelay;', 'limit_req zone=bad; proxy_pass http://127.0.0.1;'],
     ['Cookie $http_cookie', 'X-Real-IP $remote_addr'], ['proxy_pass ', 'proxy_pass http://localhost; proxy_pass '],
     ...['127.0.0.1:4000', 'localhost', 'app:1234', '[::1]:9090', 'unix:/another.sock'].map(host => ['unix:' + socketPath, host])]) {
     expect(valid(config.replace(part, replacement))).toBe(false);
   }
+});
+
+test('a single peer flooding GET /edit cannot fill the site pre-session table or lock out other editors', async () => {
+  const f = await certify(await fixture(pins[0]));
+  const app = ingress([f]);
+  for (let i = 0; i < 150; i++) {
+    expect((await http(app.handle, f.pin, shell(f.pin), { method: 'GET', remoteAddress: '10.0.0.5' })).status).toBe(200);
+  }
+  const cleanPre = await getShell(app.handle, f.pin, { remoteAddress: '10.0.0.6' });
+  expect(cleanPre.cookie).toMatch(/^__Host-cb-site-edit-pre=/u);
 });
 
 test('end-to-end Wave 1 vertical slice wires ingress, passkey provider, real dispatcher, span index and owner guards across two sites', async () => {

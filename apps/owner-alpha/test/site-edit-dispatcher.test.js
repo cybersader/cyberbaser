@@ -163,7 +163,8 @@ test('server maps relative UTF-8 only; rejects splits, coverage, hidden ranges a
     expect(() => map(...ops)).toThrow();
   }
   for (const replacement of ['<iframe>', '<script>bad()', '<i>', '[x](javascript:x)', 'JaVaScript:', 'data:text/html,',
-    '![[secret]]', '![asset](image.png)', '{{include file}}', '%%', '\ud800']) {
+    '![[secret]]', '![asset](image.png)', '{{include file}}', '%%', '\ud800',
+    'https://evil.example/x', 'www.evil.example', '#secret-tag', 'Sat\n\n# Owned heading']) {
     expect(() => map(operation(id, 7, 'Friday', replacement))).toThrow();
   }
   const bare = mapping(page('abcdef', '', ''));
@@ -366,6 +367,16 @@ test('rate, frame size before parsing, handle and global pending caps fail close
   expect(await c.call('submit', draft)).toEqual(winner);
   expect(c.inbox.size).toBe(1);
   await denied(c.open());
+  // Once the owner decides the waiting receipt, pending capacity frees up for new submissions.
+  const [waiting] = c.inbox.values();
+  const decisionBody = { ...ownerFields(chief), queueId: waiting.queueId, proposalDigest: waiting.proposalDigest,
+    evidenceDigest: waiting.evidenceDigest, challenge: token(), action: 'reject', deadline: now + 30_000 };
+  expect((await verifySiteEditOwnerDecision({ pin: chief, ringView, body: decisionBody,
+    signature: await wire.signSiteEditDecision(device.signer, decisionBody), expectedChallenge: decisionBody.challenge,
+    receipt: waiting, now })).ok).toBe(true);
+  expect(await c.call('status', { receiptId: winner.receiptId })).toEqual({ receiptId: winner.receiptId, status: 'rejected' });
+  const reopened = await c.open();
+  expect(reopened.blocks).toHaveLength(1);
 });
 
 async function review() {
