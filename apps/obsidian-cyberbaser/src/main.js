@@ -81,6 +81,7 @@ class PairModal extends Modal {
         button.setText('Done');
         button.disabled = false;
         this.plugin.refreshStatus(true);
+        this.plugin.visibleSettings?.display();
       } catch (error) {
         words.empty();
         message.setText(messageFor(error));
@@ -321,6 +322,7 @@ class EnrolModal extends Modal {
       try {
         const result = await this.plugin.controller.enrol(input.value, { label: name.value, tap: event });
         this.plugin.signingEnrolled = true;
+        this.plugin.visibleSettings?.display();
         contentEl.empty();
         contentEl.createEl('p', { text: `Done. ${result.label} now approves your publishes.` });
         contentEl.createEl('p', { cls: 'cyberbaser-muted', text: 'Your installer shows the same four groups:' });
@@ -508,42 +510,74 @@ class CyberbaserSettingTab extends PluginSettingTab {
   // Everything is read first; rows are drawn in one synchronous pass, and only
   // by the newest call, so overlapping display() calls never stack rows.
   display() {
+    this.plugin.visibleSettings = this;
     return this.gate.run(async () => {
       const paired = await this.plugin.controller.paired();
       const ringIdentity = await this.plugin.controller.ring.identity();
       const signer = ringIdentity ? null : await this.plugin.controller.signingDevice();
       const admin = await this.plugin.probeServerAdmin();
-      return { paired, ringIdentity, signer, admin };
+      const connection = await this.plugin.controller.enrollment?.connection().catch(() => null);
+      return { paired, ringIdentity, signer, admin, connection };
     }, (state) => this.draw(state));
   }
 
-  hide() { this.gate.cancel(); super.hide?.(); }
+  hide() { this.plugin.visibleSettings = null; this.gate.cancel(); super.hide?.(); }
 
-  draw({ paired, ringIdentity, signer, admin }) {
-    const { containerEl } = this;
+  draw({ paired, ringIdentity, signer, admin, connection }) {
+    const { containerEl, plugin } = this;
     containerEl.empty();
-    if (!paired || ringIdentity?.pendingEnrollment) new Setting(containerEl).setName('Server administrator')
-      .setDesc('Use a verified server profile to set up Site 1 or continue an interrupted request.')
-      .addButton((button) => button.setButtonText(ringIdentity?.pendingEnrollment ? 'Continue' : 'Add server').onClick(() =>
-        ringIdentity?.pendingEnrollment ? this.plugin.openEnrollment(null) : new ServerProfileSheet(this.plugin).open()));
-    if (admin) new Setting(containerEl).setName('Manage server')
-      .setDesc('Add a site, pause one, or invite its owner. Only on devices in your first site\u2019s key ring.')
-      .addButton((button) => button.setButtonText('Open').setCta().onClick(() => this.plugin.openManageServer()));
+    const addServer = () => new ServerProfileSheet(plugin).open();
+    const pair = () => new PairModal(plugin).open();
+    const devices = () => plugin.openOwnerRing();
+    const resumeKit = plugin.setupSheet?.canResume();
+    const status = new Setting(containerEl).setClass('cyberbaser-connection');
+    if (resumeKit || ringIdentity?.pendingEnrollment || connection?.pending) {
+      status.setName('Finish server setup')
+        .addButton(button => button.setButtonText('Continue').setCta().onClick(resumeKit ? devices : () => plugin.openEnrollment(null)));
+    } else if (!paired) {
+      status.setName('Connect to a server')
+        .addButton(button => button.setButtonText('Add server').setCta().onClick(addServer))
+        .addButton(button => button.setButtonText('Have a pairing code?').onClick(pair));
+    } else {
+      const approves = (ringIdentity?.joined || signer) && paired.grants.includes('publish');
+      status.setName(connection?.serverName ?? siteName(plugin.siteYmlText) ?? plugin.app.vault.getName())
+        .setDesc(approves ? 'This device approves publishing.' : `This device can ${describeGrants(paired.grants)}.`);
+      if (admin) status.addButton(button => button.setButtonText('Manage server').setCta().onClick(() => plugin.openManageServer()));
+      status.addButton(button => button.setButtonText('Your devices').onClick(devices));
+    }
+
+    new Setting(containerEl).setName('Preferences').setHeading();
     new Setting(containerEl)
-      .setName(paired ? 'Paired with your Cyberbaser node' : 'Not paired')
-      .setDesc(paired ? `This device can ${describeGrants(paired.grants)}.` : 'Pair this device to see what is live and send changes.')
+      .setName('Show a mark on unpublished notes')
+      .addToggle((toggle) => toggle.setValue(this.plugin.settings.showMark).onChange(async (value) => {
+        this.plugin.settings.showMark = value;
+        await this.plugin.saveSettings();
+        this.plugin.refreshStatus(true);
+      }));
+    new Setting(containerEl)
+      .setName('Your author note')
+      .setDesc('New posts on this device use this note as their author.')
+      .addText((text) => text.setPlaceholder('authors/your-name.md').setValue(this.plugin.authorNote() ?? '')
+        .onChange((value) => this.plugin.setAuthorNote(value)));
+
+    const advanced = containerEl.createEl('details', { cls: 'cyberbaser-details' });
+    advanced.createEl('summary', { text: 'Advanced' });
+    new Setting(advanced).setName('Your devices').setDesc('Manage your owner key ring.')
+      .addButton(button => button.setButtonText('Open').onClick(devices));
+    if (connection?.pending && !resumeKit) new Setting(advanced).setName('Server profile')
+      .addButton(button => button.setButtonText('Add server').onClick(addServer));
+    new Setting(advanced).setName('Pairing')
+      .setDesc(paired ? `This device can ${describeGrants(paired.grants)}.` : 'Pair with a code from your server.')
       .addButton((button) => (paired
         ? button.setButtonText('Unpair').setWarning().onClick(async () => {
           await this.plugin.controller.unpair();
           new Notice('Unpaired. Also revoke this device on your node.');
+          this.plugin.serverAdminProbe = null;
           this.plugin.refreshStatus(true);
           this.display();
         })
-        : button.setButtonText('Have a code?').onClick(() => new PairModal(this.plugin).open())));
-    new Setting(containerEl).setName('Owner key ring').setDesc('Set up or manage devices for a ring-enabled site.')
-      .addButton((button) => button.setButtonText('Open').onClick(() => this.plugin.openOwnerRing()));
-    if (!ringIdentity) new Setting(containerEl)
-      .setName(signer ? 'Approves publishing' : 'Does not approve publishing')
+        : button.setButtonText('Have a code?').onClick(pair)));
+    if (!ringIdentity) new Setting(advanced).setName('Publishing approvals')
       .setDesc(signer ? `${signer.label}, key ${signer.fingerprint}. Every publish waits for your approval here or on another device.`
         : 'Set up with the one-time code your Cyberbaser installer shows.')
       .addButton((button) => (signer
@@ -554,21 +588,7 @@ class CyberbaserSettingTab extends PluginSettingTab {
           this.display();
         })
         : button.setButtonText('Set up approvals').onClick(() => new EnrolModal(this.plugin).open())));
-    new Setting(containerEl)
-      .setName('Show a mark when a note has unpublished changes')
-      .setDesc('Nothing shows while a note matches your site. For the full status, use "Cyberbaser: status" in the note menu.')
-      .addToggle((toggle) => toggle.setValue(this.plugin.settings.showMark).onChange(async (value) => {
-        this.plugin.settings.showMark = value;
-        await this.plugin.saveSettings();
-        this.plugin.refreshStatus(true);
-      }));
-    new Setting(containerEl)
-      .setName('Your author note')
-      .setDesc('New posts written on this device name this note as their author, for example authors/the-chief.md. Kept on this device only.')
-      .addText((text) => text.setPlaceholder('authors/your-name.md').setValue(this.plugin.authorNote() ?? '')
-        .onChange((value) => this.plugin.setAuthorNote(value)));
-    containerEl.createEl('p', { cls: 'setting-item-description',
-      text: 'The pairing key and the approval key stay in this app on this device. They are never written to vault files, so they do not sync.' });
+    containerEl.createEl('p', { cls: 'setting-item-description', text: 'Keys stay on this device and never sync.' });
   }
 }
 

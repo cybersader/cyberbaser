@@ -10,9 +10,19 @@ import { ApprovalProblem } from './signing.js';
 export const check = (ok) => { if (!ok) throw new ApprovalProblem('ring-unverified'); };
 const hash = (input) => typeof input === 'string' && /^[a-f0-9]{64}$/u.test(input);
 const same = (a, b) => canonicalJson(a) === canonicalJson(b);
+const SETUP_PREFIX = 'cyberbaser-setup:v1.';
+const PROFILE_LIMIT = 8192;
 export async function serverProfile(text, fingerprint) {
-  check(typeof text === 'string' && text.length <= 8192);
-  const profile = parseUniqueJson(text);
+  check(typeof text === 'string');
+  const code = text.trim();
+  let input = text;
+  if (code.startsWith(SETUP_PREFIX)) {
+    const payload = code.slice(SETUP_PREFIX.length);
+    check(payload.length <= Math.ceil(PROFILE_LIMIT * 8 / 6));
+    input = fromB64url(payload); // canonical, unpadded; parseUniqueJson decodes bytes with fatal UTF-8
+    check(input && input.length <= PROFILE_LIMIT);
+  } else check(text.length <= PROFILE_LIMIT && new TextEncoder().encode(text).length <= PROFILE_LIMIT);
+  const profile = parseUniqueJson(input);
   const { origin, publisher, serverName, ticket, relay, ref, installationId, nodeId, kind, expiresAt, policyDigest } = profile;
   const url = new URL(origin);
   check(Object.keys(profile).length === 11 && url.origin === origin && url.protocol === 'https:'

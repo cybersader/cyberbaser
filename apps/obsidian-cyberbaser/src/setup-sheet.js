@@ -2,7 +2,7 @@ import { Modal, Platform } from 'obsidian';
 import { qrMatrix, qrPath } from '../../owner-alpha/src/qr.js';
 import { messageFor } from './core/controller.js';
 import { validNewPin } from './core/pin-key.js';
-import { checkKitWords, recoveryKitDocument, saveRecoveryKit } from './core/recovery-kit.js';
+import { checkKitWords, downloadRecoveryKit, recoveryKitClipboardText, recoveryKitDocument, saveRecoveryKit } from './core/recovery-kit.js';
 import { ADD_RING_ACTION, enrollmentRef } from './core/setup-link.js';
 import { desktopRecoveryStorage } from './recovery-kit-save.js';
 
@@ -41,6 +41,35 @@ function printKit(html) {
   popup.print();
 }
 
+function disclosure(parent, title) {
+  const details = parent.createEl('details', { cls: 'cyberbaser-details' });
+  details.createEl('summary', { text: title });
+  return details;
+}
+
+function field(parent, label, attr, tag = 'input') {
+  const wrapper = parent.createEl('label', { cls: 'cyberbaser-field' });
+  wrapper.createSpan({ text: label });
+  return wrapper.createEl(tag, { attr: { autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false', ...attr } });
+}
+
+function codeTile(parent, label, value, small = false) {
+  const tile = parent.createDiv({ cls: small ? 'cyberbaser-tile small' : 'cyberbaser-tile' });
+  const body = tile.createDiv();
+  body.createDiv({ text: label, cls: 'cyberbaser-hint' });
+  body.createEl('code', { text: value });
+  const hint = body.createDiv({ cls: 'cyberbaser-hint', attr: { 'aria-live': 'polite' } });
+  const copy = tile.createEl('button', { text: 'Copy', attr: { type: 'button', 'aria-label': `Copy ${label}` } });
+  copy.addEventListener('click', async () => {
+    try {
+      await navigator.clipboard.writeText(value);
+      hint.setText('');
+      copy.setText('Copied');
+      setTimeout(() => copy.setText('Copy'), 1800);
+    } catch { hint.setText('Select the text to copy it manually.'); }
+  });
+}
+
 class GuidedModal extends Modal {
   constructor(plugin) {
     super(plugin.app);
@@ -53,6 +82,7 @@ class GuidedModal extends Modal {
   onClose() {
     this.visible = false;
     clearTimeout(this.timer);
+    clearTimeout(this.retryTimer);
     for (const field of this.fields) field.value = '';
     this.fields = [];
     this.contentEl.empty();
@@ -120,6 +150,7 @@ export class SetupSheet extends GuidedModal {
       if (this.plugin.setupSheet === this) this.plugin.setupSheet = null;
     }
     this.plugin.updateSetupMark?.();
+    this.plugin.visibleSettings?.display();
   }
 
   canResume() { return this.state === 'kit' || this.state === 'confirm'; }
@@ -187,29 +218,65 @@ export class SetupSheet extends GuidedModal {
 
   kitStep() {
     this.page('Save your recovery kit');
-    this.contentEl.createEl('p', { text: 'If you lose every device, this kit is the only way back in. Keep it off this computer: a USB stick, printed in a drawer, or your password manager.' });
-    this.contentEl.createEl('p', { text: "Don't keep it in your vault. Your vault syncs.", cls: 'cyberbaser-hint' });
+    this.contentEl.createEl('p', { text: 'If you lose every device, this is the only way back in. Keep it outside your vault.' });
     const actions = this.buttons();
-    if (this.storage !== null) this.action(actions, 'Save recovery kit…', () => this.finishKit(() => saveRecoveryKit(this.kit, this.storage)), true);
-    this.action(actions, 'Print instead', () => {
+    if (this.storage !== null) {
+      this.action(actions, 'Save recovery kit…', () => this.finishKit(() => saveRecoveryKit(this.kit, this.storage)), true);
+    } else {
+      this.action(actions, 'Download file', () => {
+        try { downloadRecoveryKit(this.kit); }
+        catch { this.message.setText('Download unavailable. Copy or print your kit instead.'); return; }
+        this.printCheck();
+      }, true);
+      this.action(actions, 'Copy key', async () => {
+        try { await navigator.clipboard.writeText(recoveryKitClipboardText(this.kit)); }
+        catch { this.message.setText('Clipboard unavailable. Download or print your kit instead.'); return; }
+        this.printCheck();
+        this.message.setText('Kit copied. Save it in your password manager, then clear your clipboard.');
+      });
+    }
+    this.action(actions, 'Print', () => {
       this.print(this.kit.html);
       this.printCheck();
     });
   }
 
   printCheck() {
-    this.page('Confirm your printed kit');
-    const label = this.contentEl.createEl('label', { text: 'Type the four words at the bottom of your printed kit.' });
-    const field = label.createEl('input', { attr: { type: 'text', autocomplete: 'off', spellcheck: 'false' } });
-    this.fields = [field];
+    this.page('Confirm you saved your recovery kit');
+    this.contentEl.createEl('p', { text: 'Type or paste the four check words from your kit.' });
+    const grid = this.contentEl.createDiv({ cls: 'cyberbaser-words-grid' });
+    const words = Array.from({ length: 4 }, (_, index) => {
+      const box = field(grid, String(index + 1), { type: 'text', autocorrect: 'off', 'aria-label': `Check word ${index + 1}` });
+      const advance = event => {
+        if (event.isComposing || ![' ', ','].includes(event.key ?? event.data)) return;
+        event.preventDefault();
+        if (box.value.trim()) words[index + 1]?.focus();
+      };
+      box.addEventListener('keydown', advance);
+      box.addEventListener('beforeinput', advance); // soft keyboards can omit keydown
+      return box;
+    });
+    words[0].addEventListener('paste', event => {
+      const list = event.clipboardData?.getData('text/plain').trim().split(/[\s,]+/u);
+      if (list?.length !== 4) return;
+      event.preventDefault();
+      words.forEach((box, index) => { box.value = list[index]; });
+      words[3].focus();
+    });
+    this.fields = words;
+    const clear = () => { for (const box of words) box.value = ''; this.fields = []; };
     const actions = this.buttons();
-    this.action(actions, 'Back', () => { field.value = ''; this.kitStep(); });
+    this.action(actions, 'Back', () => { clear(); this.kitStep(); });
     this.action(actions, 'Confirm', async () => {
-      if (!checkKitWords(this.kit.words, field.value)) { this.message.setText("The words don't match. Use the four words printed at the bottom."); return; }
-      field.value = '';
+      const entered = words.map(box => box.value.trim());
+      if (!entered.every(word => /^[a-z]+$/iu.test(word)) || !checkKitWords(this.kit.words, entered.join(' '))) {
+        this.message.setText("The words don't match. Check the order in your kit.");
+        return;
+      }
+      clear();
       await this.finishKit(async () => true);
     }, true);
-    field.focus();
+    words[0].focus();
   }
 
   async finishKit(save) {
@@ -246,7 +313,7 @@ export class SetupSheet extends GuidedModal {
     } else if (reason === 'kit-readback') {
       this.message.setText("Couldn't verify the saved recovery kit. Try saving it in a different place.");
     } else if (reason === 'kit-print-unavailable') {
-      this.message.setText("Printing isn't available here. Set up publishing on a computer instead.");
+      this.message.setText("Printing isn't available here. Choose another way to save your kit.");
     } else if (error?.code === 'EEXIST') {
       this.message.setText('A file already has that name. Choose another name for this kit.');
     } else if (this.state === 'pin' && ['invalid-code', 'refused'].includes(error?.kind) && !error?.reason) {
@@ -312,27 +379,45 @@ export class SetupSheet extends GuidedModal {
 export class ServerProfileSheet extends GuidedModal {
   onOpen() {
     this.page('Add server');
-    this.contentEl.createEl('p', { text: 'Choose the public profile supplied by your server operator. Get its 16-digit fingerprint independently, not from the download page.' });
-    const file = this.contentEl.createEl('input', { attr: { type: 'file', accept: '.json', 'aria-label': 'Public server profile' } });
-    const pin = this.contentEl.createEl('input', { attr: { placeholder: 'Profile fingerprint', autocomplete: 'off' } });
+    this.contentEl.createEl('p', { text: 'Paste the setup code or choose the profile file from your server.' });
+    const code = field(this.contentEl, 'Setup code', { rows: '3', placeholder: 'cyberbaser-setup:v1.…' }, 'textarea');
+    const file = field(this.contentEl, 'Or choose profile file (.json)', { type: 'file', accept: '.json' });
+    code.addEventListener('input', () => { if (code.value) file.value = ''; });
+    file.addEventListener('change', () => { if (file.files?.length) code.value = ''; });
+    const pin = field(this.contentEl, 'Profile fingerprint', { type: 'text', placeholder: 'e.g. 82a4 bbee c922 b349' });
+    pin.addEventListener('input', () => {
+      // Format valid hex without silently discarding invalid or extra characters.
+      const raw = pin.value.replaceAll(' ', '');
+      if (!/^[0-9a-f]*$/iu.test(raw)) return;
+      const before = pin.value.slice(0, pin.selectionStart).replaceAll(' ', '').length;
+      pin.value = raw.replace(/(.{4})(?=.)/gu, '$1 ');
+      const caret = before + Math.max(0, Math.floor((before - 1) / 4));
+      pin.setSelectionRange(caret, caret);
+    });
+    this.contentEl.createEl('p', { cls: 'cyberbaser-hint', text: 'Get the fingerprint independently, not from the download page.' });
     const actions = this.buttons();
-    this.action(actions, 'Verify profile', async () => {
+    this.dismiss(actions, 'Cancel');
+    this.action(actions, 'Verify server', async () => {
       const selected = file.files?.[0];
-      if (!selected || selected.size > 8192) throw new Error('profile-required');
-      await this.plugin.controller.enrollment.install(await selected.text(), pin.value);
+      if (selected?.size > 8192 || Boolean(selected) === Boolean(code.value.trim())) throw new Error('profile-required');
+      const text = selected ? new TextDecoder('utf-8', { fatal: true }).decode(await selected.arrayBuffer()) : code.value;
+      await this.plugin.controller.enrollment.install(text, pin.value);
       this.busy = false;
       this.close();
       await this.plugin.openEnrollment(null);
     }, true);
-    this.contentEl.createEl('p', { text: 'Already verified this server? Enter its non-secret reference or open a pending setup.' });
-    const input = this.contentEl.createEl('input', { attr: { placeholder: 'Enrollment reference', autocomplete: 'off' } });
-    this.action(this.contentEl, 'Continue', async () => {
+    const resume = disclosure(this.contentEl, 'Resume a pending setup');
+    resume.createEl('p', { cls: 'cyberbaser-hint', text: 'Already verified this server? The reference is optional on this device.' });
+    const input = field(resume, 'Enrollment reference', { type: 'text' });
+    this.fields = [code, file, pin, input];
+    this.action(resume.createDiv({ cls: 'cyberbaser-actions' }), 'Continue', async () => {
       const ref = input.value ? enrollmentRef(input.value.trim()) : null;
       if (input.value && !ref) throw new Error('invalid-reference');
       this.busy = false;
       this.close();
       await this.plugin.openEnrollment(ref);
     });
+    code.focus();
   }
   showError() { this.message.setText('Check the public profile, independent fingerprint or enrollment reference.'); }
 }
@@ -370,54 +455,53 @@ export class EnrollmentSheet extends SetupSheet {
     this.ticket = this.kit = null;
     this.state = 'pending';
     clearTimeout(this.timer);
+    clearTimeout(this.retryTimer);
     this.page(this.siteName);
     const generation = this.pollGeneration = Symbol();
     const current = () => this.visible && this.state === 'pending' && this.pollGeneration === generation;
-    let approvalReported = false;
-    this.contentEl.createEl('p', { text: this.info.origin });
     const failed = review?.state === 'failed';
+    const line = this.contentEl.createDiv({ cls: 'cyberbaser-step-line' });
+    const step = line.createSpan({ text: review || this.info.canSubmit ? 'Step 2 of 3' : 'Step 3 of 3' });
+    const host = this.info.origin ? new URL(this.info.origin).host : this.info.serverName;
+    line.createSpan({ text: host, cls: 'cyberbaser-domain-pill' });
+    let browserStep;
     if (failed) {
-      this.contentEl.createEl('p', { text: 'Sign-in failed. You may need to sign in fresh at your identity provider instead of reusing an existing session.' });
+      this.contentEl.createEl('p', { text: 'Sign-in failed. Try to sign in fresh at your identity provider.' });
     } else if (review) {
-      this.contentEl.createEl('p', { text: review.flow ? `Device: ${review.deviceLabel}. Request identifier:`
-        : `Device: ${review.deviceLabel}. Compare these values before approving:` });
-      this.contentEl.createEl('strong', { text: review.display });
-      this.contentEl.createEl('p', { text: 'Genesis fingerprint' });
-      this.contentEl.createEl('code', { text: review.fingerprint });
-      if (review.userCode && Date.now() < review.expiresAt) {
-        this.contentEl.createEl('p', { text: 'Approve only this code at the identity provider. Never use a code sent by someone else.' });
-        this.contentEl.createEl('code', { text: review.userCode });
-        this.contentEl.createEl('p').createEl('a', { text: review.verificationUri,
-          attr: { href: review.verificationUriComplete ?? review.verificationUri, target: '_blank', rel: 'noopener noreferrer' } });
-      } else if (!review.flow) {
-        this.contentEl.createEl('p').createEl('a', { text: 'Open approval page', attr: { href: review.url, target: '_blank', rel: 'noopener noreferrer' } });
-      }
-      let delay = review.flow ? review.intervalSeconds * 1000 : 2000;
-      const poll = async () => {
-        if (!current() || Date.now() >= review.expiresAt) return;
-        const state = review.flow ? (await this.enrollment.pollDevice().catch(() => null))?.state
-          : await this.enrollment.status().catch(() => false) ? 'pinned' : 'pending';
-        if (!current()) return;
-        if (state === 'failed') return this.compare({ ...review, state });
-        if (state === 'pinned') {
-          approvalReported = true;
-          this.message.setText('Pair now to verify approval for this device.');
-        } else if (state === 'expired' || state === 'denied') this.message.setText('Approval expired or was denied. Retry after the request expires.');
-        else {
-          if (!review.flow) delay = Math.min(delay * 2, 30000);
-          else if (state === 'slow-down' || !state) delay += 5000;
-          this.timer = setTimeout(poll, delay);
+      const lead = review.flow ? 'Sign in to approve this device.' : 'Check that both match codes are identical before approving.';
+      this.contentEl.createEl('p', { text: lead });
+      if (review.display) codeTile(this.contentEl, 'Match code', review.display);
+      const technical = disclosure(this.contentEl, 'Show technical details');
+      technical.createEl('p', { text: `Device: ${review.deviceLabel}` });
+      if (review.fingerprint) codeTile(technical, 'Genesis fingerprint', review.fingerprint.match(/.{4}/gu).join(' '), true);
+      const destination = review.url ?? review.verificationUriComplete ?? review.verificationUri;
+      if (destination && Date.now() < review.expiresAt) {
+        browserStep = this.contentEl.createDiv({ cls: 'cyberbaser-browser-step' });
+        if (review.userCode) {
+          browserStep.createEl('p', { text: 'Approve only this code at your identity provider, never one sent by someone else.' });
+          browserStep.createEl('code', { text: review.userCode });
         }
-      };
-      this.timer = setTimeout(poll, delay);
+        const open = browserStep.createEl('button', { text: 'Continue in browser', cls: 'mod-cta', attr: { type: 'button' } });
+        open.addEventListener('click', () => window.open(destination, '_blank', 'noopener,noreferrer'));
+        browserStep.createDiv({ text: new URL(destination).host, cls: 'cyberbaser-destination' });
+        if (review.url) browserStep.createEl('p', { cls: 'cyberbaser-hint',
+          text: 'Using admin-setup in the server terminal? Skip the browser and confirm the Match code there.' });
+      }
+    } else if (this.info.canSubmit) {
+      this.contentEl.createEl('p', { text: 'Retry the request using your saved keys.' });
     }
-    if (!failed) this.contentEl.createEl('p', { text: 'After approval, pair this device. If interrupted, retry with the same saved keys, even after the request expires.' });
+    const help = disclosure(this.contentEl, 'Interrupted setup?');
+    if (review?.flow && !review.userCode && !failed) {
+      help.createEl('p', { cls: 'cyberbaser-hint', text: 'Use Retry request to reopen sign-in.' });
+    }
+    help.createEl('p', { cls: 'cyberbaser-hint', text: 'If already approved, pair with your saved keys even after expiry. Otherwise retry the request when it expires.' });
     const actions = this.buttons();
-    this.action(actions, 'Pair and verify', async (tap) => {
+    let approvalReported = false;
+    const pair = this.action(actions, 'Pair and verify', async (tap) => {
       // A real tap may arrive before the next scheduled exchange. Poll once,
       // then try the independent ring path even if the pin reply was lost.
       if (!failed && review?.flow && !approvalReported && Date.now() < review.expiresAt) {
-        const result = await this.enrollment.pollDevice().catch(() => null);
+        const result = await this.enrollment.pollDevice(review.B).catch(() => null);
         if (result?.state === 'failed') return this.compare({ ...review, state: 'failed' });
       }
       try { await this.enrollment.pair(tap, this.info.member ? { ref: this.info.ref, deviceLabel: this.deviceName } : null); }
@@ -427,26 +511,68 @@ export class EnrollmentSheet extends SetupSheet {
         throw error;
       }
       clearTimeout(this.timer);
+      clearTimeout(this.retryTimer);
       this.state = 'done';
       this.plugin.signingEnrolled = true;
       this.plugin.serverAdminProbe = null;
+      this.plugin.visibleSettings?.display();
       this.page('Administrator device verified');
       this.action(this.buttons(), 'Manage server', () => this.plugin.openManageServer(), true);
-    }, !failed);
-    if (this.info.canSubmit && (!review || failed || review.flow || Date.now() >= review.expiresAt)) {
-      const retry = this.action(actions, 'Retry request', async tap => this.compare(await this.enrollment.resubmit(tap)), failed);
+    }, !review && !this.info.canSubmit);
+    this.dismiss(actions);
+    let retry;
+    if (this.info.canSubmit) {
+      const retryAt = review?.retryAt ?? review?.expiresAt ?? 0;
+      const waiting = (failed || !review?.flow) && retryAt > Date.now();
+      retry = this.action(failed || !review ? actions : help.createDiv({ cls: 'cyberbaser-actions' }),
+        'Retry request', async tap => this.compare(await this.enrollment.resubmit(tap)), failed || !review);
+      retry.disabled = waiting;
       if (failed) {
-        const retryAt = review.retryAt ?? review.expiresAt;
-        const wait = retryAt - Date.now();
         const ready = () => { this.message.setText('Retry with your saved keys.'); retry.disabled = false; };
-        if (wait > 0) {
+        if (waiting) {
           this.message.setText(`Retry with your saved keys after ${new Date(retryAt).toLocaleTimeString()}.`);
-          retry.disabled = true;
-          this.timer = setTimeout(ready, wait);
+          this.timer = setTimeout(ready, retryAt - Date.now());
         } else ready();
+      } else if (waiting) {
+        this.retryTimer = setTimeout(() => { if (current() && !approvalReported) retry.disabled = false; }, retryAt - Date.now());
       }
     }
-    this.dismiss(actions);
+    if (!review || failed) return;
+    const expired = () => {
+      browserStep?.remove();
+      this.message.setText('Approval expired or was denied. Check the retry instructions.');
+    };
+    if (Date.now() >= review.expiresAt) { expired(); return; }
+    this.message.setText('Waiting for approval…');
+    let delay = review.flow ? review.intervalSeconds * 1000 : 2000;
+    const schedule = () => { this.timer = setTimeout(poll, Math.min(delay, review.expiresAt - Date.now())); };
+    const poll = async () => {
+      if (!current()) return;
+      if (Date.now() >= review.expiresAt) { expired(); return; }
+      let state = review.flow ? (await this.enrollment.pollDevice(review.B).catch(() => null))?.state : null;
+      // A device-poll hint alone isn't proof. Check the signed status for this
+      // exact candidate, also recovering a lost device authorization reply.
+      if (current() && (!state || state === 'pinned')) {
+        state = await this.enrollment.status(review.B).catch(() => false) ? 'pinned' : null;
+      }
+      if (!current()) return;
+      if (state === 'failed') return this.compare({ ...review, state });
+      if (state === 'pinned') {
+        approvalReported = true;
+        browserStep?.remove();
+        retry?.remove();
+        step.setText('Step 3 of 3');
+        this.message.setText('Approved!');
+        pair.classList.add('mod-cta');
+        pair.focus();
+      } else if (state === 'expired' || state === 'denied') expired();
+      else {
+        if (!review.flow) delay = Math.min(delay * 2, 10000);
+        else if (state === 'slow-down' || !state) delay += 5000;
+        schedule();
+      }
+    };
+    schedule();
   }
   showError(error) {
     if (this.state === 'pending') this.message.setText('Not verified. Check approval and connectivity, then retry with this device.');

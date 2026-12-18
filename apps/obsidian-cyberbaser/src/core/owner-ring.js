@@ -210,6 +210,18 @@ export function createOwnerRingClient({ backend, scope, request, tapGate, enroll
       await backend.put(profileScope, profile);
       return profile.ref;
     }),
+    // Settings may display the verified profile name, never its ticket or keys.
+    // A verified profile alone can be resumed before genesis is saved.
+    connection: serial(async () => {
+      const profile = await backend.get(profileScope);
+      if (!profile) return null;
+      const record = await load();
+      const pairing = await pairingStore.load();
+      if (record && profile.publisher !== record.publisher) return null;
+      if (pairing && profile.nodeId !== pairing.nodeId) return null;
+      if (!record && now() >= profile.expiresAt) return null;
+      return { serverName: profile.serverName, pending: !pairing && !record };
+    }),
     inspect: serial(async (ref = null) => {
       const record = await load();
       const profile = record?.enrollment?.profile ?? await backend.get(profileScope);
@@ -254,9 +266,10 @@ export function createOwnerRingClient({ backend, scope, request, tapGate, enroll
       check(record.enrollment.genesis && !await pairingStore.load());
       return authorize(tap).withKey(record, 'submit your administrator request', saveRetry(record), (key) => submit(record, key));
     }),
-    pollDevice: serial(async () => {
+    pollDevice: serial(async (expectedB = null) => {
       const record = await pending();
       const { enrollment } = record;
+      check(expectedB === null || enrollment.review?.B === expectedB);
       if (enrollment.review?.state === 'failed') return { state: 'failed' };
       const result = await pollDeviceAuthorization(enrollmentClient, enrollment);
       if (result.state === 'failed') {
@@ -265,7 +278,12 @@ export function createOwnerRingClient({ backend, scope, request, tapGate, enroll
       }
       return result;
     }),
-    status: serial(async () => enrollmentStatus(enrollmentClient, (await pending()).enrollment)),
+    status: serial(async (expectedB = null) => {
+      const { enrollment } = await pending();
+      // A concurrent resubmission must not light up the old sheet's match code.
+      check(expectedB === null || enrollment.review?.B === expectedB);
+      return enrollmentStatus(enrollmentClient, enrollment);
+    }),
     pair: serial(async (tap, member = null) => {
       const provider = authorize(tap);
       // An independently added ring member can pair without any live bootstrap

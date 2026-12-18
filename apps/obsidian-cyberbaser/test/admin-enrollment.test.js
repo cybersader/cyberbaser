@@ -48,6 +48,39 @@ test('a launch cannot substitute a server, relay or profile pin', async () => {
   expect(opens).toBe(0);
 });
 
+const descriptor = json => `cyberbaser-setup:v1.${Buffer.from(json).toString('base64url')}`;
+
+test('setup codes enforce the same unique JSON, schema, independent fingerprint and byte limit as files', async () => {
+  const unicode = { ...profile, serverName: 'Étude' };
+  const json = JSON.stringify(unicode);
+  const pin = (await enrollmentHash(enrollmentFrame('cyberbaser.admin-enrollment.profile.v1', unicode))).slice(0, 16);
+  const exact = json + ' '.repeat(8192 - Buffer.byteLength(json));
+  for (const value of [exact, descriptor(exact), `\n${descriptor(json)}\n`]) {
+    expect(await serverProfile(value, pin.toUpperCase().match(/.{4}/gu).join(' '))).toEqual(unicode);
+  }
+  const invalid = Buffer.from(json);
+  invalid[invalid.indexOf('É')] = 0xff;
+  const code = descriptor(json);
+  for (const value of [exact + ' ', descriptor(exact + ' '), descriptor(invalid), code + '=', code + '#', code + '\nabc',
+    'cyberbaser-setup:v1.A', 'cyberbaser-setup:v2.' + code.split('.')[1], descriptor(json.replace('{', '{"ref":"duplicate",')),
+    descriptor(JSON.stringify({ ...unicode, extra: true })), descriptor(JSON.stringify(profile))]) {
+    await expectRejected(serverProfile(value, pin));
+  }
+  for (const bad of [pin.slice(0, 15), pin + '0', fingerprint]) await expectRejected(serverProfile(code, bad));
+});
+
+test('only an unexpired verified profile can resume setup before the first kit save', async () => {
+  let now = profile.expiresAt - 1;
+  const store = createDeviceStore(memoryBackend(), 'vault');
+  const { enrollment } = createController({ store, ringStore: memoryBackend(), ringScope: 'vault', now: () => now });
+  expect(await enrollment.connection()).toBeNull();
+  await enrollment.install(descriptor(JSON.stringify(profile)), fingerprint);
+  expect(await enrollment.connection()).toEqual({ serverName: profile.serverName, pending: true });
+  now++;
+  expect(await enrollment.connection()).toBeNull();
+  await expectRejected(enrollment.inspect());
+});
+
 test('a vault already paired elsewhere is not replaced, even with a verified public descriptor', async () => {
   const store = createDeviceStore(memoryBackend(), 'vault');
   const current = { version: 1, keyId: 'cyberchief', nodeId: 'f'.repeat(64), audience: 'other', ticket: 'other', grants: ['publish'],
