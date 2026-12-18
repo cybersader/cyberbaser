@@ -1,5 +1,5 @@
 // A separate host-only socket in the publisher's private checkpoint directory.
-// It never accepts authentication evidence, enrollments, or arbitrary signing.
+// It accepts a signed host decision, never new candidates or arbitrary signing.
 import net from 'node:net';
 import { randomBytes } from 'node:crypto';
 import path from 'node:path';
@@ -29,12 +29,23 @@ export async function enrollmentProfile(policy, ticket) {
 // binding there. Use operator-provided public routing hints; the plugin
 // verifies the actual ticket relay and authenticated endpoint on every use.
 export async function publicEnrollmentProfile(policy, ticket, relay) {
+  return profileFor(policy, ticket, relay, randomBytes(16).toString('base64url'));
+}
+
+export async function verifiedSetupProfile(policy, { link, profile, fingerprint }) {
+  check(link === enrollmentLinks(profile.ref).browser);
+  const expected = await profileFor(policy, profile.ticket, profile.relay, profile.ref);
+  check(canonicalJson(profile) === canonicalJson(expected.profile) && fingerprint === expected.fingerprint);
+  return expected;
+}
+
+async function profileFor(policy, ticket, relay, ref) {
   const { installationId, publisher, serverName, origin, nodeId, closesAt } = policy;
   check(typeof ticket === 'string' && /^endpoint[a-z0-9]{1,4096}$/u.test(ticket)
     && (relay === null || (typeof relay === 'string' && relay.length <= 512 && new URL(relay).protocol === 'https:'
       && !new URL(relay).username && !new URL(relay).password && new URL(relay).href === relay)));
   const profile = { installationId, publisher, serverName, origin, nodeId, ticket, relay, kind: policy.provider.kind,
-    ref: randomBytes(16).toString('base64url'), expiresAt: closesAt, policyDigest: sha256Hex(canonicalJson(policy)) };
+    ref, expiresAt: closesAt, policyDigest: sha256Hex(canonicalJson(policy)) };
   const hash = await enrollmentHash(enrollmentFrame('cyberbaser.admin-enrollment.profile.v1', profile));
   return { profile, fingerprint: group(hash.slice(0, 16)) };
 }
@@ -58,8 +69,12 @@ export async function startHostApproval({ checkpointDirectory, gate, uid = proce
         const frame = parseEnrollmentJson(text);
         check(exact(frame, ['v', 'op', 'request']) && frame.v === 1);
         const { op, request } = frame;
-        check((op === 'grant' && exact(request, ['code'])) || op === 'approve');
-        const result = op === 'grant' ? await gate.grantForCode(request) : await gate.approve(request);
+        let result;
+        if (op === 'grant' && exact(request, ['code'])) result = await gate.grantForCode(request);
+        else if (op === 'approve') result = await gate.approve(request);
+        else if (op === 'pending' && exact(request, [])) result = await gate.pending();
+        else if (op === 'host-confirm') result = await gate.hostConfirm(request);
+        else check(false);
         socket.end(`${JSON.stringify({ ok: true, result })}\n`, () => socket.destroy());
       } catch { socket.destroy(); }
     }, () => socket.destroy(), { maxBytes: 8192 });

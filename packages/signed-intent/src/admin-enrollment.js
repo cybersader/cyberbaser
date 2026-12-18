@@ -6,6 +6,7 @@ import { DEFAULT_RING_POLICY, validEd25519Point, validEd25519Signature, verifyRi
 import { STATEMENT_DOMAIN } from './signing-wire.js';
 import { b64url, fromB64url, hex, sha256, verifyPublisherStatement } from './webcrypto.js';
 
+export const ADMIN_ENROLLMENT_HOST_CONFIRM_DOMAIN = 'cyberbaser.admin-enrollment.host-confirm.v1';
 export const ENROLLMENT_DOMAINS = Object.freeze({
   transaction: 'cyberbaser.admin-enrollment.v1',
   binding: 'cyberbaser.admin-enrollment.binding.v1',
@@ -83,6 +84,30 @@ export function parseUniqueJson(input) {
   const value = snapshot(JSON.parse(text));
   requireValid(plain(value), 'JSON object');
   return value;
+}
+
+// Transport only. The plugin must still validate the profile and its pins.
+const setupPrefix = 'cyberbaser-setup:v1.';
+const setupLimit = 8192;
+export function encodeSetupDescriptor(profile) {
+  requireValid(plain(profile), 'setup profile');
+  const bytes = encoder.encode(canonicalJson(snapshot(profile)));
+  requireValid(bytes.length <= setupLimit, 'setup length');
+  return setupPrefix + b64url(bytes);
+}
+export function decodeSetupDescriptor(text) {
+  requireValid(typeof text === 'string', 'setup descriptor');
+  const input = text.trim();
+  if (input.startsWith(setupPrefix)) {
+    const payload = input.slice(setupPrefix.length);
+    requireValid(payload.length <= Math.ceil(setupLimit * 8 / 6), 'setup length');
+    const bytes = fromB64url(payload);
+    requireValid(bytes && bytes.length <= setupLimit, 'setup encoding');
+    return parseUniqueJson(bytes);
+  }
+  // Continue to accept the original public JSON descriptor.
+  requireValid(input.startsWith('{') && input.length <= setupLimit && encoder.encode(input).length <= setupLimit, 'setup profile');
+  return parseUniqueJson(input);
 }
 
 /** Use on the raw canonical JSON frame, before a transport can discard duplicate names. */
@@ -285,6 +310,40 @@ function validOrigin(origin, rpId) {
     return url.protocol === 'https:' && url.origin === origin && url.hostname === rpId && !/^[0-9.]+$/u.test(url.hostname);
   } catch { return false; }
 }
+// This authorizes genesis itself, never registration or a later ring act.
+const hostPins = ['installationId', 'publisher', 'site', 'genesisDigest', 'genesisFingerprint',
+  'candidateDeviceId', 'candidatePairingPublicKey'];
+function hostConfirmation(input) {
+  const body = snapshot(input);
+  requireValid(exact(body, [...hostPins, 'policyDigest', 'B', 'issuedAt', 'expiresAt'])
+    && u32(body.installationId) && validEd25519Point(hexKey(body.publisher)) && body.site === 'site-1'
+    && hash(body.policyDigest) && hash(body.B) && hash(body.genesisDigest) && hash(body.genesisFingerprint)
+    && hash(body.candidateDeviceId) && validEd25519Point(pairingKey(body.candidatePairingPublicKey))
+    && time(body.issuedAt) && time(body.expiresAt) && body.expiresAt > body.issuedAt
+    && body.expiresAt - body.issuedAt <= 300_000, 'host confirmation');
+  return body;
+}
+export function signHostConfirmation(hostPrivateKey, body) {
+  return sign(hostPrivateKey, enrollmentFrame(ADMIN_ENROLLMENT_HOST_CONFIRM_DOMAIN, hostConfirmation(body)));
+}
+export async function verifyHostConfirmation({ body, signature, hostPublicKey, policy, T, C, B, now }) {
+  try {
+    body = hostConfirmation(body);
+    policy = snapshot(policy);
+    if (policy.provider.kind !== 'passkey' || hostPublicKey !== policy.provider.hostPublicKey
+      || hostPublicKey === policy.publisher || policy.site !== body.site || !live(body, now)) return no('wrong-grant');
+    const binding = await enrollmentBinding(T, C);
+    const policyDigest = await enrollmentHash(encoder.encode(canonicalJson(policy)));
+    if (!checkPins(binding.T, binding.C, { ...policy, policyDigest, kind: 'passkey', clientEndpointId: binding.C.clientEndpointId, now })
+      || body.policyDigest !== policyDigest || body.B !== B || B !== binding.B
+      || !(policy.opensAt <= binding.T.issuedAt && binding.T.issuedAt < policy.closesAt)
+      || hostPins.some((name) => body[name] !== binding.T[name])
+      || body.issuedAt < binding.T.issuedAt || body.expiresAt > binding.T.expiresAt) return no('wrong-binding');
+    const bytes = enrollmentFrame(ADMIN_ENROLLMENT_HOST_CONFIRM_DOMAIN, body);
+    return await verify(hexKey(hostPublicKey), signature, bytes) ? yes({ body }) : no('bad-signature');
+  } catch { return no('grant-invalid'); }
+}
+
 export function validateRegistrationGrant(input) {
   const G = snapshot(input);
   requireValid(exact(G, ['policyDigest', ...flowFields, 'salt', 'userHandle', 'origin', 'rpId', 'expiresAt'])

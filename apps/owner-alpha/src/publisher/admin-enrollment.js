@@ -6,7 +6,8 @@ import path from 'node:path';
 import { canonicalJson, ed25519FromSeed, ed25519PublicKeyObject, fromB64url, signStatement } from '../../../../packages/signed-intent/src/index.js';
 import { validEd25519Signature } from '../../../../packages/signed-intent/src/ring.js';
 import { ENROLLMENT_DOMAINS, admitSite1PairRequest, enrollmentBinding, enrollmentDigest, enrollmentFrame,
-  parseEnrollmentJson, parseUniqueJson, registrationCode, signDeviceChallenge, site1PairReceiptBody, verifyEnrollmentGenesis, verifyEnrollmentProofs } from '../../../../packages/signed-intent/src/admin-enrollment.js';
+  parseEnrollmentJson, parseUniqueJson, registrationCode, signDeviceChallenge, site1PairReceiptBody, verifyEnrollmentGenesis,
+  verifyEnrollmentProofs, verifyHostConfirmation } from '../../../../packages/signed-intent/src/admin-enrollment.js';
 import { readPrivate, writePrivate } from './owner-keys.js';
 import { exact, hash, loadBootstrapPolicy, requireEnrollment as check, time } from './enrollment-policy.js';
 import { assertion, bootstrapProofs, checkGrant, creation, issuerKeys, randomToken, verifyOidcDeviceToken } from './enrollment-proofs.js';
@@ -66,9 +67,10 @@ export function createAdminEnrollment({ checkpointDirectory, owner, uid, now, lo
     if (at !== last.at) await save('clock', { epoch: marker.epoch, at });
     return at;
   }
-  async function arm() {
+  async function arm(expectedDigest) {
     return locked(async () => {
       const { policy, policyDigest } = await loadBootstrapPolicy(config?.source, publisher);
+      if (expectedDigest !== undefined) check(expectedDigest === policyDigest && policy.provider.kind === 'passkey');
       check((policy.provider.kind === 'oidc-device' || bootstrapProofs.isConfigured(policy)) && (!policy.provider.allowRotation || typeof config.fetchKeys === 'function'));
       for (const name of Object.keys(ENROLLMENT_FILES)) check(await load(name) === null);
       check(await readCheckpoint() === null && await readHistory() === null);
@@ -249,7 +251,38 @@ export function createAdminEnrollment({ checkpointDirectory, owner, uid, now, lo
       return action(item, state, () => save('pending', store));
     });
   }
-  // Host management only. Neither operation is in either relay's allowlist.
+  // Host management only. These operations are absent from both relay allowlists.
+  function pending() {
+    return transact(async (state) => {
+      check(state.policy.provider.kind === 'passkey');
+      const result = [];
+      for (const { ref, B, T, C } of (await pendingState(state)).candidates) {
+        if (!ref) continue; // begin alone proves neither key
+        const binding = await enrollmentBinding(T, C);
+        check(binding.B === B && C.policyDigest === state.journal.marker.policyDigest);
+        const { genesisFingerprint, genesisDigest, candidateDeviceId, candidatePairingPublicKey, expiresAt } = T;
+        result.push({ ref, B, display: binding.display, deviceLabel: C.deviceLabel, genesisFingerprint,
+          genesisDigest, candidateDeviceId, candidatePairingPublicKey, expiresAt });
+      }
+      return result;
+    });
+  }
+  async function hostConfirm(input) {
+    const request = copy(input);
+    check(exact(request, ['body', 'signature']) && hash(request.body?.B));
+    return transact(async (state) => {
+      const { policy, journal, at } = state;
+      check(policy.provider.kind === 'passkey');
+      const item = (await pendingState(state)).candidates.find((x) => x.ref && x.B === request.body.B);
+      check(item && item.C.policyDigest === journal.marker.policyDigest);
+      const verified = await verifyHostConfirmation({ ...request, hostPublicKey: policy.provider.hostPublicKey,
+        policy, T: item.T, C: item.C, B: item.B, now: at });
+      check(verified.ok);
+      // Recheck both key proofs and the deadline, then journal and install under this same lock.
+      await decide(item, state, verified.body.expiresAt);
+      return { pinned: true, B: item.B };
+    });
+  }
   async function grantForCode({ code }) {
     check(typeof code === 'string' && /^[a-f0-9]{16}$/u.test(code));
     return transact(async (state) => {
@@ -486,7 +519,7 @@ export function createAdminEnrollment({ checkpointDirectory, owner, uid, now, lo
   return Object.freeze({ exclusive, helperOnly, initialize: () => locked(inspect),
     api: Object.freeze({ arm, openWindow, operatorStatus, startDeviceFlow, pollDeviceFlow, cancelDevices, begin, submit, status,
       review: (request) => reviewed(request, false), startFlow: (request) => reviewed(request, true),
-      grant, grantForCode, approve, registrationOptions, assertionOptions, submitEvidence,
+      pending, hostConfirm, grant, grantForCode, approve, registrationOptions, assertionOptions, submitEvidence,
       requirePinned: () => transact(({ journal }) => check(journal.phase === 'pinned')),
       pairChallenge: (request) => pairing(request, false), pair: (request) => pairing(request, true) }) });
 }

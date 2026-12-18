@@ -99,6 +99,24 @@ test('golden transaction, context, grouped binding, dual possession and OIDC non
   expect(await wire.enrollmentDigest(Object.fromEntries(Object.entries(T).reverse()))).toBe(D);
 });
 
+test('setup codes are canonical, bounded, unique UTF-8 objects and still accept a JSON profile', () => {
+  const prefix = 'cyberbaser-setup:v1.';
+  const profile = { serverName: 'My 🔐 server', installationId, publisher, nodeId };
+  const encode = (value) => prefix + Buffer.from(value).toString('base64url');
+  const text = wire.encodeSetupDescriptor(profile);
+  expect(text).toBe(encode(canonicalJson(profile)));
+  expect(wire.decodeSetupDescriptor(` \n${text}\t`)).toEqual(profile);
+  expect(wire.decodeSetupDescriptor(JSON.stringify(profile))).toEqual(profile);
+  const big = { x: 'é'.repeat(4092) };
+  expect(wire.decodeSetupDescriptor(wire.encodeSetupDescriptor(big))).toEqual(big);
+  const tooBig = { x: big.x + 'a' };
+  expect(() => wire.encodeSetupDescriptor(tooBig)).toThrow();
+  for (const bad of [prefix, text + '=', prefix + 'e31', prefix + 'AA+', prefix + 'AA/', encode([255]), encode('[]'),
+    encode('{"x":1,"\\u0078":2}'), encode(JSON.stringify(tooBig)), JSON.stringify(tooBig), '{"x":1,"x":2}', 'cyberbaser-setup:v2.e30']) {
+    expect(() => wire.decodeSetupDescriptor(bad)).toThrow();
+  }
+});
+
 test('raw JSON rejects duplicates before collapse, encoding aliases, ill-formed Unicode and malformed UTF-8', () => {
   const value = { review, label: 'a } "name": { b' };
   const parsed = wire.parseEnrollmentJson(new TextEncoder().encode(canonicalJson(value)));
@@ -191,6 +209,45 @@ test('publisher statements match signStatement; detached review, challenge and r
   expect((await wire.verifyEnrollmentReview({ ...pins, body: review, B, ref, signature: statement })).ok).toBe(false);
   await fails(() => wire.signEnrollmentReview(publisherKey.cryptoKey, { ...review, ref: token(1, 15) }));
   await fails(() => wire.signEnrollmentStatement(publisherKey.cryptoKey, { ...challenge, ref }));
+});
+
+test('host confirmation is a separate Ed25519 act over one live, exact passkey-policy binding', async () => {
+  const policy = { installationId, publisher, site: 'site-1', nodeId, serverName: 'Server', origin, epoch: token(8),
+    opensAt: issuedAt, closesAt: issuedAt + 60_000, provider: { id: 'better-auth-passkey', kind: 'passkey', rpId, hostPublicKey: host.hex } };
+  const policyDigest = sha256Hex(canonicalJson(policy));
+  const binding = await wire.enrollmentBinding(passkeyT, { ...passkeyC, policyDigest });
+  const { site, genesisDigest, genesisFingerprint, candidateDeviceId, candidatePairingPublicKey } = passkeyT;
+  const body = { installationId, publisher, site, policyDigest, B: binding.B, genesisDigest, genesisFingerprint,
+    candidateDeviceId, candidatePairingPublicKey, issuedAt, expiresAt: issuedAt + 300_000 };
+  const sign = (body) => wire.signHostConfirmation(host.cryptoKey, body);
+  const signature = await sign(body);
+  expect(signature).toBe(signRaw(host, Buffer.from(`cyberbaser.admin-enrollment.host-confirm.v1\n${canonicalJson(body)}`)));
+  const verify = (patch) => wire.verifyHostConfirmation({ ...binding, body, signature, policy, hostPublicKey: host.hex, now, ...patch });
+  expect((await verify({ now: issuedAt })).ok).toBe(true);
+  expect((await verify({ now: body.expiresAt - 1 })).ok).toBe(true);
+  for (const patch of [{ now: issuedAt - 1 }, { now: body.expiresAt }, { now: NaN }, { B }, { T }, { C },
+    { C: { ...binding.C, deviceLabel: 'Different' } }, { policy: { ...policy, serverName: 'Changed' } },
+    { policy: { ...policy, provider: { ...policy.provider, kind: 'oidc' } } }, { hostPublicKey: auth.hex },
+    { signature: tamper(signature) }, { signature: await wire.signRegistrationGrant(host.cryptoKey, G) },
+    { signature: signRaw(host, wire.enrollmentFrame(wire.ENROLLMENT_DOMAINS.registration, body)) },
+    { signature: await wire.signHostConfirmation(auth.cryptoKey, body), hostPublicKey: auth.hex }]) {
+    expect((await verify(patch)).ok).toBe(false);
+  }
+  for (const patch of [{ installationId: token(17) }, { publisher: second.hex }, { B }, { policyDigest: nodeId },
+    { candidateDeviceId: second.keyId }, { candidatePairingPublicKey: second.base64 }, { genesisFingerprint: genesisDigest },
+    { genesisDigest: genesisFingerprint }, { issuedAt: issuedAt - 1, expiresAt: now + 1 }]) {
+    const changed = { ...body, ...patch };
+    expect((await verify({ body: changed, signature: await sign(changed) })).ok).toBe(false);
+  }
+  for (const patch of [{ extra: true }, { site: 'site-2' }, { issuedAt: 1.5 }, { expiresAt: issuedAt },
+    { expiresAt: issuedAt + 300_001 }, { candidatePairingPublicKey: token(0) }, { B: 'invalid' }]) {
+    await fails(() => sign({ ...body, ...patch }));
+  }
+  for (const field of Object.keys(body)) {
+    const missing = { ...body };
+    delete missing[field];
+    await fails(() => sign(missing));
+  }
 });
 
 test('golden host grant and both WebAuthn challenges bind the reviewed passkey flow', async () => {
