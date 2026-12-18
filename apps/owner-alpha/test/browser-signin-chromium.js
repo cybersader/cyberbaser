@@ -86,7 +86,6 @@ export async function exerciseBrowser(f, app) {
         await click(page, 'Revoke lost passkey');
         await page.getByRole('button', { name: 'Revoke', exact: true }).first().click();
       } else await click(page, revoke ? 'Revoke browser sign-in' : 'Create a passkey');
-      await page.getByText('Manual copy-paste fallback').click();
       await request.waitFor();
       await click(plugin, 'Browser sign-in');
       const review = async () => {

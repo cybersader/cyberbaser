@@ -31,7 +31,7 @@ async function setup(f) {
     return result;
   };
   const run = (patch) => runHostAdminSetup({ call, policy: f.policy, now: f.options.now, write: () => {},
-    question: async () => 'APPROVE', loadHostKey() { events.push('key'); return host.cryptoKey; }, ...patch });
+    question: async () => (await exchange('pending', {}))[0]?.display ?? '', loadHostKey() { events.push('key'); return host.cryptoKey; }, ...patch });
   return { run, exchange, events, call };
 }
 
@@ -88,12 +88,10 @@ test('host setup arms once, waits for dual proof and pins only the chosen full b
     },
     async question(prompt) {
       expect(events).not.toContain('key');
-      expect(output).toContain(first.display);
-      expect(output).toContain(second.display);
-      if (prompt.startsWith('Type the exact')) return first.display;
-      expect(prompt).toBe('Type APPROVE only if the Match code matches your plugin: ');
+      expect(prompt).toBe('Enter the exact Match code shown in your plugin to approve: ');
       expect(output).toContain(`Match code: ${first.display}\n\nGenesis fingerprint: ${first.genesisFingerprint}`);
-      return 'APPROVE';
+      expect(output).toContain(`Match code: ${second.display}\n\nGenesis fingerprint: ${second.genesisFingerprint}`);
+      return first.display;
     },
     async call(op, request) {
       if (op !== 'host-confirm') {
@@ -122,7 +120,9 @@ test('host setup arms once, waits for dual proof and pins only the chosen full b
   await expectRejected(exchange('host-confirm', grant));
   await checkPollAndPair(f, first.B);
   expect((await (await f.restart()).status()).head.ringId).toBe(first.genesisFingerprint);
-  await expectRejected(run());
+  let rerunOutput = '';
+  await expectRejected(run({ write(text) { rerunOutput += text; } }));
+  expect(rerunOutput).toContain('Site 1 is already configured. Return to your Cyberbaser plugin to finish pairing.');
 });
 
 test('timeout, stale candidates, forged displays and inexact answers never load the key', async () => {
@@ -131,14 +131,14 @@ test('timeout, stale candidates, forged displays and inexact answers never load 
   await expectRejected(run({ timeoutMs: 1000, wait(ms) { f.clock.at += ms; } }));
   await f.prepare();
   const [item] = await exchange('pending', {});
-  await expectRejected(run({ question: () => 'APPROVE ' }));
+  await expectRejected(run({ question: () => 'APPROVE' }));
+  await expectRejected(run({ question: () => `${item.display} ` }));
   await expectRejected(run({ call: (op, request) => op === 'pending' ? [{ ...item, display: '0000 0000 0000 0000' }] : call(op, request) }));
   await secondCandidate(f);
   await expectRejected(run({ question: () => item.display.replaceAll(' ', '') }));
-  await expectRejected(run({ question: (prompt) => {
-    if (prompt.startsWith('Type the exact')) return item.display;
+  await expectRejected(run({ question: () => {
     f.clock.at = item.expiresAt;
-    return 'APPROVE';
+    return item.display;
   } }));
   expect(events).not.toContain('key');
   expect(events).not.toContain('enroll-arm');
@@ -235,9 +235,9 @@ test('plugin setup code import, dual-proof submission, host confirmation and Sit
       expect(await enrollmentStatus(client, { ...pending, review })).toBe(false);
     },
     async question(prompt) {
-      expect(prompt).toBe('Type APPROVE only if the Match code matches your plugin: ');
+      expect(prompt).toBe('Enter the exact Match code shown in your plugin to approve: ');
       expect(output).toContain(`Match code: ${review.display}`);
-      return 'APPROVE';
+      return review.display;
     },
   });
   expect(await enrollmentStatus(client, { ...pending, review })).toBe(true);

@@ -125,7 +125,7 @@ try {
     assert.deepEqual(await page.evaluate(() => sheet.fields.map(el => el.value)), await page.evaluate(() => sheet.kit.words));
   }
   await button('Confirm').click();
-  assert(await page.evaluate(() => window.confirmed));
+  assert(await page.evaluate(() => window.confirmed && window.copied === ''));
   for (const device of [false, true]) {
     await page.evaluate(flow => {
       window.approved = window.paired = false;

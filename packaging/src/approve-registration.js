@@ -87,6 +87,30 @@ async function localSetupCall(address, source, policyDigest) {
     : call(op, request);
 }
 
+// Decode unpadded 48-byte PKCS#8 base64url straight from bytes so no JS string holds the private key.
+function decodePkcs8B64url(raw) {
+  let end = raw.length;
+  while (end > 0 && (raw[end - 1] === 0x0a || raw[end - 1] === 0x0d)) end -= 1;
+  if (end !== 64) return null;
+  const out = new Uint8Array(48);
+  for (let i = 0, o = 0; i < 64; i += 4, o += 3) {
+    let v = 0;
+    for (let j = 0; j < 4; j += 1) {
+      const c = raw[i + j];
+      const sextet = c >= 0x41 && c <= 0x5a ? c - 0x41
+        : c >= 0x61 && c <= 0x7a ? c - 0x47
+          : c >= 0x30 && c <= 0x39 ? c + 4
+            : c === 0x2d ? 62 : c === 0x5f ? 63 : -1;
+      if (sextet < 0) { out.fill(0); return null; }
+      v = (v << 6) | sextet;
+    }
+    out[o] = (v >> 16) & 0xff;
+    out[o + 1] = (v >> 8) & 0xff;
+    out[o + 2] = v & 0xff;
+  }
+  return out;
+}
+
 async function setupKey(file) {
   check(await realpath(file) === file);
   const handle = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
@@ -95,7 +119,7 @@ async function setupKey(file) {
     const stat = await handle.stat();
     check(stat.isFile() && stat.nlink === 1 && stat.uid === 0 && stat.gid === 0 && (stat.mode & 0o7777) === 0o400 && stat.size <= 66);
     raw = await handle.readFile();
-    bytes = fromB64url(raw.toString('utf8').trim(), 48);
+    bytes = decodePkcs8B64url(raw);
     check(bytes);
     return await crypto.subtle.importKey('pkcs8', bytes, 'Ed25519', false, ['sign']);
   } finally {
@@ -108,6 +132,10 @@ async function setupKey(file) {
 export async function runHostAdminSetup({ policy, call, write, question, loadHostKey, now = Date.now, wait = delay, timeoutMs = 900_000 }) {
   check(policy.provider.kind === 'passkey' && policy.opensAt <= now() && now() < policy.closesAt);
   let status = await call('enroll-status', {});
+  if (status.pinned === true) {
+    write('Site 1 is already configured. Return to your Cyberbaser plugin to finish pairing.\n');
+    check(false);
+  }
   check(status.mode === 'passkey' && status.pinned === false);
   if (status.armed === false) status = await call('enroll-arm', {});
   check(status.mode === 'passkey' && status.armed === true && status.pinned === false && status.window);
@@ -132,15 +160,12 @@ export async function runHostAdminSetup({ policy, call, write, question, loadHos
       && !/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(deviceLabel));
     choices.set(display, item);
   }
-  let chosen;
-  if (choices.size > 1) {
-    for (const { display, deviceLabel } of choices.values()) write(`Match code: ${display}  Device: ${deviceLabel}\n`);
-    chosen = choices.get(await question('Type the exact Match code shown in your plugin: '));
-    check(chosen);
-  } else chosen = candidates[0];
-  const { display, deviceLabel, B, genesisFingerprint, genesisDigest, candidateDeviceId, candidatePairingPublicKey, expiresAt } = chosen;
-  write(`Server: ${policy.serverName}\nDevice: ${deviceLabel}\n\nMatch code: ${display}\n\nGenesis fingerprint: ${genesisFingerprint}\n`);
-  check(await question('Type APPROVE only if the Match code matches your plugin: ') === 'APPROVE');
+  for (const { display, deviceLabel, genesisFingerprint } of choices.values()) {
+    write(`Server: ${policy.serverName}\nDevice: ${deviceLabel}\n\nMatch code: ${display}\n\nGenesis fingerprint: ${genesisFingerprint}\n`);
+  }
+  const chosen = choices.get(await question('Enter the exact Match code shown in your plugin to approve: '));
+  check(chosen);
+  const { B, genesisFingerprint, genesisDigest, candidateDeviceId, candidatePairingPublicKey, expiresAt } = chosen;
   const issuedAt = now();
   check(issuedAt < deadline && issuedAt < expiresAt);
   const body = { installationId: policy.installationId, publisher: policy.publisher, site: 'site-1', policyDigest: profile.policyDigest,

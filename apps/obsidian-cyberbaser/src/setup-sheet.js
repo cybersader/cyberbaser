@@ -223,6 +223,7 @@ export class SetupSheet extends GuidedModal {
     const copyKit = async () => {
       try { await navigator.clipboard.writeText(recoveryKitClipboardText(this.kit)); }
       catch { this.message.setText('Clipboard unavailable. Save or print your kit instead.'); return; }
+      this.copiedKit = true;
       this.printCheck();
       this.message.setText('Kit copied. Paste it into your password manager, then clear your clipboard.');
     };
@@ -276,6 +277,10 @@ export class SetupSheet extends GuidedModal {
         return;
       }
       clear();
+      if (this.copiedKit) {
+        this.copiedKit = false;
+        await navigator.clipboard?.writeText('').catch(() => {});
+      }
       await this.finishKit(async () => true);
     }, true);
     words[0].focus();

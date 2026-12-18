@@ -177,57 +177,37 @@ async function manage(mode) {
   }
   review(await post('prove', { authentication: await authenticate(options) }));
 }
-function review({ request, comparison, csrf, rendezvousId }) {
+function review({ request, comparison, csrf }) {
   main.dataset.certify = csrf;
   const revoke = request.action !== 'allow';
   screen(request.action === 'revoke-lost' ? 'Revoke lost passkey' : revoke ? 'Revoke browser sign-in' : 'Allow browser sign-in');
-  add('p', 'Only approve your own request. Check that the match code is the same in both places.');
+  add('p', 'Copy this request into Manage server → Browser sign-in in your plugin, check that the match code is the same, then paste the signed response below.');
   tile(content, 'Match code', grouped(comparison));
-  const status = add('p', 'Open Manage server → Browser sign-in in your plugin to approve.');
-  status.setAttribute('role', 'status');
   const b = request.binding;
   facts(content, [['Access', 'Read-only server status'], ['Request expires', new Date(request.expiresAt).toLocaleTimeString()]]);
   facts(details('Show technical details'), [['Origin', b.origin], ['RP ID', b.rpId], ['Scope', b.scope],
     ['Credential ID (SHA-256)', grouped(b.credentialIdHash)], ['COSE key (SHA-256)', grouped(b.cosePublicKeyHash)],
     ['Principal', b.principal], ['Auth epoch', b.authEpoch], ['One-use challenge', b.challenge]]);
-  const manual = details('Manual copy-paste fallback');
-  const output = add('textarea', JSON.stringify(request), add('label', 'Browser request', manual));
+  const output = add('textarea', JSON.stringify(request), add('label', 'Browser request'));
   output.readOnly = true;
-  copy(add('button', 'Copy request', manual), output);
-  const input = add('textarea', '', add('label', 'Paste signed response', manual));
+  copy(add('button', 'Copy request'), output);
+  const input = add('textarea', '', add('label', 'Paste signed response'));
   input.maxLength = 8192;
   input.spellcheck = false;
   input.autocomplete = 'off';
-  const finish = add('button', revoke ? 'Finish revocation' : 'Finish setup', manual, revoke ? 'danger' : 'primary');
+  const finish = add('button', revoke ? 'Finish revocation' : 'Finish setup', content, revoke ? 'danger' : 'primary');
   add('a', 'Cancel and return to sign-in').href = '/login';
   let finishing = false;
-  let timer;
-  async function certify(reply) {
+  finish.onclick = async () => {
     if (finishing) return;
     finishing = true;
-    clearTimeout(timer);
     finish.disabled = true;
     try {
-      await post('certify', { reply });
+      await post('certify', { reply: input.value.trim() });
       screen(revoke ? 'Browser sign-in revoked. Sessions closed.' : 'Passkey allowed for read-only status.');
       add('a', 'Back to sign-in', content, 'primary').href = '/login';
     } catch { stop(); }
-  }
-  finish.onclick = () => certify(input.value.trim());
-  async function poll() {
-    try {
-      const result = await post('rendezvous/status', { rendezvousId }, csrf);
-      if (finishing) return;
-      if (result.ready) return certify(JSON.stringify(result.reply));
-      timer = setTimeout(poll, 2000);
-    } catch {
-      if (!finishing) {
-        status.setAttribute('role', 'alert');
-        status.textContent = 'Could not check for approval. Use the manual fallback or start again if the request expired.';
-      }
-    }
-  }
-  timer = setTimeout(poll, 1000);
+  };
 }
 async function run() {
   if (location.pathname === '/') {

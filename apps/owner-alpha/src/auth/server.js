@@ -3,10 +3,7 @@
 import http from 'node:http';
 import path from 'node:path';
 import { lstat, realpath } from 'node:fs/promises';
-import { randomBytes } from 'node:crypto';
-import { canonicalJson, consoleHandoff, enrollmentFrame, fromB64url, HANDOFF_MS, parseUniqueJson, sha256Hex,
-  verifyConsoleCertificate, verifyConsoleRevocation } from '../../../../packages/signed-intent/src/index.js';
-import { validEd25519Signature } from '../../../../packages/signed-intent/src/ring.js';
+import { canonicalJson, parseUniqueJson, sha256Hex } from '../../../../packages/signed-intent/src/index.js';
 import { exact, requireEnrollment as check, validateBootstrapPolicy } from '../publisher/enrollment-policy.js';
 import { restrictSocket, validSocketGroup, validSocketPath } from '../publisher/protocol.js';
 import { createBootstrapAuth } from '../sites/bootstrap-auth.js';
@@ -14,7 +11,6 @@ import { createConsoleAccess } from '../sites/console-access.js';
 import { authPublisher, random, verifiedReview } from './publisher.js';
 import { oidcBootstrap } from './oidc-bootstrap.js';
 import { betterAuthPasskey } from './better-auth-passkey.js';
-import { freshRing } from './passkey-console-access.js';
 import { css, page, script } from './pages.js';
 
 const pre = '__Host-pre';
@@ -67,85 +63,6 @@ async function body(request, limit = 49152) {
   return parseUniqueJson(Buffer.concat(chunks));
 }
 
-// The private transport cannot use a browser cookie or the reference as
-// authority. A live ring device signs a one-use, domain-separated inbox read.
-// The reply is itself authenticated, and still has to pass browserFinish.
-function createRendezvous(policy, publisher, now, sessions) {
-  const entries = new Map();
-  const challenges = new Map();
-  function live(id, item) {
-    const state = sessions.get(item.preSessionId);
-    return entries.get(id) === item && state?.rendezvousId === id && state.csrf.certify
-      && now() >= state.created && now() < item.expiresAt;
-  }
-  function prune() {
-    for (const [id, item] of entries) if (!live(id, item)) entries.delete(id);
-    for (const [id, { proof }] of challenges) if (proof.expiresAt <= now()) challenges.delete(id);
-  }
-  function open(preSessionId, request) {
-    prune();
-    check(entries.size < 32);
-    const rendezvousId = randomBytes(16).toString('base64url');
-    const comparison = sha256Hex(canonicalJson(request)).slice(0, 16);
-    const expiresAt = Math.min(request.expiresAt, now() + HANDOFF_MS);
-    entries.set(rendezvousId, { request, comparison, preSessionId, expiresAt, reply: null });
-    return { rendezvousId, comparison };
-  }
-  function status(id, key, csrf) {
-    const item = entries.get(id);
-    check(item && live(id, item) && item.preSessionId === key && sessions.get(key).csrf.certify === csrf);
-    if (!item.reply) return { ready: false };
-    entries.delete(id);
-    return { ready: true, reply: item.reply };
-  }
-  function challenge() {
-    prune();
-    check(challenges.size < 32);
-    const proof = { challenge: random(), installationId: policy.installationId, publisher: policy.publisher,
-      origin: policy.origin, expiresAt: now() + 30_000 };
-    challenges.set(proof.challenge, { proof, busy: false });
-    return proof;
-  }
-  async function pending(data) {
-    check(exact(data, ['challenge', 'keyId', 'signature']));
-    const ticket = challenges.get(data.challenge);
-    check(ticket && !ticket.busy && ticket.proof.expiresAt > now());
-    ticket.busy = true;
-    try {
-      const sig = fromB64url(data.signature, 64);
-      check(sig && validEd25519Signature(sig));
-      const ring = await freshRing(publisher, policy.publisher, now);
-      const device = ring.devices.find(d => d.type === 'ed25519' && d.keyId === data.keyId);
-      check(device && ring.policy.sites.includes(policy.publisher) && ring.policy.ringChangeStrength === 'device');
-      const key = await crypto.subtle.importKey('raw', fromB64url(device.publicKey, 32), 'Ed25519', false, ['verify']);
-      check(await crypto.subtle.verify('Ed25519', key, sig, enrollmentFrame('cyberbaser.console-pending.v1', ticket.proof)));
-      check(challenges.get(data.challenge) === ticket && ticket.proof.expiresAt > now());
-      prune();
-      const pending = [];
-      for (const [rendezvousId, { request, comparison, reply }] of entries) {
-        if (!reply && canonicalJson(request.binding.head) === canonicalJson(ring.head)) pending.push({ rendezvousId, request, comparison });
-      }
-      return { pending };
-    } finally { challenges.delete(data.challenge); }
-  }
-  async function deliver(id, data) {
-    const item = entries.get(id);
-    check(item && !item.reply && live(id, item) && exact(data, ['reply']));
-    const { reply } = data;
-    const { request } = item;
-    check(exact(reply, ['kind', 'action', 'certificate', 'signature']) && reply.kind === 'cyberbaser.console-cert.v1'
-      && reply.action === request.action && canonicalJson(reply.certificate) === canonicalJson(consoleHandoff(request, reply.certificate.keyId, now())));
-    const ring = await freshRing(publisher, policy.publisher, now);
-    const verify = request.action === 'allow' ? verifyConsoleCertificate : verifyConsoleRevocation;
-    const result = await verify({ ...request.binding, certificate: reply.certificate, signature: reply.signature, ring, now: now() });
-    check(result.ok && live(id, item) && !item.reply);
-    item.reply = reply;
-    return { ok: true };
-  }
-  return { open, status, challenge, pending, deliver, discard: id => entries.delete(id),
-    reset() { entries.clear(); challenges.clear(); } };
-}
-
 export function createAuthHandler({ policy: input, publisherSocket, publisher = authPublisher(publisherSocket),
   now = Date.now, clientSecret, fetcher, store }) {
   const policy = validateBootstrapPolicy(input);
@@ -155,18 +72,15 @@ export function createAuthHandler({ policy: input, publisherSocket, publisher = 
   const reads = store && createConsoleAccess({ providers: [store.access] });
   const callback = oidc && new URL(policy.provider.redirectUri).pathname;
   check(!oidc || (!['/', '/auth.js', '/auth.css', '/review', '/confirm', '/register', '/login', '/console', '/browser'].includes(callback)
-    && !callback.startsWith('/rendezvous/') && policy.origin + callback === policy.provider.redirectUri));
+    && policy.origin + callback === policy.provider.redirectUri));
   const sessions = new Map();
-  const rendezvous = createRendezvous(policy, publisher, now, sessions);
   function discard(key) {
     const entry = sessions.get(key);
     if (entry) clearTimeout(entry.timer);
-    if (entry?.rendezvousId) rendezvous.discard(entry.rendezvousId);
     sessions.delete(key);
   }
   function reset() {
     for (const key of sessions.keys()) discard(key);
-    rendezvous.reset();
   }
   let closed = false;
   async function handle(req, res) {
@@ -186,12 +100,11 @@ export function createAuthHandler({ policy: input, publisherSocket, publisher = 
       const key = cookies.get(pre);
       const state = sessions.get(key);
       const active = (s) => s && now() >= s.created && now() < s.expires && (!s.binding || !closed);
-      function save(name, data, actions, request) {
+      function save(name, data, actions) {
         const created = now();
         const expires = data.expires ?? created + 300_000;
         check(expires > created && sessions.size < 128 && (!data.binding || !closed));
         const id = random();
-        if (request) Object.assign(data, rendezvous.open(id, request));
         const timer = setTimeout(() => discard(id), expires - created);
         timer.unref();
         const next = { ...data, created, expires, timer, csrf: Object.fromEntries(actions.map((a) => [a, random()])) };
@@ -216,22 +129,6 @@ export function createAuthHandler({ policy: input, publisherSocket, publisher = 
         return send(303, '', 'text/plain', { Location: '/confirm' });
       }
       check(!url.search);
-      if (store && route.startsWith('rendezvous/')) {
-        if (route === 'rendezvous/status') {
-          // Polls authenticate against, but never spend, the single certify action.
-          check(req.method === 'POST' && active(state) && csrf && csrf === state.csrf.certify);
-          const data = await body(req, 256);
-          check(exact(data, ['rendezvousId']));
-          return json(rendezvous.status(data.rendezvousId, key, csrf));
-        }
-        check(!cookies.size && !csrf);
-        if (req.method === 'GET' && route === 'rendezvous/challenge') return json(rendezvous.challenge());
-        check(req.method === 'POST');
-        if (route === 'rendezvous/pending') return json(await rendezvous.pending(await body(req, 1024)));
-        const delivery = /^rendezvous\/deliver\/([\w-]{22})$/u.exec(route);
-        check(delivery);
-        return json(await rendezvous.deliver(delivery[1], await body(req, 8192)));
-      }
       if (req.method === 'GET') {
         if (route === 'auth.js') return send(200, script, 'text/javascript');
         if (route === 'auth.css') return send(200, css, 'text/css');
@@ -322,8 +219,9 @@ export function createAuthHandler({ policy: input, publisherSocket, publisher = 
             : await store.browserProof(state.browser, data.authentication);
           check(active(state) && sessions.get(key) === state);
           discard(key);
-          const next = save(pre, { grant, expires: request.expiresAt }, ['certify'], request);
-          return json({ request, comparison: next.comparison, rendezvousId: next.rendezvousId, csrf: next.csrf.certify });
+          const next = save(pre, { grant, expires: request.expiresAt }, ['certify']);
+          const comparison = sha256Hex(canonicalJson(request)).slice(0, 16);
+          return json({ request, comparison, csrf: next.csrf.certify });
         }
         if (route === 'login') {
           const result = await store.beginLogin();
