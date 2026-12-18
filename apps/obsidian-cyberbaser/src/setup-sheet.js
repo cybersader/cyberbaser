@@ -218,21 +218,23 @@ export class SetupSheet extends GuidedModal {
 
   kitStep() {
     this.page('Save your recovery kit');
-    this.contentEl.createEl('p', { text: 'If you lose every device, this is the only way back in. Keep it outside your vault.' });
+    this.contentEl.createEl('p', { text: 'If you lose every device, this is the only way back in. Keep it in your password manager or offline outside your vault.' });
     const actions = this.buttons();
+    const copyKit = async () => {
+      try { await navigator.clipboard.writeText(recoveryKitClipboardText(this.kit)); }
+      catch { this.message.setText('Clipboard unavailable. Save or print your kit instead.'); return; }
+      this.printCheck();
+      this.message.setText('Kit copied. Paste it into your password manager, then clear your clipboard.');
+    };
     if (this.storage !== null) {
       this.action(actions, 'Save recovery kit…', () => this.finishKit(() => saveRecoveryKit(this.kit, this.storage)), true);
+      this.action(actions, 'Copy for password manager', copyKit);
     } else {
+      this.action(actions, 'Copy for password manager', copyKit, true);
       this.action(actions, 'Download file', () => {
         try { downloadRecoveryKit(this.kit); }
         catch { this.message.setText('Download unavailable. Copy or print your kit instead.'); return; }
         this.printCheck();
-      }, true);
-      this.action(actions, 'Copy key', async () => {
-        try { await navigator.clipboard.writeText(recoveryKitClipboardText(this.kit)); }
-        catch { this.message.setText('Clipboard unavailable. Download or print your kit instead.'); return; }
-        this.printCheck();
-        this.message.setText('Kit copied. Save it in your password manager, then clear your clipboard.');
       });
     }
     this.action(actions, 'Print', () => {

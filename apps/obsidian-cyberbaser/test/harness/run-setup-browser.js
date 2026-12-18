@@ -1,9 +1,10 @@
 // Run with Bun and the docs' Playwright install. Real sheet code and CSS,
 // synthetic Obsidian host, no server, vault, device keys or network access.
 import assert from 'node:assert/strict';
+import { fileURLToPath } from 'node:url';
 import { chromium } from '../../../../docs/node_modules/playwright/index.mjs';
 
-const main = new URL('../../src/main.js', import.meta.url).pathname;
+const main = fileURLToPath(new URL('../../src/main.js', import.meta.url));
 const bundle = await Bun.build({ entrypoints: [main], target: 'browser', format: 'esm', plugins: [{
   name: 'setup-fixture', setup(build) {
     build.onLoad({ filter: /\/src\/main\.js$/ }, async ({ path }) => path === main ? { loader: 'js', contents:
@@ -100,12 +101,13 @@ try {
   await button('Print').click();
   assert(await page.evaluate(() => window.printed === sheet.kit.html));
   await button('Back').click();
+  assert(await button('Copy for password manager').evaluate(el => el.classList.contains('mod-cta')));
   await page.evaluate(() => { window.deny = true; });
-  await button('Copy key').click();
+  await button('Copy for password manager').click();
   await page.getByText(/Clipboard unavailable/).waitFor();
   assert.equal(await page.getByLabel('Check word 1').count(), 0);
   await page.evaluate(() => { window.deny = false; });
-  await button('Copy key').click();
+  await button('Copy for password manager').click();
   assert(await page.evaluate(() => copied.includes(sheet.kit.words.join(' '))));
   await fits();
   const first = page.getByLabel('Check word 1');

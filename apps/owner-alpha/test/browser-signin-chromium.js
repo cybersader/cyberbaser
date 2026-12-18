@@ -2,13 +2,14 @@
 // transport are substituted. Chromium supplies both the click brand and a
 // virtual UV authenticator. No real desktop, provider, proxy or vault.
 import { expect } from 'bun:test';
+import { fileURLToPath } from 'node:url';
 import { chromium } from '../../../docs/node_modules/playwright/index.mjs';
 import { device, origin } from './enrollment-fixture.js';
 
 async function pluginTab(browser, f) {
   const bundle = await Bun.build({ target: 'browser', format: 'esm', entrypoints: [
     'test/browser-signin-fixture.js', 'src/manage-server.js', 'src/setup-sheet.js',
-  ].map(name => new URL('../../obsidian-cyberbaser/' + name, import.meta.url).pathname),
+  ].map(name => fileURLToPath(new URL('../../obsidian-cyberbaser/' + name, import.meta.url))),
   plugins: [{ name: 'obsidian-dom', setup(build) {
     build.onResolve({ filter: /^obsidian$/ }, () => ({ path: 'obsidian', namespace: 'shim' }));
     build.onLoad({ filter: /.*/, namespace: 'shim' }, () => ({ loader: 'js', contents:
@@ -83,8 +84,9 @@ export async function exerciseBrowser(f, app) {
       if (lost) {
         await cdp.send('WebAuthn.disable');
         await click(page, 'Revoke lost passkey');
-        await page.getByRole('button', { name: /^[a-f0-9]{64}$/ }).click();
+        await page.getByRole('button', { name: 'Revoke', exact: true }).first().click();
       } else await click(page, revoke ? 'Revoke browser sign-in' : 'Create a passkey');
+      await page.getByText('Manual copy-paste fallback').click();
       await request.waitFor();
       await click(plugin, 'Browser sign-in');
       const review = async () => {

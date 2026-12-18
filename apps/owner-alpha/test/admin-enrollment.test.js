@@ -9,6 +9,7 @@ import { createAuthSocket } from '../src/publisher/auth-socket.js';
 import { startHostApproval } from '../src/publisher/enrollment-host.js';
 import { ownerRequest, startOwnerControl } from '../src/publisher/owner-control.js';
 import { publisherCall } from '../src/publisher/socket-client.js';
+import { serverProfile, submitCandidate, enrollmentStatus, pairSite1 } from '../../obsidian-cyberbaser/src/core/admin-enrollment.js';
 import { expectRejected } from './async-assert.js';
 import { clean, cleanup, fixture, passkey, host, other, device, pair, entry, key, token, b64, digest,
   nodeId, clientEndpointId } from './enrollment-fixture.js';
@@ -189,4 +190,62 @@ test('host acts are absent from both relay sockets and cannot override an OIDC p
     }
     return call(op, request);
   } });
+});
+
+test('plugin setup code import, dual-proof submission, host confirmation and Site 1 pairing work end-to-end', async () => {
+  const f = await fixture({ provider: passkey, arm: false });
+  const { run } = await setup(f);
+  const challenges = [];
+  const client = {
+    async enrollment(_pending, fn) {
+      return fn(async ({ op, ...req }) => {
+        if (op === 'begin') return f.gate.begin({ ...req, nodeId, clientEndpointId });
+        if (op === 'submit') return f.gate.submit(req.proofs);
+        if (op === 'status-challenge') {
+          const challenge = token(challenges.length + 20);
+          challenges.push(challenge);
+          return { challenge };
+        }
+        if (op === 'status') return f.gate.status({ op: 'status', B: req.B, nodeId, clientEndpointId,
+          challenge: challenges.at(-1), signature: req.signature });
+        if (op === 'site1-pair-challenge') {
+          const challenge = token(challenges.length + 40);
+          challenges.push(challenge);
+          return f.gate.pairChallenge({ nodeId, clientEndpointId, challenge });
+        }
+        if (op === 'site1-pair-submit') {
+          const receipt = await f.gate.pair({ nodeId, clientEndpointId, challenge: challenges.at(-1), P: req.P,
+            possession: req.possession, signature: req.signature });
+          return { receipt, keyId: device.keyId, audience: `cyberbaser.owner.iroh.v1:${nodeId}`, grants: wire.SITE1_OWNER_GRANTS };
+        }
+        throw new Error(`unexpected op ${op}`);
+      }, clientEndpointId);
+    },
+  };
+  let output = '', pending = null, review = null;
+  await run({
+    write(text) { output += text; },
+    async wait() {
+      const code = output.match(/Setup code: (cyberbaser-setup:v1\.\S+)/u)[1];
+      const fp = output.match(/Profile fingerprint: ([a-f0-9]{4}(?: [a-f0-9]{4}){3})/u)[1];
+      const profile = await serverProfile(code, fp);
+      pending = { profile, genesis: f.tuple.genesis, privateKey: pair.cryptoKey, publicKey: pair.base64,
+        deviceLabel: f.tuple.deviceLabel, irohSecret: token(99) };
+      review = await submitCandidate(client, pending, device.cryptoKey, f.options.now);
+      expect(await enrollmentStatus(client, { ...pending, review })).toBe(false);
+    },
+    async question(prompt) {
+      expect(prompt).toBe('Type APPROVE only if the Match code matches your plugin: ');
+      expect(output).toContain(`Match code: ${review.display}`);
+      return 'APPROVE';
+    },
+  });
+  expect(await enrollmentStatus(client, { ...pending, review })).toBe(true);
+  const { head, pairing } = await pairSite1(client, {
+    enrollment: pending,
+    anchor: { ringId: review.fingerprint, seq: 0, hash: review.fingerprint },
+    device: { keyId: device.keyId },
+  }, device.cryptoKey, f.options.now);
+  expect(head.ringId).toBe(review.fingerprint);
+  expect(pairing.grants).toEqual(wire.SITE1_OWNER_GRANTS);
 });
