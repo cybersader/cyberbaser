@@ -132,6 +132,7 @@ export function createSiteEditDispatcher({ pin, siteAuthPublicKey, getRingView, 
   const requests = new Map();
   const revoked = new Map();
   let inFlight = 0;
+  let pendingCount = 0;
 
   async function registerRevocation({ body, signature, now }) {
     try {
@@ -200,7 +201,7 @@ export function createSiteEditDispatcher({ pin, siteAuthPublicKey, getRingView, 
         if (!page.ok) return page;
         const { entry } = page;
         for (const [id, item] of handles) if (now >= item.expiresAt) handles.delete(id);
-        requireValid(handles.size < limits.maxHandles && receipts.size < limits.maxPending);
+        requireValid(handles.size < limits.maxHandles && pendingCount < limits.maxPending);
         const handle = token.issue(handleScope);
         const expiresAt = Math.min(now + limits.handleTtlMs, certificate.expiresAt);
         handles.set(handle, { entry, scopedPrincipal, certificateDigest, expiresAt });
@@ -222,7 +223,7 @@ export function createSiteEditDispatcher({ pin, siteAuthPublicKey, getRingView, 
       if (previous) return previous;
       const handle = handles.get(payload.handle);
       requireValid(handle?.scopedPrincipal === scopedPrincipal && handle.certificateDigest === certificateDigest
-        && now < handle.expiresAt && receipts.size < limits.maxPending);
+        && now < handle.expiresAt && pendingCount < limits.maxPending);
       const { entry } = handle;
       const source = await currentSource(entry);
       // Final admission is synchronous with receiver-side revocation, capacity
@@ -230,21 +231,29 @@ export function createSiteEditDispatcher({ pin, siteAuthPublicKey, getRingView, 
       live();
       const raced = existing();
       if (raced) return raced;
-      requireValid(receipts.size < limits.maxPending && handles.get(payload.handle) === handle);
+      requireValid(pendingCount < limits.maxPending && handles.get(payload.handle) === handle);
       const proposal = prepareProposal(entry, source, payload.operations, now);
       const proposalDigest = sha(serializeChangeSetProposal(proposal));
       const evidence = Object.freeze({ authAttested: true, scopedPrincipal, certificateDigest, site: pin.site,
         pagePath: entry.pagePath, policyRevision: entry.policyRevision, proposalDigest, submittedAt: now });
       const receiptId = token.issue(receiptScope);
-      const status = 'waiting-for-owner';
+      let currentStatus = 'waiting-for-owner';
       const receipt = Object.freeze({ queueId: `Q-${randomUUID()}`, site: pin.site, publisher: pin.publisher,
-        scopedPrincipal, proposal, proposalDigest, evidence, evidenceDigest: sha(canonicalJson(evidence)), status,
+        scopedPrincipal, proposal, proposalDigest, evidence, evidenceDigest: sha(canonicalJson(evidence)),
+        get status() { return currentStatus; },
         get revokedAfterSubmission() { return revoked.has(certificateDigest); } });
       reviewState.set(receipt, { pin, currentSource: () => currentSource(entry), decision: null,
-        attempted: new Set(), applied: false });
+        attempted: new Set(), applied: false,
+        onDecided(action) {
+          if (currentStatus === 'waiting-for-owner') {
+            currentStatus = action === 'approve' ? 'approved' : 'rejected';
+            pendingCount--;
+          }
+        } });
+      pendingCount++;
       ownerInbox.set(receipt.queueId, receipt);
       receipts.set(receiptId, receipt);
-      const response = Object.freeze({ receiptId, status, proposalDigest });
+      const response = Object.freeze({ receiptId, status: currentStatus, proposalDigest });
       requests.set(key, { digest: request.bodyDigest, response });
       return response;
     } catch { throw new TypeError('Site edit unavailable'); }
@@ -275,6 +284,7 @@ export async function verifySiteEditOwnerDecision({ pin, ringView, body, signatu
     const proof = await verifySiteEditDecision({ pin: state.pin, ringView, body, signature, expectedChallenge, now });
     requireValid(proof.ok && matchesRevision(proof.body, receipt) && !state.decision);
     state.decision = proof;
+    state.onDecided?.(proof.body.action);
     return proof;
   } catch { return unavailable; }
 }

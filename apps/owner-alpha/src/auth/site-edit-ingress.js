@@ -91,12 +91,23 @@ export function createSiteEditIngress({ registry, providersBySite, dispatchersBy
       const { provider, dispatch, pre, csrf, tokens } = context(pin);
       const sessionId = cookies.get(cookie);
       const preSessionId = cookies.get(preCookie);
+      const peer = typeof req.socket?.remoteAddress === 'string' && req.socket.remoteAddress.length ? req.socket.remoteAddress : 'unix';
       const at = now();
-      for (const [id, expires] of pre) if (expires <= at) pre.delete(id);
+      for (const [id, entry] of pre) if (entry.expires <= at) pre.delete(id);
       if (req.method === 'GET') {
-        check(query && pre.size < 128);
+        check(query);
+        let peerCount = 0;
+        let oldestForPeer = null;
+        for (const [id, entry] of pre) {
+          if (entry.peer === peer) {
+            peerCount++;
+            if (!oldestForPeer) oldestForPeer = id;
+          }
+        }
+        if (peerCount >= 8) pre.delete(oldestForPeer);
+        check(pre.size < 128);
         const id = randomBytes(32).toString('base64url');
-        pre.set(id, at + 300_000);
+        pre.set(id, { expires: at + 300_000, peer });
         issue(preCookie, id);
         // Only static route names and base64url tokens enter markup, never
         // reader-controlled text, URLs, credentials or session identifiers.
@@ -107,16 +118,16 @@ export function createSiteEditIngress({ registry, providersBySite, dispatchersBy
       check(req.method === 'POST' && headers.get('origin') === pin.origin && headers.get('sec-fetch-site') === 'same-origin'
         && headers.get('content-type') === 'application/json');
       const login = loginRoutes.includes(route);
-      check(login ? pre.get(preSessionId) > at : sessionRoutes.includes(route) && sessionId);
+      check(login ? pre.get(preSessionId)?.expires > at : sessionRoutes.includes(route) && sessionId);
       const supplied = fromB64url(headers.get('x-csrf-token'), 32);
       check(supplied && timingSafeEqual(supplied, fromB64url(csrf(login ? preSessionId : sessionId, route), 32)));
       const body = await readBody(req, headers.get('content-length'));
       if (login) {
-        check(pre.get(preSessionId) > now());
+        check(pre.get(preSessionId)?.expires > now());
         if (route === '/auth/login/start') {
           check(exact(body, []));
           const result = await provider.begin({ preSessionId });
-          check(result.ok && pre.get(preSessionId) > now());
+          check(result.ok && pre.get(preSessionId)?.expires > now());
           return json({ publicKey: result.publicKey });
         }
         check(exact(body, ['authentication']) && pre.delete(preSessionId));
@@ -140,7 +151,7 @@ export function createSiteEditIngress({ registry, providersBySite, dispatchersBy
       // The receiver must independently verify and consumeNonce before lookup.
       // Pass no HTTP request, session cookie, generic RPC verb or provider API.
       const result = await dispatch({ action, body, request: proof.request, signature: proof.signature,
-        certificate: proof.certificate, certificateSignature: proof.certificateSignature, now: now(), peerId: pin.origin });
+        certificate: proof.certificate, certificateSignature: proof.certificateSignature, now: now(), peerId: peer });
       if (action === 'open' && result?.ok === false && result?.code === 'page-unverified' && typeof result?.message === 'string') {
         return send(409, JSON.stringify({ ok: false, code: 'page-unverified', message: result.message }), 'application/json');
       }
@@ -206,6 +217,7 @@ export function validateIngressProxyConfig(nginxConf, { origin, socketPath }) {
         case 'ssl_certificate': case 'ssl_certificate_key': check(!location && /^\/[\w./-]+$/u.test(value)); break;
         case 'access_log': case 'proxy_pass_request_headers': check(value === 'off'); break;
         case 'client_max_body_size': check(['48k', '49152'].includes(value)); break;
+        case 'limit_req': check(location && /^zone=[a-zA-Z0-9_-]{1,64}(?:\s+burst=[1-9]\d{0,3})?(?:\s+nodelay)?$/u.test(value)); break;
         case 'proxy_pass': check(location && !guards.size && value === 'http://unix:' + socketPath); break;
         default: return false;
       }

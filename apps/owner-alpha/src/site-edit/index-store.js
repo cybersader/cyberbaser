@@ -40,7 +40,9 @@ function checkSpan({ startByte, endByte }, length) {
 // assemble an inclusion, a new link destination or a tag across a splice.
 function safeProse(value) {
   check(!/[<>\[\]{}`\x00-\x08\x0b\x0c\x0e-\x1f\x7f\u{feff}]|~~~|%%|&(?:#|[a-z]+;)|!\s*include\b/iu.test(value));
-  check(!/(?:javascript|vbscript|data):/iu.test(value.replace(/\s/gu, '')));
+  check(!/(?:https?|ftp|mailto|javascript|vbscript|data):/iu.test(value.replace(/\s/gu, '')));
+  check(!/(?:^|[\s(])www\./iu.test(value));
+  check(!/(?:^|\s)#[a-z0-9_-]/iu.test(value) && !/(?:^|[\r\n])\s*#/u.test(value));
 }
 
 function buildEntry(index, page, metadata) {
@@ -144,7 +146,7 @@ export function mapBlockOperationsToFileUtf8({ entry, sourceBytes, operations })
       .every((key) => Object.hasOwn(op, key)) && typeof op.blockId === 'string');
     const block = entry.blocks[op.blockId];
     check(block && offset(op.startByte) && offset(op.endByte) && op.startByte <= op.endByte
-      && op.endByte <= block.endByte - block.startByte);
+      && op.endByte <= block.endByte - block.startByte && typeof op.replacementText === 'string' && !/[\r\n]/u.test(op.replacementText));
     return { operationId: `edit-${i + 1}`, start: block.startByte + op.startByte, end: block.startByte + op.endByte,
       expected: op.expectedText, replacement: op.replacementText };
   });
