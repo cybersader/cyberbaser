@@ -202,14 +202,14 @@ function publicEditPolicy(policy) {
   return { editorOrigin, site, host };
 }
 
-/** Every public pathname an HTML file in the build answers on, as `pagePath` spells it. */
+/** Map each HTML file in the build to its canonical public pathname, as `pagePath` spells it. */
 function htmlRoutes(files, publicBaseUrl) {
   const base = new URL(publicBaseUrl).pathname.replace(/\/$/u, '');
-  const routes = new Set();
+  const routes = new Map();
   for (const { path: name } of files) {
     if (!/\.html?$/iu.test(name)) continue;
     const route = name.replace(/\.html?$/iu, '').replace(/(^|\/)index$/u, '');
-    routes.add(base + (route === '' ? '' : `/${route.split('/').map(encodeURIComponent).join('/')}`) || '/');
+    routes.set(name, base + (route === '' ? '' : `/${route.split('/').map(encodeURIComponent).join('/')}`) || '/');
   }
   return routes;
 }
@@ -249,6 +249,7 @@ function checkEditLinks(relativePath, bytes, edit, routes, publicBaseUrl) {
   }
   for (const block of rawText) if (named(block.text) || cssUrls(block.text).some(targets)) bad();
   const prefix = `${edit.editorOrigin}/edit?`;
+  const ownRoute = routes.get(relativePath);
   for (const anchor of anchors.values()) {
     const href = anchor.get('href');
     if (href === undefined || !targets(href)) continue;
@@ -256,7 +257,7 @@ function checkEditLinks(relativePath, bytes, edit, routes, publicBaseUrl) {
     let query;
     try { query = parsePublicEditQuery(href.slice(prefix.length)); } catch { bad(); }
     const rel = (anchor.get('rel') ?? '').toLowerCase().split(/\s+/u);
-    if (query.site !== edit.site || !routes.has(query.pagePath) || !rel.includes('noopener') || !rel.includes('noreferrer')
+    if (query.site !== edit.site || ownRoute === undefined || query.pagePath !== ownRoute || !rel.includes('noopener') || !rel.includes('noreferrer')
       || anchor.get('referrerpolicy') !== 'no-referrer') bad();
   }
 }

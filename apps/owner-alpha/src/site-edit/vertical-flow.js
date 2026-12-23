@@ -189,15 +189,22 @@ export async function createSiteEditVertical({ pin, target, repoDir, remoteDir, 
     const proof = await verifySiteEditOwnerApply({ pin, ringView: await ringView(), body, signature, expectedChallenge,
       receipt, decisionBody, now });
     check(proof.ok, 'apply-refused');
-    // The approval is spent from here on. As with an ordinary Save, a failure
-    // stays visible for reconciliation and is never retried or rolled back.
-    progress.set(queueId, { status: 'apply-failed', message: 'Not saved. Check the local copy before editing again.' });
-    const correction = changeSetCorrection(receipt.proposal);
-    const application = await applyAcceptedOperation({ checkout: repoDir, lock: tail, operation: { decision: 'accept',
-      baseCommit: base, sourcePath: file.path, correction, candidateDigest: correction.candidateDigest } },
-    { assertLockHeld: async () => {} }); // `exclusive` holds the only writer.
-    const { commit } = await commitAppliedCandidate({ checkout: repoDir, application, branch,
-      commitMessagePrefix: COMMIT_PREFIX, useHooks: false }, gitOverrides);
+    // The approval is spent from here on. Keep an in-progress status while the
+    // commit runs, and record apply-failed only if saving actually throws.
+    progress.set(queueId, { status: 'applying', message: null });
+    let application;
+    let commit;
+    try {
+      const correction = changeSetCorrection(receipt.proposal);
+      application = await applyAcceptedOperation({ checkout: repoDir, lock: tail, operation: { decision: 'accept',
+        baseCommit: base, sourcePath: file.path, correction, candidateDigest: correction.candidateDigest } },
+      { assertLockHeld: async () => {} }); // `exclusive` holds the only writer.
+      ({ commit } = await commitAppliedCandidate({ checkout: repoDir, application, branch,
+        commitMessagePrefix: COMMIT_PREFIX, useHooks: false }, gitOverrides));
+    } catch (error) {
+      progress.set(queueId, { status: 'apply-failed', message: 'Not saved. Check the local copy before editing again.' });
+      throw error;
+    }
     progress.set(queueId, { status: 'awaiting-publish-approval', commit, application });
     return done({ queueId, commit, baseCommit: base, status: 'awaiting-publish-approval' });
   });
@@ -262,10 +269,11 @@ export async function createSiteEditVertical({ pin, target, repoDir, remoteDir, 
       remoteUrl: remoteDir, branch, useHooks: false }, gitOverrides);
 
     const { commit } = item;
-    Object.assign(item, { status: 'saved-not-published', message: SAVED_NOT_PUBLISHED });
+    Object.assign(item, { status: 'publishing', message: null });
     let live;
     try { live = await deployAndVerify(commit, receipt.evidence.pagePath); } catch {
       // The old edition stays intact but is no longer current, so editing stays closed.
+      Object.assign(item, { status: 'saved-not-published', message: SAVED_NOT_PUBLISHED });
       return refuse('saved-not-published', { queueId, commit, status: item.status, message: item.message });
     }
     Object.assign(item, { status: 'published', message: null });

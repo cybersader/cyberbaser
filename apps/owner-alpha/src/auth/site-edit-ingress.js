@@ -246,6 +246,6 @@ export function validateIngressProxyConfig(nginxConf, { origin, socketPath }) {
       }
     }
     consume(/^\}\s*\}/u);
-    return !text && !guards.size && ['listen', 'server_name', 'access_log', 'proxy_pass_request_headers', 'proxy_pass'].every(key => seen.has(key));
+    return !text && !guards.size && ['listen', 'server_name', 'access_log', 'limit_req', 'proxy_pass_request_headers', 'proxy_pass'].every(key => seen.has(key));
   } catch { return false; }
 }

@@ -517,6 +517,7 @@ test('NPM preflight requires one exact TLS vhost, spoof rejection before allowli
   const valid = text => validateIngressProxyConfig(text, { origin, socketPath });
   expect(valid(config)).toBe(true);
   for (const [part, replacement] of [['listen 443 ssl;', 'listen 80;'], ['443 ssl;', '443 ssl; listen 80;'], ['access_log off;', 'access_log /tmp/log;'],
+    ['limit_req zone=edit_req burst=10 nodelay;', ''],
     ['proxy_pass_request_headers off;', ''], ['proxy_pass_request_headers off;', '# proxy_pass_request_headers off;'], ['proxy_pass ', 'include proxy.conf; proxy_pass '],
     ['$ssl_server_name', '$host'], ['$http_host', '$host'], ['if ($http_x_real_ip != "") { return 403; }', ''], ['if ($http_x_real_ip', 'allow all; if ($http_x_real_ip'],
     ['limit_req zone=edit_req burst=10 nodelay;', 'limit_req zone=bad; proxy_pass http://127.0.0.1;'],

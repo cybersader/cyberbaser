@@ -233,9 +233,15 @@ test('author signs in, edits, previews, sends once and sees the owner approve', 
   b.server.status = 'approved';
   await b.tick();
   expect(b.title()).toBe('Approved by the site owner');
+  b.server.status = 'applying';
+  await b.tick();
+  expect(b.title()).toBe('Saving your changes');
   b.server.status = 'awaiting-publish-approval';
   await b.tick();
   expect(b.title()).toBe('Waiting for publish confirmation');
+  b.server.status = 'publishing';
+  await b.tick();
+  expect(b.title()).toBe('Publishing to the public site');
   b.server.status = 'published';
   await b.tick();
   expect(b.title()).toBe('Published to the public site');

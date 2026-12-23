@@ -607,3 +607,38 @@ test('public edit links pass leak check only when enabled and exact, and stay in
   expect(f.page()).toContain('<p>☕ On Saturday. 😀</p>');
   expect(f.page()).toContain(`href="${f.pin.origin}/edit?site=cyberchief&amp;pagePath=%2Fsome-post" rel="noopener noreferrer" referrerpolicy="no-referrer"`);
 });
+
+test('polling during an in-flight Apply or Publish reports in-progress status instead of a premature failure', async () => {
+  const f = await chiefSite();
+  let enteredDeploy;
+  let releaseDeploy;
+  const deployStarted = new Promise((resolve) => { enteredDeploy = resolve; });
+  const deployGate = new Promise((resolve) => { releaseDeploy = resolve; });
+  const realDeploy = f.options.deploySnapshot;
+  f.vertical = await createSiteEditVertical({
+    ...f.options,
+    async deploySnapshot(input) {
+      enteredDeploy();
+      await deployGate;
+      return realDeploy(input);
+    },
+  });
+  await certifyEditor(f);
+  const handle = ingress(f);
+  const session = await login(handle, f);
+  const { queueId, receiptId } = await submit(handle, f, session);
+  const { body: decisionBody } = await decide(f, queueId);
+
+  const applying = apply(f, queueId, decisionBody);
+  const midApply = await status(handle, f, session, receiptId);
+  expect(['approved', 'applying', 'awaiting-publish-approval']).toContain(midApply);
+  expect((await applying).status).toBe('awaiting-publish-approval');
+
+  const publishing = publish(f, queueId);
+  await deployStarted;
+  expect(await status(handle, f, session, receiptId)).toBe('publishing');
+  expect((await f.vertical.inspectProposal(queueId)).status).toBe('publishing');
+  releaseDeploy();
+  expect((await publishing)).toMatchObject({ ok: true, status: 'published', editingOpen: true });
+  expect(await status(handle, f, session, receiptId)).toBe('published');
+});

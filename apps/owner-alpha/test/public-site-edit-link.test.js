@@ -132,11 +132,13 @@ describe('leak check: public edit link', () => {
   const refused = (body, code = CODE, extra = {}, using = policy) => expectCode(() => checkPublicSnapshot(build(body, extra), using), code);
   const query = (text) => anchor({ href: `${ORIGIN}/edit?${text}` });
 
-  test('accepts exact links to pages in the build, next to ordinary links and prose', () => {
+  test('accepts exact links to each page itself, next to ordinary links and prose', () => {
     expect(LEAK_CODES).toContain(CODE);
     expect(PUBLIC_DEPLOY_CODES).toContain(CODE);
     passes(anchor());
-    for (const pagePath of ['%2F', '%2Fposts', '%2Fnotes%2Fcaf%25C3%25A9']) passes(query(`site=cyberchief&amp;pagePath=${pagePath}`));
+    for (const [file, pagePath] of [['index.html', '%2F'], ['posts/index.html', '%2Fposts'], ['notes/café.html', '%2Fnotes%2Fcaf%25C3%25A9']]) {
+      passes('No link here', { [file]: `<html><body>${query(`site=cyberchief&amp;pagePath=${pagePath}`)}</body></html>` });
+    }
     passes(`<a href="/posts">Posts</a><a href="https://other.example/">x</a><p>The editor is at ${ORIGIN}</p>${anchor()}<a name="end">end</a>`);
     passes(`<noscript>${anchor()}</noscript>`);
     passes('No link at all');
@@ -144,10 +146,11 @@ describe('leak check: public edit link', () => {
     passes(query('site=cyberchief&amp;pagePath=%2Fdocs%2Fsome-post'), {}, { ...policy, publicBaseUrl: 'https://cyberchief.example/docs/' });
   });
 
-  test('refuses a changed query, another site and a page that is not in the build', async () => {
+  test('refuses a changed query, another site, another page and a page that is not in the build', async () => {
     for (const text of ['', 'site=cyberchief', 'site=cyberbase&amp;pagePath=%2Fsome-post', 'site=site-1&amp;pagePath=%2Fsome-post',
       'pagePath=%2Fsome-post&amp;site=cyberchief', 'site=cyberchief&amp;pagePath=/some-post', 'site=cyberchief&amp;pagePath=%2Fsome-post&amp;rev=1',
       'site=cyberchief&amp;site=cyberchief&amp;pagePath=%2Fsome-post', 'site=cyberchief&amp;pagePath=%2Fsome-post#x',
+      'site=cyberchief&amp;pagePath=%2F', 'site=cyberchief&amp;pagePath=%2Fposts', 'site=cyberchief&amp;pagePath=%2Fnotes%2Fcaf%25C3%25A9',
       'site=cyberchief&amp;pagePath=%2Fmissing', 'site=cyberchief&amp;pagePath=%2Fsome-post.html', 'site=cyberchief&amp;pagePath=%2Fposts%2F',
       'site=cyberchief&amp;pagePath=%2Fposts%2F..%2Fsome-post']) await refused(query(text));
     const rest = '?site=cyberchief&amp;pagePath=%2Fsome-post';
