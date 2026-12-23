@@ -233,6 +233,12 @@ test('author signs in, edits, previews, sends once and sees the owner approve', 
   b.server.status = 'approved';
   await b.tick();
   expect(b.title()).toBe('Approved by the site owner');
+  b.server.status = 'awaiting-publish-approval';
+  await b.tick();
+  expect(b.title()).toBe('Waiting for publish confirmation');
+  b.server.status = 'published';
+  await b.tick();
+  expect(b.title()).toBe('Published to the public site');
   expect(b.timers.at(-1).work).toBeNull();
   await b.click('Sign out');
   expect(b.notice.textContent).toBe('Signed out.');

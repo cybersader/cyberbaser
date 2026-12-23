@@ -426,8 +426,13 @@ async function send() {
 const outcomes = {
   'waiting-for-owner': ['Waiting for the site owner', 'Your changes were sent. You can close this tab without losing them.'],
   approved: ['Approved by the site owner', 'The public page changes only after the owner applies and publishes this edit.'],
+  'awaiting-publish-approval': ['Waiting for publish confirmation', 'Your edit was applied locally and waits for the site owner to confirm publication.'],
+  published: ['Published to the public site', 'The updated page is live and verified.'],
+  'saved-not-published': ['Saved, public site not updated', 'Your edit was saved to the repository, but the public site update did not finish yet.'],
+  'apply-failed': ['Could not apply this edit', 'The owner needs to check the repository before editing again.'],
   rejected: ['Not accepted by the site owner', 'The page stays as it was.'],
 };
+const activeStatuses = new Set(['waiting-for-owner', 'approved', 'awaiting-publish-approval']);
 function waiting(receiptId, first) {
   let checks = 0;
   let shown;
@@ -439,7 +444,7 @@ function waiting(receiptId, first) {
     screen(outcomes[status][0]);
     add('p', outcomes[status][1]);
     actions = add('div', '', content, 'actions');
-    if (status !== 'waiting-for-owner') button('Edit this page again', actions, () => { page = null; draft = null; return openPage(); }, 'primary');
+    if (!activeStatuses.has(status)) button('Edit this page again', actions, () => { page = null; draft = null; return openPage(); }, 'primary');
     signOutButton(actions);
   }
   function pause(text) {
@@ -461,7 +466,7 @@ function waiting(receiptId, first) {
         : 'The status could not be checked. Your changes were already sent.');
       return;
     }
-    if (shown !== 'waiting-for-owner') return;
+    if (!activeStatuses.has(shown)) return;
     // Checking forever would keep an unattended session alive.
     if (++checks >= 30) pause('Automatic checks have stopped. Your changes were already sent.');
     else schedule();
@@ -471,7 +476,7 @@ function waiting(receiptId, first) {
     timer = setTimeout(poll, Math.min(5000 * (checks + 1), 30000));
   }
   show(first);
-  if (shown === 'waiting-for-owner') schedule();
+  if (activeStatuses.has(shown)) schedule();
 }
 
 addEventListener('beforeunload', event => { if (dirty()) event.preventDefault(); });

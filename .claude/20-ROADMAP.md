@@ -34,12 +34,12 @@ This closes the owner phase by supersession after one completed real loop, not b
 Three stacked Draft PRs sit above `origin/main` (`5ceebe1`):
 
 - **PR #20 (`owner-edit-publisher-isolation` -> `main`, `0713f8b`, 13/13 CI green):** separate publisher, multi-site registry, Cloudflare Workers public deploy, device key ring. Held in Draft until Cyberchief's first live publish succeeds.
-- **PR #21 (`auth-gated-admin-enrollment` -> PR #20):** pluggable OIDC Device Flow + Better Auth passkeys, Wave 7 host-confirmed `admin-setup`, styled `/auth.css`, and Obsidian setup UX overhaul. Deployed to TrueNAS (`cyberbaser:7b42122`) and pushed to the OpenClast `Cyberchief` workspace on 2026-12-20; Site 1 remains unpinned after the Dec 21 enrollment window expired.
-- **PR #22 (`public-site-editing` -> PR #21):** Wave 1 (Release Gate 1) of `docs/src/content/docs/design/public-site-editing.mdx` (site-pinned public edit links, span dispatcher, isolated passkey ingress). Wave 2 (Release Gate 2 private vertical test: rendered public edit link, editor UI, paired plugin approve/apply/publish flow) is the next unbuilt engineering slice.
+- **PR #21 (`auth-gated-admin-enrollment` -> PR #20, `685b172`, 4/4 CI green):** pluggable OIDC Device Flow + Better Auth passkeys, Wave 7 host-confirmed `admin-setup`, styled `/auth.css`, and Obsidian setup UX overhaul. Deployed to TrueNAS (`cyberbaser:7b42122`) and pushed to the OpenClast `Cyberchief` workspace on 2026-12-20; Site 1 remains unpinned after the Dec 21 enrollment window expired.
+- **PR #22 (`public-site-editing` -> PR #21):** Wave 1 (Release Gate 1: site-pinned public edit links, span dispatcher, isolated passkey ingress) and Wave 2 (Release Gate 2: opt-in public edit link and leak-check guard, first-party `/edit` web app, Unix-socket pre-session hardening, three-act ring-signed `vertical-flow.js` coordinator across two synthetic sites, and Chromium virtual UV passkey vertical test) of `docs/src/content/docs/design/public-site-editing.mdx`. Release Gate 3 (Quartz layout wiring, publisher runtime integration, compiled-image rehearsal) and Release Gate 4 (live activation) remain next.
 
 Immediate owner-gated steps on the Cyberchief track:
 - [ ] Reopen a 24-hour TrueNAS enrollment window (owner-approved), complete Option C `admin-setup` pairing in the owner's OpenClast workspace, enter the Cloudflare token in **Manage server**, run **Check only**, and publish the first live post to `cyberchief.me`.
-- [ ] Decide on merging PR #20 -> PR #21 -> PR #22 after live publish verification, and whether to build Wave 2 of `public-site-editing` next.
+- [ ] Decide on merging PR #20 -> PR #21 -> PR #22 after live publish verification, and whether to wire Release Gate 3 (compiled-image rehearsal and publisher/Quartz integration) for `public-site-editing` next.
 
 ### What comes next, in owner steps (preserved from 2026-10-01; Cyberbase/Forgejo track)
 

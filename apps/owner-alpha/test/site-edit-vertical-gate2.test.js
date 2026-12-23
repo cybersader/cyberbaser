@@ -7,6 +7,7 @@ import { randomBytes, sign } from 'node:crypto';
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { editLinkForPage } from '../../../renderers/quartz-cyberbase/components/editLink.ts';
 import * as wire from '../../../packages/signed-intent/src/index.js';
 import { DEFAULT_RING_POLICY, verifyRing } from '../../../packages/signed-intent/src/ring.js';
 import { createSiteEditIngress } from '../src/auth/site-edit-ingress.js';
@@ -558,4 +559,51 @@ test('unsaved local work refuses Apply without spending it, and a failed index r
   expect(await publish(f, queueId)).toMatchObject({ ok: true, status: 'published', editingOpen: false });
   expect(f.page()).toContain('On Saturday.');
   expect((await open(handle, f, session)).status).toBe(403);
+});
+
+test('public edit links pass leak check only when enabled and exact, and stay intact after Publish', async () => {
+  const f = await chiefSite();
+  const escapeAttr = (href) => href.replaceAll('&', '&amp;');
+  const makeRenderer = (renderAnchor) => async ({ pin, source }) => {
+    const { pages } = await notes(source);
+    return pages.map(({ repoPath, name, lines }) => {
+      const link = editLinkForPage(repoPath, name, {
+        mode: 'public',
+        repoUrl: 'https://forge.example/owner/cyberchief',
+        publicEdit: { editorOrigin: pin.origin, site: pin.site },
+      });
+      expect(link).toEqual({
+        href: `${pin.origin}/edit?site=${pin.site}&pagePath=%2F${name}`,
+        external: false,
+        publicEdit: true,
+      });
+      return {
+        path: `${name}.html`,
+        bytes: Buffer.from(`<!doctype html><html><body>${lines.map((line) => `<p>${line}</p>`).join('\n')}${renderAnchor(link.href)}</body></html>`),
+      };
+    });
+  };
+  const goodAnchor = (href) => `<a href="${escapeAttr(href)}" rel="noopener noreferrer" referrerpolicy="no-referrer">Edit this page</a>`;
+  const buildWithLink = (renderAnchor, publicEditEnabled = true, confirmedDeployment = f.options.confirmedDeployment) => createSiteEditVertical({
+    ...f.options,
+    confirmedDeployment,
+    publicEditEnabled,
+    renderPublicSnapshot: makeRenderer(renderAnchor),
+  });
+  await expectRejected(buildWithLink(goodAnchor, false), { code: 'leak-owner-origin' });
+  await expectRejected(buildWithLink((href) => `<a href="${escapeAttr(href)}">Edit this page</a>`, true), { code: 'leak-invalid-public-edit-link' });
+
+  const source = { read: async (path) => git(f.repoDir, 'cat-file', 'blob', `${f.first}:${path}`) };
+  const initialLinked = await f.options.deploySnapshot({
+    commit: f.first,
+    snapshot: freezeSnapshot(await makeRenderer(goodAnchor)({ pin: f.pin, source })),
+  });
+  f.vertical = await buildWithLink(goodAnchor, true, { commit: f.first, ...initialLinked });
+  await certifyEditor(f);
+  const handle = ingress(f);
+  const session = await login(handle, f);
+  const edit = await applied(f, handle, session);
+  expect(await publish(f, edit.queueId)).toMatchObject({ ok: true, status: 'published', editingOpen: true });
+  expect(f.page()).toContain('<p>☕ On Saturday. 😀</p>');
+  expect(f.page()).toContain(`href="${f.pin.origin}/edit?site=cyberchief&amp;pagePath=%2Fsome-post" rel="noopener noreferrer" referrerpolicy="no-referrer"`);
 });

@@ -60,7 +60,7 @@ async function readCommit(git, commit) {
  *                => { index, policyRevision }, private and never uploaded.
  */
 export async function createSiteEditVertical({ pin, target, repoDir, remoteDir, ring, dispatcher, confirmedDeployment,
-  deploySnapshot, fetchLive, renderPublicSnapshot, buildIndex, now: clock = Date.now }) {
+  deploySnapshot, fetchLive, renderPublicSnapshot, buildIndex, publicEditEnabled = false, now: clock = Date.now }) {
   pin = validateSiteEditPin(pin);
   check([dispatcher, deploySnapshot, fetchLive, renderPublicSnapshot, buildIndex, clock, ring?.view]
     .every((fn) => typeof fn === 'function'));
@@ -87,7 +87,10 @@ export async function createSiteEditVertical({ pin, target, repoDir, remoteDir, 
 
   async function render(source) {
     const files = await renderPublicSnapshot({ pin, source });
-    return checkPublicSnapshot(files, { publicBaseUrl, ownerOrigins: [pin.origin] });
+    const policy = publicEditEnabled
+      ? { publicBaseUrl, ownerOrigins: [], publicEdit: { editorOrigin: pin.origin, site: pin.site } }
+      : { publicBaseUrl, ownerOrigins: [pin.origin] };
+    return checkPublicSnapshot(files, policy);
   }
   // Exactly one public file may answer a route. `/a.html` beside `/a/index.html`
   // is ambiguous, so neither can be verified or edited.

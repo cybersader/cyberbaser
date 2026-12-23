@@ -2,6 +2,8 @@
 
 > **An interoperability layer for contributable, version-controlled knowledge bases.** It sits between authoring tools (Obsidian first-class, any markdown surface), swappable renderers, and — eventually — other knowledge bases. General, not a cyber tool: the `cybersader/cyberbase` vault is the first dogfood content, not the scope.
 
+Start here: `.claude/PROJECT_CONTEXT.md`. Unfinished work: `.claude/FOCUS.md` and "Active track and open PR stack" in `.claude/20-ROADMAP.md`.
+
 ## Read These First (in order)
 
 When starting any Claude session in this repo:
