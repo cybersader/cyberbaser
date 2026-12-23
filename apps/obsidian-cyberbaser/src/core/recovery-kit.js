@@ -9,8 +9,35 @@ export async function recoveryKitDocument({ recoveryKit, siteName, date = new Da
   const digest = await sha256(utf8(`cyberbaser.recovery-kit-words.v1\n${recoveryKit}`));
   const words = Array.from(digest.subarray(0, 4), (byte) => PAIRING_WORDS[byte]);
   const name = siteName.replace(/[<>:"/\\|?*\p{Cc}\p{Cf}]/gu, ' ').slice(0, 80).trim() || 'Cyberbaser';
-  const html = `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'"><title>Cyberbaser recovery kit</title><style>body{font:16px system-ui;max-width:38rem;margin:3rem auto;padding:0 1rem;color:#141414;background:#fff}code{overflow-wrap:anywhere}section{border-top:1px solid #aaa;margin:2rem 0;padding:1rem 0}</style><h1>Cyberbaser recovery kit</h1><p>${escapeHtml(siteName)}, ${stamp}</p><p>Keep this kit offline, separate from your vault. Anyone who has it can request recovery of your key ring. Keep it somewhere only you can reach.</p><section><h2>Recovery key</h2><code>${recoveryKit}</code></section><section><h2>Print check</h2><p>${words.join(', ')}</p></section></html>`;
-  return { filename: `Cyberbaser recovery kit – ${name} – ${stamp}.html`, html, words };
+  const keyLines = recoveryKit.match(/.{16}/gu).join('\n');
+  const html = `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
+<title>Cyberbaser recovery kit</title>
+<style>body{font:16px system-ui;max-width:38rem;margin:3rem auto;padding:0 1rem;color:#141414;background:#fff;overflow-wrap:anywhere}code{font:1.2em/1.5 monospace;white-space:pre-wrap}section{border-top:1px solid #aaa;margin:1rem 0;padding:1rem 0;break-inside:avoid}li{line-height:1.6}</style>
+<h1>Cyberbaser recovery kit</h1><p>${escapeHtml(siteName)}, ${stamp}</p>
+<p>Keep this kit offline, separate from your vault. Anyone who has it can request recovery of your key ring. Keep it somewhere only you can reach.</p>
+<section><h2>Recovery key</h2><code>${keyLines}</code></section>
+<section><h2>Check words (you will enter these once)</h2><ol>${words.map(word => `<li>${word}</li>`).join('')}</ol></section></html>`;
+  return { filename: `Cyberbaser recovery kit – ${name} – ${stamp}.html`, html, words, recoveryKit, name, stamp };
+}
+
+export function recoveryKitClipboardText({ name, stamp, recoveryKit, words }) {
+  // Keep the password manager copy usable without stripping line breaks.
+  return `Cyberbaser recovery kit: ${name}, ${stamp}\n\nRecovery key\n${recoveryKit}\n\nCheck words (you will enter these once)\n${words.join(' ')}`;
+}
+
+export function downloadRecoveryKit(kit) {
+  const link = document.createElement('a');
+  const url = URL.createObjectURL(new Blob([kit.html], { type: 'text/html;charset=utf-8' }));
+  try {
+    link.href = url;
+    link.download = kit.filename;
+    document.body.append(link);
+    link.click();
+  } finally {
+    link.remove();
+    // Let the browser start the download before releasing the local blob.
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
 }
 
 export function checkKitWords(words, input) {

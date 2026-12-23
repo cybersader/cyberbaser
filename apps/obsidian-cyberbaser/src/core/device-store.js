@@ -33,6 +33,10 @@ export function createDeviceStore(backend, scope) {
       if (!validPairing(record)) throw new TypeError('invalid pairing record');
       await backend.put(scope, record);
     },
+    async add(record) {
+      if (!validPairing(record)) throw new TypeError('invalid pairing record');
+      await backend.add(scope, record);
+    },
     async clear() {
       await backend.delete(scope);
     },
@@ -41,7 +45,10 @@ export function createDeviceStore(backend, scope) {
 
 export function memoryBackend() {
   const map = new Map();
-  return { map, get: async (key) => map.get(key) ?? null, put: async (key, value) => { map.set(key, value); },
+  return { map, add: async (key, value) => {
+    if (map.has(key)) throw new Error('record exists');
+    map.set(key, value);
+  }, get: async (key) => map.get(key) ?? null, put: async (key, value) => { map.set(key, value); },
     delete: async (key) => { map.delete(key); } };
 }
 
@@ -66,6 +73,7 @@ export function indexedDbBackend(indexedDB = globalThis.indexedDB, { database = 
     });
   };
   return {
+    add: (key, value) => run('readwrite', (store) => store.add(value, key)),
     get: (key) => run('readonly', (store) => store.get(key)),
     put: (key, value) => run('readwrite', (store) => store.put(value, key)),
     delete: (key) => run('readwrite', (store) => store.delete(key)),

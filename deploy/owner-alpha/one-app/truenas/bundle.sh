@@ -2,10 +2,26 @@
 # Produce a private local handoff. This never contacts the appliance or a registry.
 set -Eeuo pipefail
 umask 0077
+here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+render_compose() {
+  local -a compose=(-f "$here/compose.yaml")
+  case ${CYBERBASER_BOOTSTRAP:-off} in
+    off) ;;
+    oidc-device) compose+=(-f "$here/compose.oidc-device.yaml") ;;
+    better-auth) compose+=(-f "$here/compose.better-auth.yaml") ;;
+    *) printf 'Unknown bootstrap option.\n' >&2; exit 2 ;;
+  esac
+  CYBERBASER_IMAGE=$1 CYBERBASER_DATA="${CYBERBASER_DATA:-/mnt/personal/cyberbaser}" CYBERBASER_REACH="${CYBERBASER_REACH:-relay-only}" \
+    docker compose -p cyberbaser "${compose[@]}" config --no-path-resolution
+}
+# Lab only: emit the identical resolved YAML without creating a release tag,
+# archive or handoff directory. The release path below still requires clean HEAD.
+if [[ $# == 2 && $1 == --render-compose && $2 =~ ^sha256:[a-f0-9]{64}$ ]]; then
+  render_compose "$2"
+  exit 0
+fi
 [[ $# == 1 && $1 =~ ^sha256:[a-f0-9]{64}$ ]] || { printf 'Pass the tested Docker image inspect ID.\n' >&2; exit 2; }
 image=$1
-reach=${CYBERBASER_REACH:-relay-only}
-here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 repo=$(git -C "$here" rev-parse --show-toplevel)
 [[ -z $(git -C "$repo" status --porcelain) ]] || { printf 'Release requires a clean checkout.\n' >&2; exit 1; }
 [[ $(docker image inspect --format '{{.Id}} {{.Os}}/{{.Architecture}}' "$image") == "$image linux/amd64" ]]
@@ -29,8 +45,7 @@ if old=$(docker image inspect --format '{{.Id}}' "$tag" 2>/dev/null) && [[ $old 
   exit 1
 fi
 docker image tag "$image" "$tag"
-CYBERBASER_IMAGE=$tag CYBERBASER_DATA="${CYBERBASER_DATA:-/mnt/personal/cyberbaser}" CYBERBASER_REACH=$reach \
-  docker compose -p cyberbaser -f "$here/compose.yaml" config --no-path-resolution > "$out/compose.yaml"
+render_compose "$tag" > "$out/compose.yaml"
 # Pull policy and role settings survive Compose's expansion; no environment
 # variables are needed when middleware consumes the rendered document.
 docker compose -f "$out/compose.yaml" config --quiet

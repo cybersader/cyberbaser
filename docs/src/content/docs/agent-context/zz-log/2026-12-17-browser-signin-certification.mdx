@@ -1,0 +1,10 @@
+---
+title: Allow and revoke read-only browser sign-in from the plugin
+description: A five-minute passkey handoff, a separate Site 1 signature and immediate revocation of console reads.
+---
+
+[Browser sign-in](/cyberbaser/design/admin-enrollment/#after-genesis-certify-sign-in-not-another-ring-member) is now reachable from **Manage server** on a paired Site 1 administrator device with a pinned passkey profile. The private auth page can reuse the provisional bootstrap passkey briefly, create another one or renew an existing binding. A fresh user-verified assertion starts a five-minute request. The plugin checks the installed origin and publisher, current signed head, site coverage, membership and ring-change strength. The administrator compares the code and fingerprints, then signs with a separate tap. Only the original browser pre-session can finish. An account is not created at registration, and certification does not sign the browser in.
+
+The detached credential lasts at most 30 days and grants only redacted Site 1 status. A different signature domain authorizes revocation after another passkey check. Revocation closes the credential's sessions and invalidates outstanding reads. Recovery or a changed head blocks reads. No device joins the ring and no publishing or site-management operation is available through the auth dispatcher.
+
+On Bun 1.3.11, 172 signed-intent tests, 122 plugin tests and 85 selected owner tests passed. The Iroh fixture paired a real plugin controller and exercised the Unix listeners. The separate `CYBERBASER_CERT_BROWSER=1` check ran the auth page and plugin modal in headless Chromium with a virtual UV authenticator, a browser-trusted click, a scripted-click refusal, an Obsidian DOM shim and local transport fixtures. Two plugin builds with the same cached carrier produced the same SHA-256 without embedding a checkout path. This was not a human passkey ceremony, Windows check, appliance deployment or live activation.

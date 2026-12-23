@@ -15,9 +15,9 @@ import { createSigningStore, ENROL_LINK_ACTION, signingDatabase, siteName } from
 import { approvalHeading, renderPages, showsPages } from './core/approval-sheet.js';
 import { ringDatabase } from './core/owner-ring.js';
 import { OwnerRingModal, unlockSetting } from './owner-ring-modal.js';
-import { AddPhoneSheet, ScanRingSheet, SetupSheet } from './setup-sheet.js';
+import { AddPhoneSheet, EnrollmentSheet, ScanRingSheet, ServerProfileSheet, SetupSheet } from './setup-sheet.js';
 import { ManageServerModal } from './manage-server.js';
-import { ADD_PHONE_ACTION, ADD_RING_ACTION, JOIN_ACTION, SETUP_ACTION, setupFromLink } from './core/setup-link.js';
+import { ADD_PHONE_ACTION, ADD_RING_ACTION, ENROLL_ACTION, enrollmentRef, JOIN_ACTION, SETUP_ACTION, setupFromLink } from './core/setup-link.js';
 import { createRenderGate, isBrowserRuntime, persistStorageOnce, takeHashPayload } from './core/browser-runtime.js';
 import { createLocalUnlockPrompt } from './local-unlock-modal.js';
 import { desktopLocalUnlock } from './touch-id-unlock.js';
@@ -81,6 +81,7 @@ class PairModal extends Modal {
         button.setText('Done');
         button.disabled = false;
         this.plugin.refreshStatus(true);
+        this.plugin.visibleSettings?.display();
       } catch (error) {
         words.empty();
         message.setText(messageFor(error));
@@ -321,6 +322,7 @@ class EnrolModal extends Modal {
       try {
         const result = await this.plugin.controller.enrol(input.value, { label: name.value, tap: event });
         this.plugin.signingEnrolled = true;
+        this.plugin.visibleSettings?.display();
         contentEl.empty();
         contentEl.createEl('p', { text: `Done. ${result.label} now approves your publishes.` });
         contentEl.createEl('p', { cls: 'cyberbaser-muted', text: 'Your installer shows the same four groups:' });
@@ -508,38 +510,74 @@ class CyberbaserSettingTab extends PluginSettingTab {
   // Everything is read first; rows are drawn in one synchronous pass, and only
   // by the newest call, so overlapping display() calls never stack rows.
   display() {
+    this.plugin.visibleSettings = this;
     return this.gate.run(async () => {
       const paired = await this.plugin.controller.paired();
       const ringIdentity = await this.plugin.controller.ring.identity();
       const signer = ringIdentity ? null : await this.plugin.controller.signingDevice();
       const admin = await this.plugin.probeServerAdmin();
-      return { paired, ringIdentity, signer, admin };
+      const connection = await this.plugin.controller.enrollment?.connection().catch(() => null);
+      return { paired, ringIdentity, signer, admin, connection };
     }, (state) => this.draw(state));
   }
 
-  hide() { this.gate.cancel(); super.hide?.(); }
+  hide() { this.plugin.visibleSettings = null; this.gate.cancel(); super.hide?.(); }
 
-  draw({ paired, ringIdentity, signer, admin }) {
-    const { containerEl } = this;
+  draw({ paired, ringIdentity, signer, admin, connection }) {
+    const { containerEl, plugin } = this;
     containerEl.empty();
-    if (admin) new Setting(containerEl).setName('Manage server')
-      .setDesc('Add a site, pause one, or invite its owner. Only on devices in your first site\u2019s key ring.')
-      .addButton((button) => button.setButtonText('Open').setCta().onClick(() => this.plugin.openManageServer()));
+    const addServer = () => new ServerProfileSheet(plugin).open();
+    const pair = () => new PairModal(plugin).open();
+    const devices = () => plugin.openOwnerRing();
+    const resumeKit = plugin.setupSheet?.canResume();
+    const status = new Setting(containerEl).setClass('cyberbaser-connection');
+    if (resumeKit || ringIdentity?.pendingEnrollment || connection?.pending) {
+      status.setName('Finish server setup')
+        .addButton(button => button.setButtonText('Continue').setCta().onClick(resumeKit ? devices : () => plugin.openEnrollment(null)));
+    } else if (!paired) {
+      status.setName('Connect to a server')
+        .addButton(button => button.setButtonText('Add server').setCta().onClick(addServer))
+        .addButton(button => button.setButtonText('Have a pairing code?').onClick(pair));
+    } else {
+      const approves = (ringIdentity?.joined || signer) && paired.grants.includes('publish');
+      status.setName(connection?.serverName ?? siteName(plugin.siteYmlText) ?? plugin.app.vault.getName())
+        .setDesc(approves ? 'This device approves publishing.' : `This device can ${describeGrants(paired.grants)}.`);
+      if (admin) status.addButton(button => button.setButtonText('Manage server').setCta().onClick(() => plugin.openManageServer()));
+      status.addButton(button => button.setButtonText('Your devices').onClick(devices));
+    }
+
+    new Setting(containerEl).setName('Preferences').setHeading();
     new Setting(containerEl)
-      .setName(paired ? 'Paired with your Cyberbaser node' : 'Not paired')
-      .setDesc(paired ? `This device can ${describeGrants(paired.grants)}.` : 'Pair this device to see what is live and send changes.')
+      .setName('Show a mark on unpublished notes')
+      .addToggle((toggle) => toggle.setValue(this.plugin.settings.showMark).onChange(async (value) => {
+        this.plugin.settings.showMark = value;
+        await this.plugin.saveSettings();
+        this.plugin.refreshStatus(true);
+      }));
+    new Setting(containerEl)
+      .setName('Your author note')
+      .setDesc('New posts on this device use this note as their author.')
+      .addText((text) => text.setPlaceholder('authors/your-name.md').setValue(this.plugin.authorNote() ?? '')
+        .onChange((value) => this.plugin.setAuthorNote(value)));
+
+    const advanced = containerEl.createEl('details', { cls: 'cyberbaser-details' });
+    advanced.createEl('summary', { text: 'Advanced' });
+    new Setting(advanced).setName('Your devices').setDesc('Manage your owner key ring.')
+      .addButton(button => button.setButtonText('Open').onClick(devices));
+    if (connection?.pending && !resumeKit) new Setting(advanced).setName('Server profile')
+      .addButton(button => button.setButtonText('Add server').onClick(addServer));
+    new Setting(advanced).setName('Pairing')
+      .setDesc(paired ? `This device can ${describeGrants(paired.grants)}.` : 'Pair with a code from your server.')
       .addButton((button) => (paired
         ? button.setButtonText('Unpair').setWarning().onClick(async () => {
           await this.plugin.controller.unpair();
           new Notice('Unpaired. Also revoke this device on your node.');
+          this.plugin.serverAdminProbe = null;
           this.plugin.refreshStatus(true);
           this.display();
         })
-        : button.setButtonText('Have a code?').onClick(() => new PairModal(this.plugin).open())));
-    new Setting(containerEl).setName('Owner key ring').setDesc('Set up or manage devices for a ring-enabled site.')
-      .addButton((button) => button.setButtonText('Open').onClick(() => this.plugin.openOwnerRing()));
-    if (!ringIdentity) new Setting(containerEl)
-      .setName(signer ? 'Approves publishing' : 'Does not approve publishing')
+        : button.setButtonText('Have a code?').onClick(pair)));
+    if (!ringIdentity) new Setting(advanced).setName('Publishing approvals')
       .setDesc(signer ? `${signer.label}, key ${signer.fingerprint}. Every publish waits for your approval here or on another device.`
         : 'Set up with the one-time code your Cyberbaser installer shows.')
       .addButton((button) => (signer
@@ -550,21 +588,7 @@ class CyberbaserSettingTab extends PluginSettingTab {
           this.display();
         })
         : button.setButtonText('Set up approvals').onClick(() => new EnrolModal(this.plugin).open())));
-    new Setting(containerEl)
-      .setName('Show a mark when a note has unpublished changes')
-      .setDesc('Nothing shows while a note matches your site. For the full status, use "Cyberbaser: status" in the note menu.')
-      .addToggle((toggle) => toggle.setValue(this.plugin.settings.showMark).onChange(async (value) => {
-        this.plugin.settings.showMark = value;
-        await this.plugin.saveSettings();
-        this.plugin.refreshStatus(true);
-      }));
-    new Setting(containerEl)
-      .setName('Your author note')
-      .setDesc('New posts written on this device name this note as their author, for example authors/the-chief.md. Kept on this device only.')
-      .addText((text) => text.setPlaceholder('authors/your-name.md').setValue(this.plugin.authorNote() ?? '')
-        .onChange((value) => this.plugin.setAuthorNote(value)));
-    containerEl.createEl('p', { cls: 'setting-item-description',
-      text: 'The pairing key and the approval key stay in this app on this device. They are never written to vault files, so they do not sync.' });
+    containerEl.createEl('p', { cls: 'setting-item-description', text: 'Keys stay on this device and never sync.' });
   }
 }
 
@@ -597,6 +621,8 @@ export default class CyberbaserPlugin extends Plugin {
   }
 
   async onload() {
+    this.browserRuntime = isBrowserRuntime({ platform: Platform });
+    const initial = this.browserRuntime ? takeHashPayload() : null;
     this.settings = { ...DEFAULT_SETTINGS, ...publicSettings(await this.loadData()) };
     const scope = `vault:${this.app.appId ?? this.app.vault.getName()}`;
     this.touchIdProvider = desktopLocalUnlock({ platform: Platform });
@@ -608,7 +634,6 @@ export default class CyberbaserPlugin extends Plugin {
     // computer. PIN (with optional Touch ID) is a switch in Owner key ring.
     const deviceUnlock = createDeviceKeyUnlockProvider({ probe: () => probeDeviceKeys({ backend: ringBackend, scope: `probe:${scope}` }) });
     void deviceUnlock.ready();
-    this.browserRuntime = isBrowserRuntime({ platform: Platform });
     this.#localUnlock = keepStorageOnNewKey(createLocalUnlockProvider({ pin: this.#pinUnlock, device: deviceUnlock }),
       this.browserRuntime ? persistStorageOnce() : () => {});
     const lock = () => { this.#localUnlock.lock(); unlockPrompt.close(); };
@@ -694,12 +719,15 @@ export default class CyberbaserPlugin extends Plugin {
       menu.addItem((item) => item.setTitle('Cyberbaser: send or publish').setIcon('upload').onClick(() => new SendModal(this, view).open()));
       if (this.signingEnrolled) menu.addItem((item) => item.setTitle('Cyberbaser: approvals waiting').setIcon('check-circle').onClick(() => new ApprovalsModal(this).open()));
     }));
+    this.registerObsidianProtocolHandler(ENROLL_ACTION, (params) => { void this.openEnrollment(params); });
     this.registerObsidianProtocolHandler(SETUP_ACTION, (params) => { void this.openSetupLink(params, false); });
     this.registerObsidianProtocolHandler(JOIN_ACTION, (params) => { void this.openSetupLink(params, true); });
     // A browser tab (for example OpenClast) gets the same links in its address.
     if (this.browserRuntime) {
-      const open = (payload) => { if (payload !== null) void this.openSetupLink(payload.params ?? {}, payload.action === JOIN_ACTION); };
-      const initial = takeHashPayload(); // stripped now, opened once the workspace is ready
+      const open = (payload) => {
+        if (payload?.action === ENROLL_ACTION) void this.openEnrollment(payload.params ?? {});
+        else if (payload !== null) void this.openSetupLink(payload.params ?? {}, payload.action === JOIN_ACTION);
+      };
       this.app.workspace.onLayoutReady(() => open(initial));
       this.registerDomEvent(window, 'hashchange', () => open(takeHashPayload()));
     }
@@ -766,6 +794,20 @@ export default class CyberbaserPlugin extends Plugin {
     } catch { return 0; }
   }
 
+  async openEnrollment(input) {
+    const ref = enrollmentRef(input);
+    if (input !== null && !ref) { new Notice('Invalid administrator enrollment link.'); return; }
+    try {
+      if (this.setupSheet?.visible) return;
+      const info = await this.controller.enrollment.inspect(ref);
+      if (this.setupSheet?.visible) return;
+      this.setupSheet = new EnrollmentSheet(this, info);
+      this.setupSheet.open();
+    } catch {
+      new Notice('Use an unpaired vault with a verified server profile. Open Cyberbaser settings to add a server or continue setup.');
+    }
+  }
+
   async openSetupLink(params, phone) {
     const link = setupFromLink(params, phone);
     if (link === null) { new Notice('This setup link is incomplete. Open it again from the device that showed it.'); return; }
@@ -786,6 +828,7 @@ export default class CyberbaserPlugin extends Plugin {
     if (this.setupSheet?.canResume()) { if (!this.setupSheet.visible) this.setupSheet.open(); return; }
     try {
       const identity = await this.controller.ring.identity();
+      if (identity?.pendingEnrollment) return this.openEnrollment(null);
       if (identity?.pendingClaim) {
         this.setupSheet = new SetupSheet(this, null);
         this.setupSheet.open();
@@ -808,7 +851,7 @@ export default class CyberbaserPlugin extends Plugin {
     this.setupMarkBusy = true;
     void (async () => {
       const identity = await this.controller.ring.identity();
-      if (!this.setupSheet?.visible && (this.setupSheet?.canResume() || identity?.pendingClaim)) {
+      if (!this.setupSheet?.visible && (this.setupSheet?.canResume() || identity?.pendingClaim || identity?.pendingEnrollment)) {
         this.setupMark.setText('Finish setting up publishing');
         this.setupMark.show();
       } else if (identity?.joined && (await this.controller.ring.pendingComparisons()).length > 0) {

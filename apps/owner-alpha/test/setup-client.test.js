@@ -50,6 +50,7 @@ function browser({ step = 'phone', configured = '', replies = [], elapsed = 0 } 
   nodes.devices.dataset.csrf = 'fixture-csrf';
   nodes['pair-form'].elements = { kind: { value: 'agent' }, access: { value: 'propose' }, label: { value: 'My agent' } };
   nodes['pair-form'].selectors['button[type="submit"]'] = node('button');
+  nodes['setup-ready-heading'] = node('h1');
   nodes['setup-starting'].textContent = 'Starting Cyberbaser…';
   nodes['setup-ready-actions'].hidden = true;
   const timer = (callback) => { timers.set(++timerId, callback); return timerId; };
@@ -170,6 +171,32 @@ test('the ready page waits through setup, the listener gap and a long start, the
   expect(ui.requests.map(({ route }) => route)).toEqual(['/', '/', '/', '/']);
   expect(ui.requests[0].options).toMatchObject({ method: 'HEAD', mode: 'same-origin', redirect: 'manual' });
   expect(ui.navigations).toEqual([]);
+});
+
+test('the ready page stops only on a marked startup failure and offers a recovery step', async () => {
+  for (const [code, message] of [['quartz-build-failed', 'could not build the private site'], ['secret-value', 'could not start this site']]) {
+    const ui = browser({ step: 'done', replies: [new Response(null, { status: 503 }),
+      new Response(null, { status: 503, headers: { 'X-Cyberbaser-Startup-Failure': code } })] });
+    ui.run('ready');
+    await settle();
+    await ui.tick();
+    expect(ui.nodes['setup-ready-heading'].textContent).toBe('The site could not start');
+    expect(ui.nodes['setup-starting'].textContent).toContain(message);
+    expect(ui.nodes['setup-starting'].textContent).toContain('Return to Sites');
+    expect(ui.nodes['setup-starting'].textContent).not.toContain(code);
+    expect(ui.nodes['setup-ready-actions'].hidden).toBe(true);
+    expect(ui.timers.size).toBe(0);
+  }
+});
+
+test('a lost server cannot leave the ready page polling forever', async () => {
+  const ui = browser({ step: 'done', replies: [new Error('gone'), new Error('still gone')] });
+  ui.run('ready');
+  await settle();
+  await ui.tick(15 * 60_000);
+  expect(ui.nodes['setup-starting'].textContent).toContain('Check the server status');
+  expect(ui.nodes['setup-ready-actions'].hidden).toBe(true);
+  expect(ui.timers.size).toBe(0);
 });
 
 test('if the normal server restarted without the session, the ready page explains the next step', async () => {

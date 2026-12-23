@@ -1,0 +1,12 @@
+---
+title: Embedded passkeys for a private TrueNAS installation
+description: One optional same-image authentication process, independent host approval and ring-certified status reads.
+---
+
+[Option B](/cyberbaser/design/admin-enrollment/) now has a Linux launcher and a TrueNAS overlay. The ordinary recipe and `oidc-device` still resolve to three services. `CYBERBASER_BOOTSTRAP=better-auth` adds one network-disabled process from the same image, not a proxy or database sidecar. An existing private HTTPS proxy must meet the Unix socket, hostname, allowlist and header rules in `deploy/owner-alpha/one-app/truenas/OPERATE.md`.
+
+The publisher checks the kernel peer UID before installing a frame reader. The proxy, authentication process and host operator use three separate sockets. The first passkey requires a host-approved registration grant and a fresh assertion, both checked in the publisher. The host CLI can exchange the public request and signed grant through `docker exec` without mounting the approval key. The plugin still pairs separately and verifies the signed ring before opening **Manage server**. A browser login never follows automatically. A separately ring-certified passkey can read status, not change it. Certification is an internal API, not a shipped plugin control.
+
+Bun 1.3.11 passed 180 affected owner tests, 290 contract and plugin tests, 28 packaging tests and 14 deployment checks. The owner fixture exercised real Unix sockets, a wrong-UID refusal, a virtual authenticator, loopback Iroh, verified administration and a certified read with mutation refusals. The release build script produced a single executable. In isolated Linux namespaces without an ambient preload, `truenas-auth` initialized Better Auth and SQLite, connected through a read-only bind and completed the virtual passkey ceremony. The compiled publisher exchanged both approval messages under its mapped UID. Docker Compose resolved all three configurations without starting services.
+
+Seven optional checks were skipped: the Devices browser, public relay, renderer-seeded offline node, installed desktop and TrueNAS helpers and two container installation scenarios. This was not an appliance install, real Docker approval session, private TLS or proxy acceptance, Windows browser test or human enrollment. No live service was changed.
