@@ -373,7 +373,9 @@ async function http(handle, pin, route, { method = 'POST', sni = pin.rpId, host 
 async function getShell(handle, pin, options) {
   const res = await http(handle, pin, shell(pin), { method: 'GET', ...options });
   expect(res.status).toBe(200);
-  expect(res.text).not.toMatch(/<script|<form|\/post|webauthn/iu);
+  expect(res.text).not.toMatch(/<form|<style|webauthn|pagePath=/iu);
+  expect(res.text.match(/<script[^>]*>[^<]*/gu)).toEqual(['<script defer src="/edit.js">']);
+  expect(res.text).toContain(`<main data-site="${pin.site}" data-page-path="/post" data-signed-in="${/__Host-cb-site-edit=/u.test(options?.cookie ?? '')}">`);
   const csrf = Object.fromEntries([...res.text.matchAll(/name="csrf:([^"]+)" content="([^"]+)"/gu)].map(([, k, v]) => [k, v]));
   return { cookie: res.headers['Set-Cookie'][0].split(';')[0], csrf };
 }
@@ -532,6 +534,98 @@ test('a single peer flooding GET /edit cannot fill the site pre-session table or
   }
   const cleanPre = await getShell(app.handle, f.pin, { remoteAddress: '10.0.0.6' });
   expect(cleanPre.cookie).toMatch(/^__Host-cb-site-edit-pre=/u);
+});
+
+test('editor assets are static, cookie-free and served only on an exact pinned host', async () => {
+  const f = await certify(await fixture());
+  const { handle } = ingress([f]);
+  for (const [route, type] of [['/edit.css', 'text/css; charset=utf-8'], ['/edit.js', 'text/javascript; charset=utf-8']]) {
+    // http() checks the full CSP and security headers on every response.
+    const res = await http(handle, f.pin, route, { method: 'GET' });
+    expect(res.status).toBe(200);
+    expect(res.headers['Content-Type']).toBe(type);
+    expect(res.headers['Set-Cookie']).toBeUndefined();
+    expect(res.text.length).toBeGreaterThan(1000);
+    for (const patch of [{ sni: pins[1].rpId }, { host: pins[1].rpId }, { sni: null }, { host: 'unknown.invalid' }]) {
+      expect((await http(handle, f.pin, route, { method: 'GET', ...patch })).status).toBe(403);
+    }
+    for (const url of [route + '?', route + '?v=1', route + '/', '/.' + route]) {
+      expect((await http(handle, f.pin, url, { method: 'GET' })).status).toBe(403);
+    }
+    expect((await http(handle, f.pin, route)).status).toBe(403);
+  }
+});
+
+// Whether a pre-session is still held, judged by its own login start.
+const alive = async (handle, f, pre, options) =>
+  (await http(handle, f.pin, loginStart, { cookie: pre.cookie, csrf: pre.csrf[loginStart], ...options })).status === 200;
+
+test('unauthenticated visitors on a Unix socket cannot evict a login that has started', async () => {
+  const f = await certify(await fixture());
+  const { handle } = ingress([f]);
+  const editor = await getShell(handle, f.pin);
+  const start = await http(handle, f.pin, loginStart, { cookie: editor.cookie, csrf: editor.csrf[loginStart] });
+  expect(start.status).toBe(200);
+  const waiting = await getShell(handle, f.pin);
+  for (let i = 0; i < 12; i++) await getShell(handle, f.pin);
+  expect(await alive(handle, f, waiting)).toBe(true);
+  // Far past every cap, newcomers still get in and started logins still stand.
+  for (let i = 0; i < 200; i++) await getShell(handle, f.pin);
+  expect(await alive(handle, f, waiting)).toBe(true);
+  const finish = await http(handle, f.pin, loginFinish, { cookie: editor.cookie, csrf: editor.csrf[loginFinish],
+    body: { authentication: f.auth.get((await http(handle, f.pin, loginStart, { cookie: editor.cookie, csrf: editor.csrf[loginStart] })).json.publicKey) } });
+  expect(finish.status).toBe(200);
+});
+
+test('Unix visitors get exactly 64 unstarted slots, and a reload reuses its own', async () => {
+  const f = await certify(await fixture());
+  const { handle } = ingress([f]);
+  const first = await getShell(handle, f.pin);
+  let current = await getShell(handle, f.pin);
+  for (let i = 0; i < 100; i++) {
+    const next = await getShell(handle, f.pin, { cookie: current.cookie });
+    expect(next.cookie).not.toBe(current.cookie);
+    if (i === 0) expect(await alive(handle, f, current)).toBe(false);
+    current = next;
+  }
+  // Two slots are used. Sixty-two more fill the pool without evicting.
+  const later = [];
+  for (let i = 0; i < 62; i++) later.push(await getShell(handle, f.pin));
+  expect(await alive(handle, f, first)).toBe(true);
+  // Starting the first login freed one unstarted slot. The second newcomer
+  // after that evicts the oldest unstarted one.
+  await getShell(handle, f.pin);
+  await getShell(handle, f.pin);
+  expect(await alive(handle, f, current)).toBe(false);
+  expect(await alive(handle, f, later[0])).toBe(true);
+  expect(await alive(handle, f, first)).toBe(true);
+});
+
+test('real peers keep a cap of eight, evict their own unstarted slot first and never touch another peer', async () => {
+  const f = await certify(await fixture());
+  const app = ingress([f]);
+  const custom = createSiteEditIngress({ ...app, peerKey: req => req.socket.verifiedPeer ?? 'proxy:' + req.socket.remoteAddress });
+  for (const handle of [app.handle, custom]) {
+    const [a, b] = [{ remoteAddress: '10.0.0.5' }, { remoteAddress: '10.0.0.6' }];
+    const other = await getShell(handle, f.pin, b);
+    const started = await getShell(handle, f.pin, a);
+    expect(await alive(handle, f, started, a)).toBe(true);
+    const oldest = await getShell(handle, f.pin, a);
+    const second = await getShell(handle, f.pin, a);
+    for (let i = 0; i < 6; i++) await getShell(handle, f.pin, a);
+    // Nine were opened: only the oldest unstarted one is gone.
+    expect(await alive(handle, f, oldest, a)).toBe(false);
+    for (const pre of [second, started]) expect(await alive(handle, f, pre, a)).toBe(true);
+    for (let i = 0; i < 40; i++) await getShell(handle, f.pin, a);
+    expect(await alive(handle, f, other, b)).toBe(true);
+    // Another peer replaying the cookie cannot rotate the slot away.
+    await getShell(handle, f.pin, { ...a, cookie: other.cookie });
+    expect(await alive(handle, f, other, b)).toBe(true);
+  }
+  for (const peerKey of [() => '', () => undefined, () => 'x'.repeat(257)]) {
+    const handle = createSiteEditIngress({ ...app, peerKey });
+    expect((await http(handle, f.pin, shell(f.pin), { method: 'GET' })).status).toBe(403);
+  }
 });
 
 test('end-to-end Wave 1 vertical slice wires ingress, passkey provider, real dispatcher, span index and owner guards across two sites', async () => {

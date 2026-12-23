@@ -5,6 +5,7 @@ import { canonicalJson, fromB64url, parsePublicEditQuery, parseUniqueJson,
   selectPinnedSite, validateSiteEditPin, validateSiteEditRegistry } from '../../../../packages/signed-intent/src/index.js';
 import { exact } from '../publisher/enrollment-policy.js';
 import { validSocketPath } from '../publisher/protocol.js';
+import { editCss, editScript, renderEditShell } from './site-edit-pages.js';
 import { checkSiteEditBody, validateEditIdentityProvider } from './site-edit-provider.js';
 
 const cookie = '__Host-cb-site-edit';
@@ -22,6 +23,13 @@ const loginRoutes = ['/auth/login/start', '/auth/login/finish'];
 const sessionRoutes = ['/auth/logout', '/edit/open', '/edit/submit', '/edit/status'];
 const check = ok => { if (!ok) throw Error('Site edit request refused'); };
 const maxBytes = 48 * 1024;
+const assets = new Map([['/edit.css', [editCss, 'text/css']], ['/edit.js', [editScript, 'text/javascript']]]);
+const maxPre = 128;
+const maxPeerPre = 8;
+const maxUnixUnstarted = 64;
+// Only the connection itself names a peer, never a header the client can set.
+// Behind a Unix socket every visitor looks the same.
+const socketPeer = req => req.socket?.remoteAddress || 'unix';
 const get = (table, site) => table instanceof Map ? table.get(site) : Object.hasOwn(table, site) && table[site];
 
 function readHeaders(req) {
@@ -58,8 +66,27 @@ async function readBody(req, length) {
   return parseUniqueJson(Buffer.concat(chunks));
 }
 
-export function createSiteEditIngress({ registry, providersBySite, dispatchersBySite, now = Date.now }) {
+// Make room for one new pre-session, dropping only slots of the same peer.
+// A real peer keeps at most eight. The shared Unix peer relies on the proxy's
+// limit_req per address, so it gets a larger pool of logins nobody has started.
+// A started login goes only when that peer has no unstarted slot left.
+function makeRoom(pre, peer) {
+  const own = [...pre].filter(([, entry]) => entry.peer === peer);
+  const unstarted = own.filter(([, entry]) => !entry.started);
+  const unix = peer === 'unix';
+  const full = unix ? unstarted.length >= maxUnixUnstarted : own.length >= maxPeerPre;
+  if (full || pre.size >= maxPre) {
+    const oldest = unstarted[0] ?? (unix || full ? own[0] : undefined);
+    if (oldest) pre.delete(oldest[0]);
+  }
+  check(pre.size < maxPre);
+}
+
+/** peerKey(req) may name the peer from trusted socket metadata, for example a
+ * PROXY protocol adapter. Never derive it from a request header. */
+export function createSiteEditIngress({ registry, providersBySite, dispatchersBySite, now = Date.now, peerKey = socketPeer }) {
   if (Array.isArray(registry)) registry = validateSiteEditRegistry(registry);
+  check(typeof peerKey === 'function');
   const sites = new Map();
   function context(pin) {
     if (sites.has(pin.site)) return sites.get(pin.site);
@@ -88,32 +115,26 @@ export function createSiteEditIngress({ registry, providersBySite, dispatchersBy
       const route = req.url;
       const query = req.method === 'GET' && route.startsWith('/edit?') ? parsePublicEditQuery(route.slice(5)) : null;
       const pin = selectPinnedSite({ registry, sni: req.socket.servername, host: headers.get('host'), querySite: query?.site });
+      if (req.method === 'GET' && assets.has(route)) return send(200, ...assets.get(route));
       const { provider, dispatch, pre, csrf, tokens } = context(pin);
       const sessionId = cookies.get(cookie);
       const preSessionId = cookies.get(preCookie);
-      const peer = typeof req.socket?.remoteAddress === 'string' && req.socket.remoteAddress.length ? req.socket.remoteAddress : 'unix';
+      const peer = peerKey(req);
+      check(typeof peer === 'string' && peer.length > 0 && peer.length <= 256);
       const at = now();
       for (const [id, entry] of pre) if (entry.expires <= at) pre.delete(id);
       if (req.method === 'GET') {
         check(query);
-        let peerCount = 0;
-        let oldestForPeer = null;
-        for (const [id, entry] of pre) {
-          if (entry.peer === peer) {
-            peerCount++;
-            if (!oldestForPeer) oldestForPeer = id;
-          }
-        }
-        if (peerCount >= 8) pre.delete(oldestForPeer);
-        check(pre.size < 128);
+        // A reload replaces this visitor's own slot instead of taking another.
+        if (pre.get(preSessionId)?.peer === peer) pre.delete(preSessionId);
+        makeRoom(pre, peer);
         const id = randomBytes(32).toString('base64url');
-        pre.set(id, { expires: at + 300_000, peer });
+        pre.set(id, { expires: at + 300_000, peer, started: false });
         issue(preCookie, id);
-        // Only static route names and base64url tokens enter markup, never
-        // reader-controlled text, URLs, credentials or session identifiers.
-        const actions = { ...tokens(id, loginRoutes), ...(sessionId ? tokens(sessionId, sessionRoutes) : {}) };
-        const meta = Object.entries(actions).map(([name, value]) => `<meta name="csrf:${name}" content="${value}">`).join('');
-        return send(200, `<!doctype html><meta charset="utf-8">${meta}<title>Edit this page</title>`, 'text/html');
+        // Only the pinned site, its host and the canonical path enter markup,
+        // never the raw query, credentials or session identifiers.
+        return send(200, renderEditShell({ site: pin.site, host: new URL(pin.origin).host, pagePath: query.pagePath,
+          signedIn: Boolean(sessionId), csrf: { ...tokens(id, loginRoutes), ...(sessionId ? tokens(sessionId, sessionRoutes) : {}) } }), 'text/html');
       }
       check(req.method === 'POST' && headers.get('origin') === pin.origin && headers.get('sec-fetch-site') === 'same-origin'
         && headers.get('content-type') === 'application/json');
@@ -127,7 +148,9 @@ export function createSiteEditIngress({ registry, providersBySite, dispatchersBy
         if (route === '/auth/login/start') {
           check(exact(body, []));
           const result = await provider.begin({ preSessionId });
-          check(result.ok && pre.get(preSessionId)?.expires > now());
+          const entry = pre.get(preSessionId);
+          check(result.ok && entry?.expires > now());
+          entry.started = true;
           return json({ publicKey: result.publicKey });
         }
         check(exact(body, ['authentication']) && pre.delete(preSessionId));
