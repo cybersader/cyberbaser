@@ -26,14 +26,19 @@
 //   compressed streams.
 // - An attribute with a named character reference this check cannot decode
 //   is refused rather than guessed (leak-unsafe-markup).
+// - Public edit links (design/public-site-editing.mdx), only when the policy
+//   names a public editor: on top of every check above, the editor may appear
+//   only as an exact "Edit this page" anchor for a page in this build.
 import { fail } from '../../errors.js';
+import { parsePublicEditQuery } from '../../../../../packages/signed-intent/src/public-site-editing.js';
 import { PUBLIC_ARTIFACT_LIMITS, freezeSnapshot } from '../../public-artifact.js';
 import { cssUrls, tokenizeHtml, urlsIn } from './markup.js';
 import { fileMetadata } from './metadata.js';
 
 export const LEAK_CODES = Object.freeze(['leak-private-address', 'leak-localhost', 'leak-tailnet-name', 'leak-owner-origin',
   'leak-owner-marker', 'leak-provenance-file', 'leak-markdown-source', 'leak-dotfile', 'leak-file-type', 'leak-canonical-address',
-  'leak-private-name', 'leak-unsafe-path', 'leak-file-metadata', 'leak-unsafe-markup']);
+  'leak-private-name', 'leak-unsafe-path', 'leak-file-metadata', 'leak-unsafe-markup',
+  'leak-invalid-public-edit-link']);
 
 export const PUBLIC_EXTENSIONS = Object.freeze(['html', 'htm', 'css', 'js', 'mjs', 'json', 'xml', 'txt', 'svg', 'png', 'jpg', 'jpeg',
   'gif', 'webp', 'avif', 'ico', 'woff', 'woff2', 'ttf', 'otf', 'pdf', 'mp4', 'webm', 'mp3', 'ogg', 'wav', 'webmanifest', 'map', 'rss',
@@ -178,12 +183,99 @@ export function checkPublicFile(relativePath, bytes, policy) {
   else if (CODE.has(ext)) for (const candidate of urlsIn(text)) checkUrl(candidate, policy, relativePath);
 }
 
-/** Freeze and check one snapshot. Returns the frozen snapshot (see public-artifact.js). */
+// The policy's own editor address, held to the rule the renderer applies
+// (renderers/quartz-cyberbase/components/editLink.ts). A private name here is
+// a refusal: naming an editor never makes an address publishable.
+function publicEditPolicy(policy) {
+  const bad = () => fail('leak-invalid-public-edit-link', 'the public editor address or site name is not valid, so nothing was uploaded');
+  const { editorOrigin, site } = policy.publicEdit ?? {};
+  let url;
+  try { url = new URL(editorOrigin); } catch { bad(); }
+  const host = url.hostname;
+  const labels = host.split('.');
+  if (typeof editorOrigin !== 'string' || url.protocol !== 'https:' || url.origin !== editorOrigin || url.port !== '' || host.length > 253
+    || labels.length < 2 || !labels.every((label) => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/u.test(label)) || !/[a-z]/u.test(labels.at(-1))
+    || [...DEFAULT_PRIVATE_SUFFIXES, ...(policy.tailnetSuffixes ?? [])].some((suffix) => `.${host}`.endsWith(`.${suffix.toLowerCase().replace(/^\./u, '')}`))
+    || (policy.ownerOrigins ?? []).includes(editorOrigin) || host === new URL(policy.publicBaseUrl).hostname) bad();
+  // The editor's own parser decides which site names exist.
+  try { parsePublicEditQuery(new URLSearchParams({ site, pagePath: '/' }).toString()); } catch { bad(); }
+  return { editorOrigin, site, host };
+}
+
+/** Every public pathname an HTML file in the build answers on, as `pagePath` spells it. */
+function htmlRoutes(files, publicBaseUrl) {
+  const base = new URL(publicBaseUrl).pathname.replace(/\/$/u, '');
+  const routes = new Set();
+  for (const { path: name } of files) {
+    if (!/\.html?$/iu.test(name)) continue;
+    const route = name.replace(/\.html?$/iu, '').replace(/(^|\/)index$/u, '');
+    routes.add(base + (route === '' ? '' : `/${route.split('/').map(encodeURIComponent).join('/')}`) || '/');
+  }
+  return routes;
+}
+
+function checkEditLinks(relativePath, bytes, edit, routes, publicBaseUrl) {
+  const ext = extension(relativePath);
+  const markup = ext === 'html' || ext === 'htm' || ext === 'svg';
+  if (!markup && !CODE.has(ext)) return;
+  const bad = () => refuse('leak-invalid-public-edit-link', relativePath);
+  const named = (text) => text.toLowerCase().includes(edit.host);
+  const targets = (value) => {
+    try { return new URL(value, publicBaseUrl).hostname.replace(/\.$/u, '') === edit.host; } catch { return named(value); }
+  };
+  const text = UTF8.decode(bytes);
+  if (!markup) {
+    if (named(text) || cssUrls(text).some(targets)) bad();
+    return;
+  }
+  // The tokenizer lists attributes without saying which element each belongs
+  // to. Numbering every anchor's tag name (after a NUL, which no page may
+  // contain here) groups them and leaves the rest of the parse as it was.
+  // <noscript> is renamed too, so that links inside it are read as markup.
+  if (text.includes('\0')) bad();
+  let count = 0;
+  const { attributes, rawText } = tokenizeHtml(text.replace(/<(?:a|noscript)(?=[\s/>])/giu, (tag) => `${tag}\0${count++}`));
+  const anchors = new Map();
+  for (const { tag, name, value } of attributes) {
+    if (tag.startsWith('a\0')) {
+      if (!anchors.has(tag)) anchors.set(tag, new Map());
+      // A browser keeps the first of two attributes with the same name.
+      if (!anchors.get(tag).has(name)) anchors.get(tag).set(name, value);
+      if (name === 'href') continue;
+    }
+    const direct = name === 'srcset' || name === 'imagesrcset' ? value.split(',').map((part) => part.trim().split(/\s+/u)[0])
+      : name === 'ping' ? value.trim().split(/\s+/u) : URL_ATTRIBUTES.has(name) ? [value] : [];
+    if ([...direct, ...urlsIn(value), ...(name === 'style' ? cssUrls(value) : [])].some(targets)) bad();
+  }
+  for (const block of rawText) if (named(block.text) || cssUrls(block.text).some(targets)) bad();
+  const prefix = `${edit.editorOrigin}/edit?`;
+  for (const anchor of anchors.values()) {
+    const href = anchor.get('href');
+    if (href === undefined || !targets(href)) continue;
+    if (ext === 'svg' || !href.startsWith(prefix)) bad();
+    let query;
+    try { query = parsePublicEditQuery(href.slice(prefix.length)); } catch { bad(); }
+    const rel = (anchor.get('rel') ?? '').toLowerCase().split(/\s+/u);
+    if (query.site !== edit.site || !routes.has(query.pagePath) || !rel.includes('noopener') || !rel.includes('noreferrer')
+      || anchor.get('referrerpolicy') !== 'no-referrer') bad();
+  }
+}
+
+/**
+ * Freeze and check one snapshot. Returns the frozen snapshot (see public-artifact.js).
+ * policy.publicEdit ({ editorOrigin, site }) adds the edit link check; it exempts nothing.
+ */
 export function checkPublicSnapshot(snapshot, policy, { limits = PUBLIC_ARTIFACT_LIMITS } = {}) {
   if (typeof policy?.publicBaseUrl !== 'string' || !policy.publicBaseUrl.startsWith('https://')) {
     fail('invalid-leak-policy', 'the leak check needs the public address');
   }
+  const edit = policy.publicEdit === undefined ? null : publicEditPolicy(policy);
   const frozen = freezeSnapshot(snapshot, limits);
-  for (const file of frozen.files) checkPublicFile(file.path, frozen.read(file.path), policy);
+  const routes = edit === null ? null : htmlRoutes(frozen.files, policy.publicBaseUrl);
+  for (const file of frozen.files) {
+    const bytes = frozen.read(file.path);
+    checkPublicFile(file.path, bytes, policy);
+    if (edit !== null) checkEditLinks(file.path, bytes, edit, routes, policy.publicBaseUrl);
+  }
   return frozen;
 }

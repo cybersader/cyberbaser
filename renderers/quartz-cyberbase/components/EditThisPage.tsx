@@ -24,7 +24,8 @@ export { encodeRepoPath } from "./editLink"
  *
  * Public mode keeps the existing GitHub editor behavior. Owner mode points to
  * the separately-originated privileged owner route and carries the exact source
- * path and page slug. The mode is selected once in `quartz.layout.ts` at build time.
+ * path and page slug. A public build that opts in with `publicEdit` links to the
+ * site's public editor instead. The mode is selected once in `quartz.layout.ts` at build time.
  */
 
 export default ((opts: EditThisPageOptions) => {
@@ -34,6 +35,18 @@ export default ((opts: EditThisPageOptions) => {
     const relativePath = fileData.relativePath
     const link = editLinkForPage(relativePath, fileData.slug, opts, Boolean((fileData as any).sourceProvenance?.source))
     if (!link) return null
+
+    // Public editor: one plain link. No title, because it would publish the
+    // page's path in the source repository.
+    if (link.publicEdit) {
+      return (
+        <p class={classNames(displayClass, "edit-this-page")}>
+          <a href={link.href} rel="noopener noreferrer" referrerpolicy="no-referrer" aria-label="Edit this page">
+            <span aria-hidden="true">&#9998;</span> {opts.text ?? "Edit this page"}
+          </a>
+        </p>
+      )
+    }
 
     const pencil = opts.mode === "owner" && opts.inPlace && !link.external && link.href.includes("/owner/in-place?")
     const externalProps = link.external
