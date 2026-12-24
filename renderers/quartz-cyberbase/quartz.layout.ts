@@ -2,7 +2,7 @@ import { PageLayout, SharedLayout } from "./quartz/cfg"
 import * as Component from "./quartz/components"
 // Cyberbaser-local component and helper, copied in by setup.sh (not upstream Quartz).
 import EditThisPage from "./quartz/components/EditThisPage"
-import { resolveEditLinkMode, resolveOwnerOrigin } from "./quartz/components/editLink"
+import { resolveEditLinkMode, resolveOwnerOrigin, resolvePublicEditOptions } from "./quartz/components/editLink"
 import type { EditThisPageOptions } from "./quartz/components/editLink"
 import { resolveEditEntry } from "./quartz/components/editEntryConfig"
 import SuggestCorrection from "./quartz/components/SuggestCorrection"
@@ -35,17 +35,18 @@ const SOURCE_HOST = SITE.source
       revision: process.env.CYBERBASER_SOURCE_REVISION || (OWN_REPOSITORY_BUILD ? process.env.GITHUB_SHA : undefined),
     })
   : undefined
-// Public builds put Edit in the icon row; owner builds keep their own in-place Edit entry.
-const NOTE_ACTIONS_HEADER = SOURCE_HOST
-  ? [NoteActions({ host: SOURCE_HOST, placement: "header", withEdit: process.env.CYBERBASER_EDIT_LINK_MODE !== "owner" })]
-  : []
-const NOTE_ACTIONS_FOOTER = SOURCE_HOST ? [NoteActions({ host: SOURCE_HOST, placement: "footer" })] : []
-
 // Build-time only. Public is the fail-closed default; owner mode is an explicit
 // local opt-in and is rejected in CI by resolveEditLinkMode. The owner app's
 // own setting wins over the site file for edit-button placement.
 const EDIT_ENTRY = resolveEditEntry(process.env.CYBERBASER_EDIT_ENTRY || SITE.editEntry)
 const EDIT_LINK_MODE = resolveEditLinkMode(process.env.CYBERBASER_EDIT_LINK_MODE, process.env.CI)
+const PUBLIC_EDIT = resolvePublicEditOptions(process.env, EDIT_LINK_MODE, siteBasePath(SITE.baseUrl))
+// Public builds put Edit in the icon row unless opt-in public editing is on;
+// owner builds keep their own in-place Edit entry.
+const NOTE_ACTIONS_HEADER = SOURCE_HOST
+  ? [NoteActions({ host: SOURCE_HOST, placement: "header", withEdit: EDIT_LINK_MODE !== "owner" && !PUBLIC_EDIT })]
+  : []
+const NOTE_ACTIONS_FOOTER = SOURCE_HOST ? [NoteActions({ host: SOURCE_HOST, placement: "footer" })] : []
 // Account-free suggestions are a separate public proposal spoke. They remain
 // absent unless every retained-publication input is supplied with an explicit
 // build-time opt-in. None of these private binding inputs are rendered directly.
@@ -58,13 +59,15 @@ const SUGGEST_CORRECTION_OPTIONS = resolveSuggestCorrectionOptions({
   challengeSiteKey: process.env.CYBERBASER_SUGGESTION_CHALLENGE_SITE_KEY,
   challengeProvider: process.env.CYBERBASER_SUGGESTION_CHALLENGE_PROVIDER,
 })
-// Public builds without a source repository have no edit link at all.
+// Public builds without a source repository or public editor have no edit link at all.
 const EDIT_THIS_PAGE_OPTIONS: EditThisPageOptions | undefined =
   EDIT_LINK_MODE === "owner"
     ? { mode: "owner", ownerOrigin: resolveOwnerOrigin(process.env.CYBERBASER_OWNER_ORIGIN), inPlace: SUGGEST_CORRECTION_OPTIONS.enabled, editEntry: EDIT_ENTRY }
-    : SITE.source ? { mode: "public", repoUrl: SOURCE_REPO_URL!, branch: SITE.source.branch } : undefined
-// In a public build with source links, the icon row carries Edit, so the separate link is dropped.
-const EDIT_THIS_PAGE = EDIT_THIS_PAGE_OPTIONS && !(EDIT_THIS_PAGE_OPTIONS.mode === "public" && SOURCE_HOST)
+    : PUBLIC_EDIT
+      ? { mode: "public", repoUrl: SOURCE_REPO_URL ?? "", branch: SITE.source?.branch, publicEdit: PUBLIC_EDIT }
+      : SITE.source ? { mode: "public", repoUrl: SOURCE_REPO_URL!, branch: SITE.source.branch } : undefined
+// In a public build with source links, the icon row carries Edit unless publicEdit is on.
+const EDIT_THIS_PAGE = EDIT_THIS_PAGE_OPTIONS && !(EDIT_THIS_PAGE_OPTIONS.mode === "public" && SOURCE_HOST && !EDIT_THIS_PAGE_OPTIONS.publicEdit)
   ? [EditThisPage(EDIT_THIS_PAGE_OPTIONS)]
   : []
 

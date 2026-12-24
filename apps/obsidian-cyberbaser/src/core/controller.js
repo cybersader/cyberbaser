@@ -8,6 +8,7 @@ import { draftPublishPlan, newPageProblem, notePublicStatus, withDraftOff, withF
 import { fromBase64, hex, sha256, toBase64 } from './wire.js';
 import { createOwnerRingClient } from './owner-ring.js';
 import { createServerAdmin } from './server-admin.js';
+import { createSiteEditOwner } from './site-edit-owner.js';
 import { createTapGate, LocalUnlockProblem, TapRequired } from './tap.js';
 
 export const STAGE_CHUNK_BYTES = 256 * 1024;
@@ -208,6 +209,14 @@ export function createController({ client, store, signingStore = null, ringStore
   const server = ring === null ? null : createServerAdmin({ ring: { adminReady: ring.adminReady, signAdmin: ring.signAdmin, signBrowser: ring.signBrowser }, now,
     ...(gatekeeperPins === undefined ? {} : { pins: gatekeeperPins }),
     request: async (name, payload) => client.request(await requirePairing(), name, payload) });
+  // Public-site editing: paired owner review, apply and publish over Iroh.
+  const siteEditFor = ring === null ? null : (pin) => createSiteEditOwner({
+    pin,
+    ring: { siteEditReady: ring.siteEditReady, signSiteEdit: ring.signSiteEdit, approvalPolicy: ring.approvalPolicy, signApproval: ring.signApproval },
+    now,
+    ...(random === undefined ? {} : { random }),
+    request: async (name, payload) => client.request(await requirePairing(), name, payload),
+  });
   async function pairInHand(code) {
     const current = await client.pair(code, { requireInHand: true });
     if (!current.grants.includes('publish')) throw new NodeError('refused', 'not-paired');
@@ -218,6 +227,7 @@ export function createController({ client, store, signingStore = null, ringStore
     ring: exposedRing,
     enrollment: ring?.enrollment ?? null,
     server,
+    siteEditFor,
     async paired() {
       const current = await loaded();
       return current === null ? null : { keyId: current.keyId, grants: [...current.grants], pairedAt: current.pairedAt };

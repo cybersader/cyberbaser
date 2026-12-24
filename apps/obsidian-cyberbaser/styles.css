@@ -175,3 +175,11 @@
 .cyberbaser-manage-server .cyberbaser-site-name > .cyberbaser-site-status { color: var(--text-accent); }
 .cyberbaser-manage-server .cyberbaser-site-row .cyberbaser-actions { margin: 0; }
 .cyberbaser-manage-server .cyberbaser-add-site h3 { margin-bottom: var(--size-4-2); }
+.cyberbaser-site-edit-review .cyberbaser-meta-list { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 0.35rem 0.85rem; margin: 0.75rem 0 1rem; font-size: var(--font-ui-small); }
+.cyberbaser-site-edit-review .cyberbaser-meta-list dt { color: var(--text-muted); font-weight: 600; }
+.cyberbaser-site-edit-review .cyberbaser-meta-list dd { margin: 0; font-family: var(--font-monospace); overflow-wrap: anywhere; }
+.cyberbaser-site-edit-review .cyberbaser-diff-item { margin: 0.65rem 0; padding: 0.65rem; border: 1px solid var(--background-modifier-border); border-radius: var(--radius-s); background: var(--background-secondary); }
+.cyberbaser-site-edit-review .cyberbaser-diff-item pre { margin: 0.25rem 0 0.5rem; padding: 0.45rem 0.6rem; border-radius: var(--radius-s); background: var(--background-primary); white-space: pre-wrap; overflow-wrap: anywhere; font-family: var(--font-monospace); font-size: var(--font-ui-smaller); }
+.cyberbaser-site-edit-review .cyberbaser-diff-item del { background: rgba(184, 58, 64, 0.2); text-decoration: line-through; padding: 0 0.15rem; border-radius: 3px; }
+.cyberbaser-site-edit-review .cyberbaser-diff-item ins { background: rgba(34, 134, 88, 0.22); text-decoration: underline; padding: 0 0.15rem; border-radius: 3px; }
+.cyberbaser-site-edit-review .cyberbaser-problem { border-left: 3px solid var(--text-error); padding-left: 0.65rem; }

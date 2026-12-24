@@ -180,13 +180,35 @@ export function renderMode(value) {
 /**
  * The renderer contract environment for one mode. A public build gets no
  * owner origin and no provenance report: nothing that names this server.
+ * Opt-in `publicEdit` ({ editorOrigin, site, basePath? }) is allowed only in
+ * public mode and stays absent unless explicitly provided.
  */
-export function renderModeEnvironment(mode, ownerOrigin) {
+export function renderModeEnvironment(mode, ownerOrigin, publicEdit = null) {
   if (renderMode(mode) === 'public') {
     if (ownerOrigin !== undefined && ownerOrigin !== null) {
       fail('invalid-render-input', 'a public build takes no owner origin');
     }
-    return { CYBERBASER_SOURCE_PROVENANCE: 'disabled', CYBERBASER_EDIT_LINK_MODE: 'public' };
+    const env = { CYBERBASER_SOURCE_PROVENANCE: 'disabled', CYBERBASER_EDIT_LINK_MODE: 'public' };
+    if (publicEdit !== null && publicEdit !== undefined) {
+      if (typeof publicEdit !== 'object' || Array.isArray(publicEdit)
+        || typeof publicEdit.editorOrigin !== 'string' || !publicEdit.editorOrigin.startsWith('https://')
+        || typeof publicEdit.site !== 'string' || publicEdit.site === 'site-1'
+        || !/^[a-z](?:[a-z0-9-]{0,30}[a-z0-9])?$/u.test(publicEdit.site)) {
+        fail('invalid-render-input', 'publicEdit requires an exact HTTPS editorOrigin and public site slug');
+      }
+      env.CYBERBASER_PUBLIC_EDIT_ORIGIN = publicEdit.editorOrigin;
+      env.CYBERBASER_PUBLIC_EDIT_SITE = publicEdit.site;
+      if (publicEdit.basePath !== undefined && publicEdit.basePath !== '') {
+        if (typeof publicEdit.basePath !== 'string' || !publicEdit.basePath.startsWith('/')) {
+          fail('invalid-render-input', 'publicEdit.basePath must start with /');
+        }
+        env.CYBERBASER_PUBLIC_EDIT_BASE_PATH = publicEdit.basePath;
+      }
+    }
+    return env;
+  }
+  if (publicEdit !== null && publicEdit !== undefined) {
+    fail('invalid-render-input', 'publicEdit is allowed only in public render mode');
   }
   validatePrivateNetworkHttpOrigin(ownerOrigin, 'ownerOrigin');
   return { CYBERBASER_SOURCE_PROVENANCE: 'enabled', CYBERBASER_EDIT_LINK_MODE: 'owner', CYBERBASER_OWNER_ORIGIN: ownerOrigin };
@@ -237,12 +259,12 @@ export function createConfiguredRenderer(renderer, { launcher } = {}) {
   if (renderer === undefined || renderer === null) fail('renderer-not-configured', 'no renderer is configured');
   const identity = rendererIdentity({ renderer });
   return async function renderConfigured({ contentDir, outputDir, workspaceDir, outputWriteRoot = null, ownerOrigin, suggestions = null,
-    mode = 'owner' }) {
+    mode = 'owner', publicEdit = null }) {
     const content = absolute(contentDir, 'contentDir');
     const output = absolute(outputDir, 'outputDir');
     const workspace = absolute(workspaceDir, 'workspaceDir');
     const writeRoot = outputWriteRoot === null ? output : absolute(outputWriteRoot, 'outputWriteRoot');
-    const modeEnvironment = renderModeEnvironment(mode, ownerOrigin);
+    const modeEnvironment = renderModeEnvironment(mode, ownerOrigin, publicEdit);
     const publicMode = renderMode(mode) === 'public';
     // A public build runs where deploy credentials live: it needs a pinned
     // package and mandatory read confinement.

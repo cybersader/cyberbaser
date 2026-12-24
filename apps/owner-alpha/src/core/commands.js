@@ -70,6 +70,8 @@ export function createOwnerCommands({
   bundleDesk = null,
   // Optional: the server admin console (sites/admin-console.js), site 1 only.
   adminConsole = null,
+  // Optional: public-site editing vertical coordinator (site-edit/vertical-flow.js).
+  siteEdit = null,
 }) {
   const config = validateOwnerAlphaConfig(configInput);
   if (devicePrincipalAdapter !== null && devicePrincipalAdapter.ownerId !== config.owner.identity) {
@@ -112,6 +114,14 @@ export function createOwnerCommands({
     if (!isOwnerDevice(principal) || devicePrincipalAdapter?.isVerified(principal) !== true
       || !devicePrincipalAdapter.hasGrant(principal, 'publish')) refuseSignedRequest();
     if (adminConsole === null) fail('admin-unavailable', 'this node does not manage a server');
+  }
+
+  // Public-site editing owner commands: only this site's verified owner device
+  // with publish grant. Each mutating act still verifies its own ring signature.
+  function siteEditGrant(principal) {
+    if (!isOwnerDevice(principal) || devicePrincipalAdapter?.isVerified(principal) !== true
+      || !devicePrincipalAdapter.hasGrant(principal, 'publish')) refuseSignedRequest();
+    if (siteEdit === null) fail('site-edit-unavailable', 'public-site editing is not enabled on this node');
   }
 
   // Page bundles: an owner device that may publish sends straight to its own
@@ -585,6 +595,36 @@ export function createOwnerCommands({
     }),
     declineApproval: command(signingGrant, 'approval-not-found', async (input) => {
       return approvals.decline(closedInput(input, 'requestId'));
+    }),
+
+    // Public-site editing review, apply and publish (design/public-site-editing.mdx).
+    listSiteEditInbox: command(siteEditGrant, 'site-edit-unavailable', async (input) => {
+      const { site } = closedInput(input, 'site');
+      if (site !== siteEdit.pin.site) fail('site-edit-refused', 'site does not match this node');
+      return siteEdit.listInbox();
+    }),
+    inspectSiteEditProposal: command(siteEditGrant, 'site-edit-unavailable', async (input) => {
+      const { site, queueId } = closedInput(input, 'site', ['queueId']);
+      if (site !== siteEdit.pin.site || typeof queueId !== 'string') fail('site-edit-refused', 'invalid public-site edit request');
+      return siteEdit.inspectProposal(queueId);
+    }),
+    recordSiteEditDecision: command(siteEditGrant, 'site-edit-refused', async (input) => {
+      const { queueId, body, signature, expectedChallenge } = closedInput(input, 'queueId', ['body', 'signature', 'expectedChallenge']);
+      return siteEdit.recordOwnerDecision({ queueId, body, signature, expectedChallenge });
+    }),
+    applySiteEditProposal: command(siteEditGrant, 'site-edit-refused', async (input) => {
+      const { queueId, body, decisionBody, signature, expectedChallenge } = closedInput(
+        input, 'queueId', ['body', 'decisionBody', 'signature', 'expectedChallenge'],
+      );
+      return siteEdit.applyApprovedProposal({ queueId, body, decisionBody, signature, expectedChallenge });
+    }),
+    prepareSiteEditPublication: command(siteEditGrant, 'site-edit-refused', async (input) => {
+      const { queueId, keyId } = closedInput(input, 'queueId', ['keyId']);
+      return siteEdit.preparePublication({ queueId, keyId });
+    }),
+    publishSiteEditCommit: command(siteEditGrant, 'site-edit-refused', async (input) => {
+      const { queueId, publishIntent, publishSignature } = closedInput(input, 'queueId', ['publishIntent', 'publishSignature']);
+      return siteEdit.publishAppliedCommit({ queueId, publishIntent, publishSignature });
     }),
 
     readJob: command('read', 'job-lookup-failed', async (input) => {

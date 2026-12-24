@@ -1,0 +1,14 @@
+---
+title: Public site editing Wave 1 protocol, span dispatcher and isolated passkey ingress
+description: Release Gate 1 contract, opaque block-relative coordinate engine, bounded proposal v2 dispatcher and site-isolated Better Auth passkey ingress pass synthetic multi-site verification.
+---
+
+Wave 1 (Release Gate 1, contract first) of [Edit this page on a public site](/cyberbaser/design/public-site-editing/#release-gates) is implemented and hermetically verified across two synthetic sites (`cyberchief` and `cyberbase`) plus `site-1` refusal. No public listener, renderer edit link, browser editor UI or appliance deployment is enabled by this wave.
+
+In `packages/signed-intent/src/public-site-editing.js`, the pure WebCrypto contract defines canonical `{ site, pagePath }` public edit link encoding and strict single-decode round-trip parsing, an operator-pinned per-site registry requiring exact TLS SNI, HTTP `Host` and authority agreement while refusing `site-1`, and five isolated signing domains (`cyberbaser.site-edit.certificate.v1`, `cyberbaser.site-edit.revoke.v1`, `cyberbaser.site-edit.request.v1`, `cyberbaser.site-edit.decision.v1`, and `cyberbaser.site-edit.apply.v1`).
+
+In `apps/owner-alpha/src/site-edit/`, `index-store.js` retains a private per-site editable-span index and translates opaque block-relative UTF-8 coordinates exclusively on the server (rejecting private frontmatter, hidden blocks, autolinks, bare `www.` URLs, `#tags` and raw newlines while preserving untouched CRLF bytes). `dispatcher.js` enforces signed request envelopes, independent ring-certificate and receiver-held revocation checks, live nonce consumption, principal-scoped receipt lookup, a per-site pending cap (freed on owner decision), bounded `@cyberbaser/proposal` v2 creation, and separate ring-signed owner decision and apply guards.
+
+In `apps/owner-alpha/src/auth/`, `site-edit-provider.js` and `site-edit-ingress.js` implement the site-isolated `EditIdentityProvider` with embedded Better Auth and `@better-auth/passkey`, per-site SQLite and key storage, serialized revocation against admission, per-peer pre-session caps, `/.well-known/webauthn` refusal, strict `Origin` and Fetch Metadata checks, and an NPM proxy configuration preflight verifying Unix-socket upstreams, stripped identity headers and narrow rate-limit directives.
+
+Rebased onto PR #21 (`auth-gated-admin-enrollment`), the combined Wave 1, signed-intent, plugin and deploy test suites passed (370 pass, 8 container-image skips, 0 fail), and the new Wave 1 tests avoid the promise matchers that crash Bun 1.3.11. Wave 2 (Release Gate 2 private vertical test with rendered edit link, browser editor UI and paired plugin review/apply/publish flow) remains separate next work.

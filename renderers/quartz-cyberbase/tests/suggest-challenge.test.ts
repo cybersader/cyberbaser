@@ -2,6 +2,7 @@ import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
 import { runInNewContext } from "node:vm"
+import { resolvePublicEditOptions } from "../components/editLink"
 import { suggestionBindingForPage } from "../components/suggestCorrectionConfig"
 
 const source = (name: string) => readFileSync(join(import.meta.dir, "../components", name), "utf8")
@@ -49,6 +50,7 @@ function disabledLayoutBytes(layoutSource: string): Buffer {
     LegacyUrlFallback: () => { throw new Error("legacy fallback must stay off without a snapshot") }, siteBasePath: () => "",
     loadSiteConfig: () => ({ title: "Notes", baseUrl: "example.com", source: { provider: "github", repository: "example/vault", branch: "main" } }), isOwnRepositoryBuild: () => false,
     resolveEditEntry: () => "auto", resolveEditLinkMode: () => "public", resolveOwnerOrigin: () => { throw new Error("unexpected owner origin") },
+    resolvePublicEditOptions,
     resolveSuggestCorrectionOptions: () => ({ enabled: false }),
     SuggestCorrection: () => { throw new Error("a disabled layout must not collect suggestion CSS/scripts") },
   }
