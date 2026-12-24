@@ -42,7 +42,9 @@ export const IROH_COMMANDS = Object.freeze(['submitProposal', 'submitCapture', '
   // New notes and images (core/bundle-desk.js).
   'stageAsset', 'submitPageBundle', 'readApprovalChunk', 'readPageBundle', 'withdrawPageBundle',
   // Manage server, site 1 only (sites/admin-console.js).
-  'readServerAdmin', 'readAdminChallenge', 'submitAdminRequest', 'readPublicSealKey', 'readPublicRedeployChallenge']);
+  'readServerAdmin', 'readAdminChallenge', 'submitAdminRequest', 'readPublicSealKey', 'readPublicRedeployChallenge',
+  // Public-site editing owner review, apply and publish (site-edit/vertical-flow.js).
+  'listSiteEditInbox', 'inspectSiteEditProposal', 'recordSiteEditDecision', 'applySiteEditProposal', 'prepareSiteEditPublication', 'publishSiteEditCommit']);
 // After a request verified, a command's own refusal may name one of these
 // fixed reasons so the device can say something useful. Signature, key, grant
 // and binding failures stay the single generic refusal.
@@ -59,7 +61,7 @@ export const IROH_REFUSAL_REASONS = Object.freeze(['proposal-budget-exhausted', 
   'asset-type-refused', 'asset-type-mismatch', 'asset-too-large', 'bundle-too-large', 'bundle-file-count', 'asset-unreferenced',
   'remote-image-refused', 'image-has-location', 'public-set-removal-refused', 'address-changed', 'public-set-change-unlisted',
   'address-style-unknown', 'address-mismatch', 'bundle-progress-unavailable', 'bundle-job-mismatch',
-  'admin-unavailable', 'admin-refused', ...ADMIN_SITE_CODES]);
+  'admin-unavailable', 'admin-refused', 'site-edit-unavailable', 'site-edit-refused', ...ADMIN_SITE_CODES]);
 const PAIR_WAIT_MS = 6 * 60_000;
 
 const alpnBytes = (name) => [...Buffer.from(name, 'utf8')];
