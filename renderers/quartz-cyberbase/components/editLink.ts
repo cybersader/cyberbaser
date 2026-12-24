@@ -240,3 +240,29 @@ export function resolveEditLinkMode(
 
   return mode
 }
+
+/**
+ * Resolve optional build-time public-site editing from environment variables.
+ * Off (undefined) unless configured. Refuses partial configuration, owner mode,
+ * private or inexact origins, `site-1`, and non-canonical base paths.
+ */
+export function resolvePublicEditOptions(
+  env: Record<string, string | undefined>,
+  mode: EditLinkMode,
+  fallbackBasePath = "",
+): PublicEditOptions | undefined {
+  const rawOrigin = env.CYBERBASER_PUBLIC_EDIT_ORIGIN ?? ""
+  const rawSite = env.CYBERBASER_PUBLIC_EDIT_SITE ?? ""
+  const rawBasePath = env.CYBERBASER_PUBLIC_EDIT_BASE_PATH ?? ""
+  if (rawOrigin === "" && rawSite === "" && rawBasePath === "") return undefined
+  if (mode !== "public") {
+    throw new Error("CYBERBASER_PUBLIC_EDIT_* is allowed only in public edit-link mode")
+  }
+  const editorOrigin = resolvePublicEditorOrigin(rawOrigin)
+  const site = resolvePublicEditSite(rawSite)
+  const basePath = rawBasePath !== "" ? rawBasePath : fallbackBasePath
+  if (basePath !== "" && publicPagePath("index", basePath) === null) {
+    throw new Error("publicEdit.basePath must be a canonical rooted path")
+  }
+  return basePath !== "" ? { editorOrigin, site, basePath } : { editorOrigin, site }
+}

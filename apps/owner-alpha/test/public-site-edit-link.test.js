@@ -7,9 +7,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { canonicalPublicPagePath, parsePublicEditQuery } from '../../../packages/signed-intent/src/public-site-editing.js';
-import { editLinkForPage } from '../../../renderers/quartz-cyberbase/components/editLink.ts';
+import { editLinkForPage, resolvePublicEditOptions } from '../../../renderers/quartz-cyberbase/components/editLink.ts';
 import { PUBLIC_DEPLOY_CODES, createPublicDeploy } from '../src/publisher/public-deploy/index.js';
 import { LEAK_CODES, checkPublicSnapshot } from '../src/publisher/public-deploy/leak-check.js';
+import { renderModeEnvironment } from '../src/renderer-slot.js';
 import cloudflare from '../src/publisher/public-deploy/providers/cloudflare-workers-assets.js';
 import { createFakeCloudflare } from './fake-cloudflare.js';
 import { expectCode, snapshotOf } from './public-deploy-conformance.js';
@@ -140,6 +141,32 @@ describe('renderer: public edit link', () => {
     for (const editorOrigin of BAD_ORIGINS) refused({ editorOrigin });
     for (const site of BAD_SITES) refused({ site });
     for (const basePath of ['docs', '/a//b', '/../x', '/a b', '/%', '/a%2Fb']) refused({ basePath });
+  });
+
+  test('layout env resolver and renderer mode environment stay off by default and fail closed on invalid publicEdit', () => {
+    expect(resolvePublicEditOptions({}, 'public')).toBeUndefined();
+    expect(resolvePublicEditOptions({}, 'owner')).toBeUndefined();
+    expect(resolvePublicEditOptions({ CYBERBASER_PUBLIC_EDIT_ORIGIN: ORIGIN, CYBERBASER_PUBLIC_EDIT_SITE: 'cyberchief' }, 'public'))
+      .toEqual({ editorOrigin: ORIGIN, site: 'cyberchief' });
+    expect(resolvePublicEditOptions({ CYBERBASER_PUBLIC_EDIT_ORIGIN: ORIGIN, CYBERBASER_PUBLIC_EDIT_SITE: 'cyberchief' }, 'public', '/docs'))
+      .toEqual({ editorOrigin: ORIGIN, site: 'cyberchief', basePath: '/docs' });
+    expect(() => resolvePublicEditOptions({ CYBERBASER_PUBLIC_EDIT_ORIGIN: ORIGIN, CYBERBASER_PUBLIC_EDIT_SITE: 'cyberchief' }, 'owner')).toThrow();
+    expect(() => resolvePublicEditOptions({ CYBERBASER_PUBLIC_EDIT_ORIGIN: ORIGIN }, 'public')).toThrow();
+    expect(() => resolvePublicEditOptions({ CYBERBASER_PUBLIC_EDIT_SITE: 'cyberchief' }, 'public')).toThrow();
+    expect(() => resolvePublicEditOptions({ CYBERBASER_PUBLIC_EDIT_ORIGIN: ORIGIN, CYBERBASER_PUBLIC_EDIT_SITE: 'site-1' }, 'public')).toThrow();
+    expect(() => resolvePublicEditOptions({ CYBERBASER_PUBLIC_EDIT_ORIGIN: 'http://127.0.0.1:4317', CYBERBASER_PUBLIC_EDIT_SITE: 'cyberchief' }, 'public')).toThrow();
+
+    expect(renderModeEnvironment('public', null)).toEqual({ CYBERBASER_SOURCE_PROVENANCE: 'disabled', CYBERBASER_EDIT_LINK_MODE: 'public' });
+    expect(renderModeEnvironment('public', null, { editorOrigin: ORIGIN, site: 'cyberchief', basePath: '/docs' })).toEqual({
+      CYBERBASER_SOURCE_PROVENANCE: 'disabled',
+      CYBERBASER_EDIT_LINK_MODE: 'public',
+      CYBERBASER_PUBLIC_EDIT_ORIGIN: ORIGIN,
+      CYBERBASER_PUBLIC_EDIT_SITE: 'cyberchief',
+      CYBERBASER_PUBLIC_EDIT_BASE_PATH: '/docs',
+    });
+    expect(() => renderModeEnvironment('owner', 'http://127.0.0.1:4317', { editorOrigin: ORIGIN, site: 'cyberchief' })).toThrow();
+    expect(() => renderModeEnvironment('public', null, { editorOrigin: ORIGIN, site: 'site-1' })).toThrow();
+    expect(() => renderModeEnvironment('public', null, { editorOrigin: 'http://edit.cyberchief.example', site: 'cyberchief' })).toThrow();
   });
 });
 
