@@ -4,6 +4,7 @@ import { createFirstOwnerRing, createGenesis, createRingDevice, prepareRecoveryK
 import { ringClaimMac } from '../../../../packages/signed-intent/src/ring-claim.js';
 import { consoleHandoff, signConsoleCertificate, signConsoleRevocation } from '../../../../packages/signed-intent/src/admin-enrollment.js';
 import { signAdminIntent } from '../../../../packages/signed-intent/src/admin-intent.js';
+import { signSiteEditApply, signSiteEditCertificate, signSiteEditDecision, signSiteEditRevocation } from '../../../../packages/signed-intent/src/public-site-editing.js';
 import { approvalFor, ApprovalProblem, intentDigest } from './signing.js';
 import { check, enrollmentStatus, pairSite1, pollDeviceAuthorization, serverProfile, submitCandidate } from './admin-enrollment.js';
 import { createDeviceKey, PAIRING_WORDS, utf8 } from './wire.js';
@@ -550,6 +551,39 @@ export function createOwnerRingClient({ backend, scope, request, tapGate, enroll
       return provider.withKey(record, 'approve this Cyberbaser publish', saveRetry(record), (key) => {
         if (intent.expiresAt <= now()) refuse('approval-expired');
         return approvalFor(key, digest);
+      });
+    }),
+    siteEditReady: serial(async () => {
+      const loaded = await load();
+      if (loaded === null) refuse('ring-not-configured');
+      const { state, record } = await member(loaded);
+      if (state.pendingRecovery) refuse('ring-recovery-pending');
+      return Object.freeze({ publisher: record.publisher, keyId: record.device.keyId, head: state.head,
+        sites: Object.freeze([...state.policy.sites]) });
+    }),
+    // Public-site editing owner acts: each domain requires its own fresh real
+    // tap, live verified ring head, active membership and exact site publisher.
+    signSiteEdit: serial(async (kind, body, tap) => {
+      const actions = {
+        decision: [signSiteEditDecision, 'review a public-site edit', 'approvalStrength'],
+        apply: [signSiteEditApply, 'apply an approved public-site edit', 'approvalStrength'],
+        certificate: [signSiteEditCertificate, 'certify a public-site editor passkey', 'ringChangeStrength'],
+        revoke: [signSiteEditRevocation, 'revoke a public-site editor passkey', 'ringChangeStrength'],
+      };
+      const entry = Object.hasOwn(actions, kind) ? actions[kind] : null;
+      const loaded = await load();
+      if (!entry || loaded === null || !body || typeof body !== 'object' || body.site === 'site-1'
+        || body.publisher !== loaded.publisher || body.keyId !== loaded.device.keyId) refuse('approval-invalid');
+      const { state, record } = await member(loaded);
+      if (state.pendingRecovery || !state.policy.sites.includes(loaded.publisher)
+        || body.ringId !== state.head.ringId || body.head !== state.head.hash) refuse('ring-review-again');
+      const [sign, label, strength] = entry;
+      const provider = authorize(tap, state.policy[strength], state.policy.requireLocalUnlock);
+      return provider.withKey(record, label, saveRetry(record), (key) => {
+        const at = now();
+        const valid = body.deadline !== undefined ? at <= body.deadline : at < body.expiresAt;
+        if (!valid) refuse('approval-expired');
+        return sign(key, body);
       });
     }),
   });
