@@ -72,6 +72,33 @@ describe('renderer: public edit link', () => {
     }
   });
 
+  test('a full multi-page disabled public site build is byte-identical to baseline', async () => {
+    const pages = [
+      { path: 'index.html', relativePath: 'content/index.md', slug: 'index', body: '<main><h1>Home</h1><p>Welcome.</p></main>' },
+      { path: 'some-post.html', relativePath: SOURCE, slug: 'some-post', body: '<main><p>On Friday.</p></main>' },
+      { path: 'posts/index.html', relativePath: 'content/posts/index.md', slug: 'posts/index', body: '<main><p>Posts</p></main>' },
+      { path: 'notes/café.html', relativePath: 'content/notes/café.md', slug: 'notes/café', body: '<main><p>Café</p></main>' },
+      { path: 'tags/news.html', relativePath: 'content/tags/news.md', slug: 'tags/news', body: '<main><p>News</p></main>' },
+      { path: '404.html', relativePath: undefined, slug: '404', body: '<main><p>Missing</p></main>' },
+    ];
+    const renderSite = async (opts) => {
+      const files = [];
+      for (const { path: filePath, relativePath, slug, body } of pages) {
+        const footer = await render(opts, { relativePath, slug }) ?? '';
+        files.push({ path: filePath, bytes: Buffer.from(`<!doctype html><html><body>${body}${footer}</body></html>`) });
+      }
+      files.push({ path: 'style.css', bytes: Buffer.from('body{margin:0}\n') });
+      return checkPublicSnapshot(files, { publicBaseUrl: 'https://cyberchief.example/', ownerOrigins: ['http://127.0.0.1:4317'] });
+    };
+    const baseline = await renderSite(forge);
+    const disabled = await renderSite({ ...forge, publicEdit: undefined });
+    expect(disabled.artifactDigest).toBe(baseline.artifactDigest);
+    expect(disabled.files).toEqual(baseline.files);
+    for (const file of baseline.files) {
+      expect(disabled.read(file.path).equals(baseline.read(file.path))).toBe(true);
+    }
+  });
+
   test('switched on, it is one plain link that names only the site and the public path', async () => {
     const html = await render(enabled, { relativePath: SOURCE, slug: 'some-post' });
     expect(html).toBe('<p class="edit-this-page">'

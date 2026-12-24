@@ -446,7 +446,11 @@ function waiting(receiptId, first) {
     screen(outcomes[status][0]);
     add('p', outcomes[status][1]);
     actions = add('div', '', content, 'actions');
-    if (!activeStatuses.has(status)) button('Edit this page again', actions, () => { page = null; draft = null; return openPage(); }, 'primary');
+    if (status === 'saved-not-published') {
+      button('Check again', actions, () => { say(''); checks = 0; return poll(); }, 'primary');
+    } else if (!activeStatuses.has(status)) {
+      button('Edit this page again', actions, () => { page = null; draft = null; return openPage(); }, 'primary');
+    }
     signOutButton(actions);
   }
   function pause(text) {

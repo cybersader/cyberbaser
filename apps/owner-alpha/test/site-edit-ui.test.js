@@ -242,9 +242,15 @@ test('author signs in, edits, previews, sends once and sees the owner approve', 
   b.server.status = 'publishing';
   await b.tick();
   expect(b.title()).toBe('Publishing to the public site');
-  b.server.status = 'published';
+  b.server.status = 'saved-not-published';
   await b.tick();
+  expect(b.title()).toBe('Saved, public site not updated');
+  expect(b.buttons('Edit this page again')).toHaveLength(0);
+  expect(b.buttons('Check again')).toHaveLength(1);
+  b.server.status = 'published';
+  await b.click('Check again');
   expect(b.title()).toBe('Published to the public site');
+  expect(b.buttons('Edit this page again')).toHaveLength(1);
   expect(b.timers.at(-1).work).toBeNull();
   await b.click('Sign out');
   expect(b.notice.textContent).toBe('Signed out.');

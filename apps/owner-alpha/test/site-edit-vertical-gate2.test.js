@@ -629,9 +629,17 @@ test('polling during an in-flight Apply or Publish reports in-progress status in
   const { queueId, receiptId } = await submit(handle, f, session);
   const { body: decisionBody } = await decide(f, queueId);
 
-  const applying = apply(f, queueId, decisionBody);
-  const midApply = await status(handle, f, session, receiptId);
-  expect(['approved', 'applying', 'awaiting-publish-approval']).toContain(midApply);
+  const signed = await signedApply(f, queueId, decisionBody);
+  const applying = f.vertical.applyApprovedProposal(signed);
+  const seenDuringApply = new Set();
+  for (let i = 0; i < 40; i += 1) {
+    const current = (await f.vertical.inspectProposal(queueId)).status;
+    seenDuringApply.add(current);
+    if (current === 'applying' || current === 'awaiting-publish-approval') break;
+    await new Promise((resolve) => setTimeout(resolve, 1));
+  }
+  expect(seenDuringApply.has('apply-failed')).toBe(false);
+  expect(seenDuringApply.has('applying')).toBe(true);
   expect((await applying).status).toBe('awaiting-publish-approval');
 
   const publishing = publish(f, queueId);
@@ -641,4 +649,16 @@ test('polling during an in-flight Apply or Publish reports in-progress status in
   releaseDeploy();
   expect((await publishing)).toMatchObject({ ok: true, status: 'published', editingOpen: true });
   expect(await status(handle, f, session, receiptId)).toBe('published');
+});
+
+test('a failing local commit records apply-failed instead of staying stuck in applying', async () => {
+  const { f, handle, session } = await editor();
+  const { queueId, receiptId } = await submit(handle, f, session);
+  const { body: decisionBody } = await decide(f, queueId);
+  const signed = await signedApply(f, queueId, decisionBody);
+  // A stale Git index lock passes clean-worktree inspection but blocks staging/committing.
+  writeFileSync(join(f.repoDir, '.git/index.lock'), 'locked');
+  expect((await f.vertical.applyApprovedProposal(signed)).ok).toBe(false);
+  expect(await status(handle, f, session, receiptId)).toBe('apply-failed');
+  expect((await f.vertical.inspectProposal(queueId)).status).toBe('apply-failed');
 });
