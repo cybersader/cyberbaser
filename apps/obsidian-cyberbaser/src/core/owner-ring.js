@@ -563,7 +563,9 @@ export function createOwnerRingClient({ backend, scope, request, tapGate, enroll
     }),
     // Public-site editing owner acts: each domain requires its own fresh real
     // tap, live verified ring head, active membership and exact site publisher.
-    signSiteEdit: serial(async (kind, body, tap) => {
+    // Snapshot plain own data properties synchronously before queuing so a
+    // caller cannot mutate fields or sneak accessors across awaits.
+    signSiteEdit(kind, body, tap) {
       const actions = {
         decision: [signSiteEditDecision, 'review a public-site edit', 'approvalStrength'],
         apply: [signSiteEditApply, 'apply an approved public-site edit', 'approvalStrength'],
@@ -571,21 +573,34 @@ export function createOwnerRingClient({ backend, scope, request, tapGate, enroll
         revoke: [signSiteEditRevocation, 'revoke a public-site editor passkey', 'ringChangeStrength'],
       };
       const entry = Object.hasOwn(actions, kind) ? actions[kind] : null;
-      const snapshot = body && typeof body === 'object' && !Array.isArray(body) ? Object.freeze({ ...body }) : null;
-      const loaded = await load();
-      if (!entry || loaded === null || snapshot === null || snapshot.site === 'site-1'
-        || snapshot.publisher !== loaded.publisher || snapshot.keyId !== loaded.device.keyId) refuse('approval-invalid');
-      const { state, record } = await member(loaded);
-      if (state.pendingRecovery || !state.policy.sites.includes(loaded.publisher)
-        || snapshot.ringId !== state.head.ringId || snapshot.head !== state.head.hash) refuse('ring-review-again');
-      const [sign, label, strength] = entry;
-      const provider = authorize(tap, state.policy[strength], state.policy.requireLocalUnlock);
-      return provider.withKey(record, label, saveRetry(record), (key) => {
-        const at = now();
-        const valid = snapshot.deadline !== undefined ? at <= snapshot.deadline : at < snapshot.expiresAt;
-        if (!valid) refuse('approval-expired');
-        return sign(key, snapshot);
-      });
-    }),
+      const proto = body && typeof body === 'object' ? Object.getPrototypeOf(body) : undefined;
+      let snapshot = null;
+      if (entry && (proto === Object.prototype || proto === null) && Object.getOwnPropertySymbols(body).length === 0) {
+        const copy = Object.create(null);
+        let ok = true;
+        for (const key of Object.getOwnPropertyNames(body)) {
+          const desc = Object.getOwnPropertyDescriptor(body, key);
+          if (!desc || !desc.enumerable || desc.get || desc.set) { ok = false; break; }
+          copy[key] = desc.value;
+        }
+        if (ok) snapshot = Object.freeze(copy);
+      }
+      return serial(async () => {
+        const loaded = await load();
+        if (!entry || loaded === null || snapshot === null || snapshot.site === 'site-1'
+          || snapshot.publisher !== loaded.publisher || snapshot.keyId !== loaded.device.keyId) refuse('approval-invalid');
+        const { state, record } = await member(loaded);
+        if (state.pendingRecovery || !state.policy.sites.includes(loaded.publisher)
+          || snapshot.ringId !== state.head.ringId || snapshot.head !== state.head.hash) refuse('ring-review-again');
+        const [sign, label, strength] = entry;
+        const provider = authorize(tap, state.policy[strength], state.policy.requireLocalUnlock);
+        return provider.withKey(record, label, saveRetry(record), (key) => {
+          const at = now();
+          const valid = snapshot.deadline !== undefined ? at <= snapshot.deadline : at < snapshot.expiresAt;
+          if (!valid) refuse('approval-expired');
+          return sign(key, snapshot);
+        });
+      })();
+    },
   });
 }

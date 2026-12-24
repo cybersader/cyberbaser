@@ -60,9 +60,10 @@ async function readCommit(git, commit) {
  *                => { index, policyRevision }, private and never uploaded.
  */
 export async function createSiteEditVertical({ pin, target, repoDir, remoteDir, ring, dispatcher, confirmedDeployment,
-  deploySnapshot, fetchLive, renderPublicSnapshot, buildIndex, publicEditEnabled = false, now: clock = Date.now }) {
+  deploySnapshot, fetchLive, renderPublicSnapshot, buildIndex, publicEditEnabled = false,
+  applyOperation = applyAcceptedOperation, now: clock = Date.now }) {
   pin = validateSiteEditPin(pin);
-  check([dispatcher, deploySnapshot, fetchLive, renderPublicSnapshot, buildIndex, clock, ring?.view]
+  check([dispatcher, deploySnapshot, fetchLive, renderPublicSnapshot, buildIndex, applyOperation, clock, ring?.view]
     .every((fn) => typeof fn === 'function'));
   const { remote, branch } = target;
   const publicBaseUrl = pin.publicBaseUrl.replace(/\/?$/u, '/');
@@ -196,7 +197,7 @@ export async function createSiteEditVertical({ pin, target, repoDir, remoteDir, 
     let commit;
     try {
       const correction = changeSetCorrection(receipt.proposal);
-      application = await applyAcceptedOperation({ checkout: repoDir, lock: tail, operation: { decision: 'accept',
+      application = await applyOperation({ checkout: repoDir, lock: tail, operation: { decision: 'accept',
         baseCommit: base, sourcePath: file.path, correction, candidateDigest: correction.candidateDigest } },
       { assertLockHeld: async () => {} }); // `exclusive` holds the only writer.
       ({ commit } = await commitAppliedCandidate({ checkout: repoDir, application, branch,

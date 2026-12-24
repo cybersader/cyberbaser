@@ -18,6 +18,7 @@ import { createSiteEditOwner } from '../../obsidian-cyberbaser/src/core/site-edi
 import { createTapGate } from '../../obsidian-cyberbaser/src/core/tap.js';
 import { createSiteEditIngress } from '../src/auth/site-edit-ingress.js';
 import { createSiteEditPasskeyProvider } from '../src/auth/site-edit-provider.js';
+import { applyAcceptedOperation } from '../src/apply.js';
 import { freezeSnapshot } from '../src/public-artifact.js';
 import cloudflare from '../src/publisher/public-deploy/providers/cloudflare-workers-assets.js';
 import { removeTree } from '../src/safe-remove.js';
@@ -616,6 +617,10 @@ test('public edit links pass leak check only when enabled and exact, and stay in
 
 test('polling during an in-flight Apply or Publish reports in-progress status instead of a premature failure', async () => {
   const f = await chiefSite();
+  let enteredApply;
+  let releaseApply;
+  const applyStarted = new Promise((resolve) => { enteredApply = resolve; });
+  const applyGate = new Promise((resolve) => { releaseApply = resolve; });
   let enteredDeploy;
   let releaseDeploy;
   const deployStarted = new Promise((resolve) => { enteredDeploy = resolve; });
@@ -623,6 +628,11 @@ test('polling during an in-flight Apply or Publish reports in-progress status in
   const realDeploy = f.options.deploySnapshot;
   f.vertical = await createSiteEditVertical({
     ...f.options,
+    async applyOperation(input, opts) {
+      enteredApply();
+      await applyGate;
+      return applyAcceptedOperation(input, opts);
+    },
     async deploySnapshot(input) {
       enteredDeploy();
       await deployGate;
@@ -637,15 +647,10 @@ test('polling during an in-flight Apply or Publish reports in-progress status in
 
   const signed = await signedApply(f, queueId, decisionBody);
   const applying = f.vertical.applyApprovedProposal(signed);
-  const seenDuringApply = new Set();
-  for (let i = 0; i < 40; i += 1) {
-    const current = (await f.vertical.inspectProposal(queueId)).status;
-    seenDuringApply.add(current);
-    if (current === 'applying' || current === 'awaiting-publish-approval') break;
-    await new Promise((resolve) => setTimeout(resolve, 1));
-  }
-  expect(seenDuringApply.has('apply-failed')).toBe(false);
-  expect(seenDuringApply.has('applying')).toBe(true);
+  await applyStarted;
+  expect(await status(handle, f, session, receiptId)).toBe('applying');
+  expect((await f.vertical.inspectProposal(queueId)).status).toBe('applying');
+  releaseApply();
   expect((await applying).status).toBe('awaiting-publish-approval');
 
   const publishing = publish(f, queueId);

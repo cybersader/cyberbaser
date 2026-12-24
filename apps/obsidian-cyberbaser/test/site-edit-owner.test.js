@@ -27,7 +27,7 @@ function publisherKey() {
   return { seed, hex: publicKey.toString('hex') };
 }
 
-async function pairedPlugin({ site = 'cyberchief', extraSites = [] } = {}) {
+async function pairedPlugin({ site = 'cyberchief' } = {}) {
   const pub = publisherKey();
   const realTaps = new WeakSet();
   const tap = () => { const event = { real: true }; realTaps.add(event); return event; };
@@ -81,7 +81,7 @@ async function pairedPlugin({ site = 'cyberchief', extraSites = [] } = {}) {
   };
   const owner = createSiteEditOwner({ pin: sitePin, request, ring, now: () => clock });
   const ringView = async () => (await verifyRing(history, { anchor: null, now: clock })).state;
-  return { pub, ring, owner, sitePin, tap, ringView, setHandler: (fn) => { siteHandler = fn; }, tick: (ms) => { clock += ms; }, now: () => clock, extraSites };
+  return { pub, ring, owner, sitePin, tap, ringView, setHandler: (fn) => { siteHandler = fn; }, tick: (ms) => { clock += ms; }, now: () => clock };
 }
 
 test('site-edit-owner.js bundles cleanly for browsers', async () => {
@@ -194,15 +194,26 @@ test('paired plugin refuses tampered diffs, tampered publish intents, wrong site
   }));
   await expectRejected(f.owner.inspect(Q1), { reason: 'approval-tampered' });
 
-  // Wrong site address refuses at inspect time.
-  f.setHandler(async () => ({
-    ok: true, site: 'cyberchief', pagePath: '/some-post', publicAddress: 'https://evil.example/some-post',
+  // Wrong site address, userinfo, query, fragment, mismatched pagePath, or non-OID baseCommit refuse at inspect time.
+  const baseInspect = {
+    ok: true, site: 'cyberchief', pagePath: '/some-post', publicAddress: 'https://cyberchief.example/some-post',
     repoPath: 'content/some-post.md', baseCommit: 'a'.repeat(40), scopedPrincipal: 'p1', authAttested: true,
     certificateDigest: '3'.repeat(64), revokedAfterSubmission: false, status: 'waiting-for-owner',
     proposalDigest: '1'.repeat(64), evidenceDigest: '2'.repeat(64),
     diff: { before, after, beforeSha256, afterSha256, changes: [] },
-  }));
-  await expectRejected(f.owner.inspect(Q1), { reason: 'approval-invalid' });
+  };
+  for (const patch of [
+    { publicAddress: 'https://evil.example/some-post' },
+    { publicAddress: 'https://user@cyberchief.example/some-post' },
+    { publicAddress: 'https://cyberchief.example/some-post?x=1' },
+    { publicAddress: 'https://cyberchief.example/some-post#top' },
+    { publicAddress: 'https://cyberchief.example/other-post' },
+    { pagePath: '/some-post/../secret' },
+    { baseCommit: 'not-a-commit-oid' },
+  ]) {
+    f.setHandler(async () => ({ ...baseInspect, ...patch }));
+    await expectRejected(f.owner.inspect(Q1), { reason: 'approval-invalid' });
+  }
 
   // Certify + revoke on real taps verify cleanly against signed-intent verifiers.
   const identity = await f.ring.siteEditReady();
@@ -215,7 +226,16 @@ test('paired plugin refuses tampered diffs, tampered publish intents, wrong site
     issuedAt: f.now(), expiresAt: f.now() + 86_400_000,
   };
   await expectRejected(f.owner.certifyEditor({ rendezvous: rand32(), body: certBody }, { isTrusted: true }), { reason: 'tap-required' });
-  const certified = await f.owner.certifyEditor({ rendezvous: rand32(), body: certBody }, f.tap());
+  // Accessor properties on certifyEditor body are rejected before signing.
+  const withGetter = { ...certBody };
+  Object.defineProperty(withGetter, 'scope', { enumerable: true, get: () => 'site-edit-propose' });
+  await expectRejected(f.owner.certifyEditor({ rendezvous: rand32(), body: withGetter }, f.tap()), { reason: 'approval-invalid' });
+  // Mutating caller body after calling certifyEditor cannot alter the signed snapshot.
+  const mutableBody = { ...certBody };
+  const pendingCert = f.owner.certifyEditor({ rendezvous: rand32(), body: mutableBody }, f.tap());
+  mutableBody.origin = 'https://evil.example';
+  const certified = await pendingCert;
+  expect(certified.body.origin).toBe(f.sitePin.origin);
   expect((await verifySiteEditCertificate({
     body: certified.body, signature: certified.signature, pin: f.sitePin, ringView: await f.ringView(),
     expectedChallenge: certBody.challenge, now: f.now(),
@@ -271,10 +291,23 @@ test('paired plugin refuses tampered diffs, tampered publish intents, wrong site
   await expectRejected(f.owner.apply(rejected, f.tap()), { reason: 'approval-review-required' });
 
   const goodReview = await f.owner.inspect(Q1);
-  const approved = await f.owner.decide(goodReview, 'approve', f.tap());
+  // Two concurrent decisions on the same review ticket refuse the overlapping call.
+  const concurrent = await Promise.allSettled([
+    f.owner.decide(goodReview, 'approve', f.tap()),
+    f.owner.decide(goodReview, 'reject', f.tap()),
+  ]);
+  expect(concurrent.map((r) => r.status)).toEqual(['fulfilled', 'rejected']);
+  expect(concurrent[1].reason).toMatchObject({ reason: 'approval-review-required' });
+  const approved = concurrent[0].value;
   await f.owner.apply(approved, f.tap());
-  intentPatch = { changes: [{ path: 'content/some-post.md', before: { mode: '100644', sha256: beforeSha256 }, after: { mode: '100644', sha256: 'f'.repeat(64) } }] };
-  await expectRejected(f.owner.preparePublish(Q1), { reason: 'approval-tampered' });
+  for (const badPatch of [
+    { changes: [{ path: 'content/some-post.md', before: { mode: '100644', sha256: beforeSha256 }, after: { mode: '100644', sha256: 'f'.repeat(64) } }] },
+    { expiresAt: f.now() },
+    { commit: { message: 'missing author' } },
+  ]) {
+    intentPatch = badPatch;
+    await expectRejected(f.owner.preparePublish(Q1), { reason: 'approval-tampered' });
+  }
   intentPatch = {};
   const firstPub = await f.owner.preparePublish(Q1);
   expect((await f.owner.publish(firstPub, f.tap())).status).toBe('saved-not-published');

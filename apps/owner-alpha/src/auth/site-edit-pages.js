@@ -455,6 +455,7 @@ function waiting(receiptId, first) {
   }
   function pause(text) {
     say(text, true);
+    if (shown === 'saved-not-published') return;
     const again = button('Check again', actions, () => { again.remove(); say(''); checks = 0; return poll(); });
   }
   async function poll() {

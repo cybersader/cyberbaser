@@ -247,6 +247,12 @@ test('author signs in, edits, previews, sends once and sees the owner approve', 
   expect(b.title()).toBe('Saved, public site not updated');
   expect(b.buttons('Edit this page again')).toHaveLength(0);
   expect(b.buttons('Check again')).toHaveLength(1);
+  // A failed manual recheck never appends duplicate Check again buttons.
+  b.server.fail = '/edit/status';
+  await b.click('Check again');
+  await b.click('Check again');
+  expect(b.buttons('Check again')).toHaveLength(1);
+  b.server.fail = null;
   b.server.status = 'published';
   await b.click('Check again');
   expect(b.title()).toBe('Published to the public site');
