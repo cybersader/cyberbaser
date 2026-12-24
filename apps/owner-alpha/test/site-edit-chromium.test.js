@@ -6,14 +6,20 @@
 // Run with: CYBERBASER_SITE_EDIT_BROWSER=1 bun test apps/owner-alpha/test/site-edit-chromium.test.js
 import { afterEach, expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
-import { randomBytes, sign } from 'node:crypto';
+import { randomBytes } from 'node:crypto';
 import { chmodSync, mkdirSync, mkdtempSync, realpathSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { editLinkForPage } from '../../../renderers/quartz-cyberbase/components/editLink.ts';
 import * as wire from '../../../packages/signed-intent/src/index.js';
-import { DEFAULT_RING_POLICY, verifyRing } from '../../../packages/signed-intent/src/ring.js';
+import { verifyRing } from '../../../packages/signed-intent/src/ring.js';
+import { memoryBackend } from '../../obsidian-cyberbaser/src/core/device-store.js';
+import { createOwnerRingClient } from '../../obsidian-cyberbaser/src/core/owner-ring.js';
+import { MIN_PIN_ITERATIONS } from '../../obsidian-cyberbaser/src/core/pin-key.js';
+import { createPinUnlockProvider } from '../../obsidian-cyberbaser/src/core/pin-unlock.js';
+import { createSiteEditOwner } from '../../obsidian-cyberbaser/src/core/site-edit-owner.js';
+import { createTapGate } from '../../obsidian-cyberbaser/src/core/tap.js';
 import { createSiteEditIngress } from '../src/auth/site-edit-ingress.js';
 import { createSiteEditPasskeyProvider } from '../src/auth/site-edit-provider.js';
 import { freezeSnapshot } from '../src/public-artifact.js';
@@ -22,7 +28,7 @@ import { removeTree } from '../src/safe-remove.js';
 import { createSiteEditDispatcher } from '../src/site-edit/dispatcher.js';
 import { buildSiteEditIndex } from '../src/site-edit/index-store.js';
 import { createSiteEditVertical } from '../src/site-edit/vertical-flow.js';
-import { b64, device, entry, key, kit } from './enrollment-fixture.js';
+import { key } from './enrollment-fixture.js';
 import { createFakeCloudflare } from './fake-cloudflare.js';
 
 const { sha256Hex } = wire;
@@ -92,25 +98,67 @@ function applySetCookies(jar, setCookies) {
 }
 
 test.skipIf(process.env.CYBERBASER_SITE_EDIT_BROWSER !== '1')(
-  'Chromium virtual UV passkey runs public Edit link -> /edit -> Approve -> Apply -> Publish end to end',
+  'Chromium virtual UV passkey + actual paired plugin run public Edit link -> /edit -> Approve -> Apply -> Publish end to end',
   async () => {
     const { chromium } = await import(fileURLToPath(new URL('../../../docs/node_modules/playwright/index.mjs', import.meta.url)));
     const now = () => Date.now();
-    const [publisher, authKey] = await Promise.all([31, 41].map(key));
-    const policy = { ...DEFAULT_RING_POLICY, sites: [publisher.hex] };
-    const genesis = await entry(device, 'genesis', { device: device.record, recoveryKey: kit.record.publicKey, policy });
-    const { state: ring } = await verifyRing([genesis], { anchor: null, now: now() });
+    const pubSeed = randomBytes(32);
+    const pubHex = wire.ed25519FromSeed(pubSeed).publicKey.toString('hex');
+    const authKey = await key(41);
+    let history = [];
+    let head = null;
+    let ring = null;
+    let vertical = null;
+    const realTaps = new WeakSet();
+    const tap = () => { const event = { real: true }; realTaps.add(event); return event; };
+    const tapGate = createTapGate((event) => realTaps.has(event));
+    const pinCode = '90481726';
+    const unlockProvider = createPinUnlockProvider({ calibrate: () => MIN_PIN_ITERATIONS, prompt: async () => pinCode });
+    const pluginRequest = async (command, input) => {
+      if (command === 'readOwnerRing') {
+        const body = { v: 1, kind: 'owner-ring-view', publisher: pubHex, challenge: input.challenge, nonce: input.nonce ?? null, head };
+        return { body, signature: wire.signStatement(body, pubSeed) };
+      }
+      if (command === 'readOwnerRingPage') return { entries: history.slice(input.offset), total: history.length };
+      if (command === 'claimOwnerRing') {
+        const verified = await verifyRing(input.history, { anchor: null, now: now() });
+        history = input.history;
+        ring = verified.state;
+        head = verified.state.head;
+        return { head };
+      }
+      if (command === 'listSiteEditInbox') return vertical.listInbox();
+      if (command === 'inspectSiteEditProposal') return vertical.inspectProposal(input.queueId);
+      if (command === 'recordSiteEditDecision') return vertical.recordOwnerDecision({ ...input, now: now() });
+      if (command === 'applySiteEditProposal') return vertical.applyApprovedProposal({ ...input, now: now() });
+      if (command === 'prepareSiteEditPublication') return vertical.preparePublication({ ...input, now: now() });
+      if (command === 'publishSiteEditCommit') return vertical.publishAppliedCommit({ ...input, now: now() });
+      throw new Error(`unexpected ${command}`);
+    };
+    const ringClient = createOwnerRingClient({
+      backend: memoryBackend(),
+      scope: 'chromium-paired-cyberchief',
+      request: pluginRequest,
+      tapGate,
+      unlockProvider,
+      now,
+      pinIterations: async () => MIN_PIN_ITERATIONS,
+    });
+    const claimTicket = await ringClient.prepareClaim({ publisher: pubHex, claim: randomBytes(32).toString('hex'), pin: pinCode }, tap(), async () => {});
+    await ringClient.bootstrapWithClaim(claimTicket, async () => true);
     const installationId = random();
     const pin = {
       installationId,
       site: 'cyberchief',
-      publisher: publisher.hex,
+      publisher: pubHex,
       ringId: ring.head.ringId,
       authEpoch: random(),
       origin: 'https://edit.cyberchief.example',
       rpId: 'edit.cyberchief.example',
       publicBaseUrl: 'https://cyberchief.example',
     };
+    const ownerPlugin = createSiteEditOwner({ pin, request: pluginRequest, ring: ringClient, now });
+    const ready = await ringClient.siteEditReady();
 
     const root = realpathSync(mkdtempSync(join(tmpdir(), 'site-edit-chromium-')));
     cleanups.push(() => removeTree(root));
@@ -211,7 +259,7 @@ test.skipIf(process.env.CYBERBASER_SITE_EDIT_BROWSER !== '1')(
 
     const initialSource = { read: async (path) => git(repoDir, 'cat-file', 'blob', `${firstCommit}:${path}`) };
     const confirmed = await deploySnapshot({ commit: firstCommit, snapshot: freezeSnapshot(await renderPublicSnapshot({ source: initialSource })) });
-    const vertical = await createSiteEditVertical({
+    vertical = await createSiteEditVertical({
       pin,
       target: { remote: 'https://forge.example/owner/cyberchief.git', branch: 'main' },
       repoDir,
@@ -295,10 +343,10 @@ test.skipIf(process.env.CYBERBASER_SITE_EDIT_BROWSER !== '1')(
       return route.fulfill({ status: res.status, headers: forwarded, body: res.text });
     });
 
-    // Certify a real passkey inside Chromium's virtual UV authenticator for edit.cyberchief.example.
+    // Certify a real passkey inside Chromium's virtual UV authenticator via the actual paired plugin.
     await page.goto(`${pin.origin}/__certify`);
     const preSessionId = random();
-    const begun = await provider.beginCertification({ preSessionId, keyId: device.keyId });
+    const begun = await provider.beginCertification({ preSessionId, keyId: ready.keyId });
     const registration = await page.evaluate(async (options) => {
       const publicKey = PublicKeyCredential.parseCreationOptionsFromJSON(options);
       return (await navigator.credentials.create({ publicKey })).toJSON();
@@ -311,8 +359,8 @@ test.skipIf(process.env.CYBERBASER_SITE_EDIT_BROWSER !== '1')(
     const compared = await provider.finishCertification({ preSessionId, rendezvous: begun.rendezvous, authentication });
     const pending = await provider.inspectPendingCertification({ rendezvous: begun.rendezvous });
     expect(pending.comparison).toBe(compared.comparison);
-    const certSig = await wire.signSiteEditCertificate(device.cryptoKey, pending.body);
-    expect((await provider.deliverCertification({ rendezvous: begun.rendezvous, preSessionId, body: pending.body, signature: certSig })).ok).toBe(true);
+    const certSigned = await ownerPlugin.certifyEditor({ ...pending, rendezvous: begun.rendezvous }, tap());
+    expect((await provider.deliverCertification({ rendezvous: begun.rendezvous, preSessionId, body: certSigned.body, signature: certSigned.signature })).ok).toBe(true);
 
     // Track 2A -> Track 2B: start from the rendered public page and click "Edit this page".
     await page.goto(`${pin.publicBaseUrl}/some-post`);
@@ -342,55 +390,15 @@ test.skipIf(process.env.CYBERBASER_SITE_EDIT_BROWSER !== '1')(
     await page.getByRole('button', { name: 'Send for review', exact: true }).click();
     await page.getByRole('heading', { name: 'Waiting for the site owner' }).waitFor();
 
-    // Track 2C: paired owner device signs Approve -> Apply -> Publish separately.
-    const [queueId] = vertical.listInbox();
-    const seen = await vertical.inspectProposal(queueId);
-    const makeBody = (extra) => ({
-      installationId,
-      site: pin.site,
-      publisher: pin.publisher,
-      ringId: pin.ringId,
-      head: ring.head.hash,
-      keyId: device.keyId,
-      queueId,
-      proposalDigest: seen.proposalDigest,
-      evidenceDigest: seen.evidenceDigest,
-      challenge: random(),
-      issuedAt: now(),
-      deadline: now() + 60_000,
-      ...extra,
-    });
-    const decisionBody = makeBody({ action: 'approve' });
-    const decisionRes = await vertical.recordOwnerDecision({
-      queueId,
-      body: decisionBody,
-      signature: await wire.signSiteEditDecision(device.cryptoKey, decisionBody),
-      expectedChallenge: decisionBody.challenge,
-      now: now(),
-    });
-    expect(decisionRes.ok).toBe(true);
-
-    const applyBody = makeBody({ action: 'apply', decisionDigest: await wire.siteEditDecisionDigest(decisionBody) });
-    const applyRes = await vertical.applyApprovedProposal({
-      queueId,
-      body: applyBody,
-      decisionBody,
-      signature: await wire.signSiteEditApply(device.cryptoKey, applyBody),
-      expectedChallenge: applyBody.challenge,
-      now: now(),
-    });
-    expect(applyRes).toMatchObject({ ok: true, status: 'awaiting-publish-approval' });
-
-    const prepared = await vertical.preparePublication({ queueId, keyId: device.keyId, now: now() });
-    expect(prepared.ok).toBe(true);
-    const publishSignature = b64(sign(null,
-      Buffer.concat([Buffer.from(wire.ED25519_APPROVAL_DOMAIN), wire.intentDigest(prepared.intent)]), device.privateKey));
-    const published = await vertical.publishAppliedCommit({
-      queueId,
-      publishIntent: prepared.intent,
-      publishSignature,
-      now: now(),
-    });
+    // Track 2C: actual paired Obsidian plugin signs Approve -> Apply -> Publish on three separate real taps.
+    const [queueId] = await ownerPlugin.listInbox();
+    const review = await ownerPlugin.inspect(queueId);
+    const decisionRes = await ownerPlugin.decide(review, 'approve', tap());
+    expect(decisionRes.status).toBe('approved');
+    const applyRes = await ownerPlugin.apply(decisionRes, tap());
+    expect(applyRes).toMatchObject({ status: 'awaiting-publish-approval' });
+    const pubTicket = await ownerPlugin.preparePublish(queueId);
+    const published = await ownerPlugin.publish(pubTicket, tap());
     expect(published).toMatchObject({ ok: true, status: 'published', editingOpen: true });
 
     // Chromium's live 5s status poller picks up the published state automatically.

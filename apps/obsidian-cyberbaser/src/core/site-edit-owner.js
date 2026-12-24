@@ -18,7 +18,9 @@ function validAddress(address, publicBaseUrl) {
   try {
     const target = new URL(address);
     const base = new URL(publicBaseUrl);
-    return target.origin === base.origin && target.pathname.startsWith(base.pathname.replace(/\/?$/u, '/'));
+    if (target.origin !== base.origin) return false;
+    const prefix = base.pathname.replace(/\/$/u, '');
+    return prefix === '' ? target.pathname.startsWith('/') : (target.pathname === prefix || target.pathname.startsWith(`${prefix}/`));
   } catch { return false; }
 }
 
@@ -131,6 +133,7 @@ export function createSiteEditOwner({ pin, request, ring, now = Date.now,
       const identity = await ready();
       const body = await ownerEnvelope(identity, reviewed, { action });
       const signature = await ring.signSiteEdit('decision', body, tap);
+      reviews.delete(ticket);
       const result = await request('recordSiteEditDecision', {
         queueId: reviewed.queueId,
         body,
@@ -138,7 +141,6 @@ export function createSiteEditOwner({ pin, request, ring, now = Date.now,
         expectedChallenge: body.challenge,
       });
       if (result?.ok !== true) refuse('approval-refused');
-      reviews.delete(ticket);
       const record = Object.freeze({ queueId: reviewed.queueId, action, status: result.status, body });
       if (action === 'approve') approvals.set(record, { reviewed, decisionBody: body });
       return record;
@@ -152,6 +154,7 @@ export function createSiteEditOwner({ pin, request, ring, now = Date.now,
       const decisionDigest = await siteEditDecisionDigest(saved.decisionBody);
       const body = await ownerEnvelope(identity, saved.reviewed, { action: 'apply', decisionDigest });
       const signature = await ring.signSiteEdit('apply', body, tap);
+      approvals.delete(approval);
       const result = await request('applySiteEditProposal', {
         queueId: saved.reviewed.queueId,
         body,
@@ -160,7 +163,6 @@ export function createSiteEditOwner({ pin, request, ring, now = Date.now,
         expectedChallenge: body.challenge,
       });
       if (result?.ok !== true) refuse('approval-refused');
-      approvals.delete(approval);
       appliedByQueue.set(saved.reviewed.queueId, { reviewed: saved.reviewed, commit: result.commit });
       return Object.freeze({ queueId: saved.reviewed.queueId, commit: result.commit, status: result.status });
     },

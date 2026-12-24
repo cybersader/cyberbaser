@@ -571,19 +571,20 @@ export function createOwnerRingClient({ backend, scope, request, tapGate, enroll
         revoke: [signSiteEditRevocation, 'revoke a public-site editor passkey', 'ringChangeStrength'],
       };
       const entry = Object.hasOwn(actions, kind) ? actions[kind] : null;
+      const snapshot = body && typeof body === 'object' && !Array.isArray(body) ? Object.freeze({ ...body }) : null;
       const loaded = await load();
-      if (!entry || loaded === null || !body || typeof body !== 'object' || body.site === 'site-1'
-        || body.publisher !== loaded.publisher || body.keyId !== loaded.device.keyId) refuse('approval-invalid');
+      if (!entry || loaded === null || snapshot === null || snapshot.site === 'site-1'
+        || snapshot.publisher !== loaded.publisher || snapshot.keyId !== loaded.device.keyId) refuse('approval-invalid');
       const { state, record } = await member(loaded);
       if (state.pendingRecovery || !state.policy.sites.includes(loaded.publisher)
-        || body.ringId !== state.head.ringId || body.head !== state.head.hash) refuse('ring-review-again');
+        || snapshot.ringId !== state.head.ringId || snapshot.head !== state.head.hash) refuse('ring-review-again');
       const [sign, label, strength] = entry;
       const provider = authorize(tap, state.policy[strength], state.policy.requireLocalUnlock);
       return provider.withKey(record, label, saveRetry(record), (key) => {
         const at = now();
-        const valid = body.deadline !== undefined ? at <= body.deadline : at < body.expiresAt;
+        const valid = snapshot.deadline !== undefined ? at <= snapshot.deadline : at < snapshot.expiresAt;
         if (!valid) refuse('approval-expired');
-        return sign(key, body);
+        return sign(key, snapshot);
       });
     }),
   });

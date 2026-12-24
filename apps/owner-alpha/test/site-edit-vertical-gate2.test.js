@@ -10,6 +10,12 @@ import { join } from 'node:path';
 import { editLinkForPage } from '../../../renderers/quartz-cyberbase/components/editLink.ts';
 import * as wire from '../../../packages/signed-intent/src/index.js';
 import { DEFAULT_RING_POLICY, verifyRing } from '../../../packages/signed-intent/src/ring.js';
+import { memoryBackend } from '../../obsidian-cyberbaser/src/core/device-store.js';
+import { createOwnerRingClient } from '../../obsidian-cyberbaser/src/core/owner-ring.js';
+import { MIN_PIN_ITERATIONS } from '../../obsidian-cyberbaser/src/core/pin-key.js';
+import { createPinUnlockProvider } from '../../obsidian-cyberbaser/src/core/pin-unlock.js';
+import { createSiteEditOwner } from '../../obsidian-cyberbaser/src/core/site-edit-owner.js';
+import { createTapGate } from '../../obsidian-cyberbaser/src/core/tap.js';
 import { createSiteEditIngress } from '../src/auth/site-edit-ingress.js';
 import { createSiteEditPasskeyProvider } from '../src/auth/site-edit-provider.js';
 import { freezeSnapshot } from '../src/public-artifact.js';
@@ -661,4 +667,161 @@ test('a failing local commit records apply-failed instead of staying stuck in ap
   expect((await f.vertical.applyApprovedProposal(signed)).ok).toBe(false);
   expect(await status(handle, f, session, receiptId)).toBe('apply-failed');
   expect((await f.vertical.inspectProposal(queueId)).status).toBe('apply-failed');
+});
+
+test('actual paired Obsidian plugin certifies editor, signs Approve -> Apply -> Publish with separate taps, and revokes editor', async () => {
+  const pubSeed = randomBytes(32);
+  const pubHex = wire.ed25519FromSeed(pubSeed).publicKey.toString('hex');
+  const authKey = await key(55);
+  let clock = start;
+  let history = [];
+  let head = null;
+  let ringView = null;
+  const realTaps = new WeakSet();
+  const tap = () => { const event = { real: true }; realTaps.add(event); return event; };
+  const tapGate = createTapGate((event) => realTaps.has(event));
+  const pinCode = '90481726';
+  const unlockProvider = createPinUnlockProvider({ calibrate: () => MIN_PIN_ITERATIONS, prompt: async () => pinCode });
+  let vertical = null;
+
+  const request = async (command, input) => {
+    if (command === 'readOwnerRing') {
+      const body = { v: 1, kind: 'owner-ring-view', publisher: pubHex, challenge: input.challenge, nonce: input.nonce ?? null, head };
+      return { body, signature: wire.signStatement(body, pubSeed) };
+    }
+    if (command === 'readOwnerRingPage') return { entries: history.slice(input.offset), total: history.length };
+    if (command === 'claimOwnerRing') {
+      const verified = await verifyRing(input.history, { anchor: null, now: clock });
+      history = input.history;
+      ringView = verified.state;
+      head = verified.state.head;
+      return { head };
+    }
+    if (command === 'listSiteEditInbox') return vertical.listInbox();
+    if (command === 'inspectSiteEditProposal') return vertical.inspectProposal(input.queueId);
+    if (command === 'recordSiteEditDecision') return vertical.recordOwnerDecision({ ...input, now: clock });
+    if (command === 'applySiteEditProposal') return vertical.applyApprovedProposal({ ...input, now: clock });
+    if (command === 'prepareSiteEditPublication') return vertical.preparePublication({ ...input, now: clock });
+    if (command === 'publishSiteEditCommit') return vertical.publishAppliedCommit({ ...input, now: clock });
+    throw new Error(`unexpected ${command}`);
+  };
+
+  const ringClient = createOwnerRingClient({
+    backend: memoryBackend(),
+    scope: 'gate2-paired-cyberchief',
+    request,
+    tapGate,
+    unlockProvider,
+    now: () => clock,
+    pinIterations: async () => MIN_PIN_ITERATIONS,
+  });
+  const claimTicket = await ringClient.prepareClaim({ publisher: pubHex, claim: randomBytes(32).toString('hex'), pin: pinCode }, tap(), async () => {});
+  await ringClient.bootstrapWithClaim(claimTicket, async () => true);
+
+  const pin = {
+    installationId,
+    site: 'cyberchief',
+    publisher: pubHex,
+    ringId: head.ringId,
+    authEpoch: random(),
+    origin: 'https://edit.cyberchief.example',
+    rpId: 'edit.cyberchief.example',
+    publicBaseUrl: 'https://cyberchief.example',
+  };
+  const ownerPlugin = createSiteEditOwner({ pin, request, ring: ringClient, now: () => clock });
+  const ready = await ringClient.siteEditReady();
+
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'site-edit-gate2-plugin-')));
+  cleanups.push(() => removeTree(root));
+  const remoteDir = join(root, 'remote.git');
+  const repoDir = join(root, 'work');
+  const authDir = join(root, 'auth');
+  for (const dir of [remoteDir, repoDir, authDir]) mkdirSync(dir);
+  chmodSync(authDir, 0o700);
+  git(remoteDir, 'init', '--quiet', '--bare', '--initial-branch=main');
+  git(repoDir, 'init', '--quiet', '--initial-branch=main');
+  identify(repoDir);
+  git(repoDir, 'remote', 'add', 'origin', remoteDir);
+  mkdirSync(join(repoDir, 'content'));
+  writeFileSync(join(repoDir, postFile), before);
+  writeFileSync(join(repoDir, 'publish.yml'), `${postFile}\n`);
+  git(repoDir, 'add', '.');
+  git(repoDir, 'commit', '--quiet', '-m', 'First edition');
+  git(repoDir, 'push', '--quiet', 'origin', 'main');
+  const commit = gitText(repoDir, 'rev-parse', 'HEAD');
+
+  const publicBaseUrl = `${pin.publicBaseUrl}/`;
+  const host = createFakeCloudflare({ scripts: ['cyberchief'], publicBaseUrl });
+  const workers = cloudflare.create({ token: host.token, target: host.target, publicBaseUrl, http: host.http });
+  const deploySnapshot = async ({ commit: rev, snapshot }) => {
+    const { versionId } = await workers.upload({ files: snapshot.files, readFile: snapshot.read, commit: rev, artifactDigest: snapshot.artifactDigest });
+    await workers.activate(versionId);
+    return { deploymentVersion: versionId };
+  };
+  const fetchLive = async (url) => {
+    const response = await host.http({ method: 'GET', url });
+    if (response.status !== 200) throw new Error('page not served');
+    return response.body;
+  };
+  const provider = await createSiteEditPasskeyProvider({
+    pin, directory: authDir, sessionSecret: random(), requestSigningKey: authKey.cryptoKey, getRingView: () => ringView, now: () => clock,
+  });
+  cleanups.push(() => provider.close());
+
+  const initialSource = { read: async (path) => git(repoDir, 'cat-file', 'blob', `${commit}:${path}`) };
+  const confirmed = await deploySnapshot({ commit, snapshot: freezeSnapshot(await renderPublicSnapshot({ source: initialSource })) });
+  vertical = await createSiteEditVertical({
+    pin,
+    target: { remote: 'https://forge.example/owner/cyberchief.git', branch: 'main' },
+    repoDir,
+    remoteDir,
+    ring: { view: () => ringView },
+    confirmedDeployment: { commit, ...confirmed },
+    deploySnapshot,
+    fetchLive,
+    renderPublicSnapshot,
+    buildIndex,
+    now: () => clock,
+    dispatcher: (ports) => createSiteEditDispatcher({
+      ...ports,
+      siteAuthPublicKey: provider.siteAuthPublicKey,
+      consumeNonce: async ({ request: r, signature, action, body }) => (await provider.consumeNonce({ request: r, signature, action, body })).ok,
+    }),
+  });
+
+  // Certify editor passkey through the paired plugin on a real tap.
+  const preSessionId = random();
+  const begun = await provider.beginCertification({ preSessionId, keyId: ready.keyId });
+  const auth = await passkeyFor(pin, begun.publicKey.user.id);
+  const proved = await provider.finishCertification({ preSessionId, rendezvous: begun.rendezvous, registration: auth.register(begun.publicKey) });
+  await provider.finishCertification({ preSessionId, rendezvous: begun.rendezvous, authentication: auth.get(proved.publicKey) });
+  const pending = await provider.inspectPendingCertification({ rendezvous: begun.rendezvous });
+  const certSigned = await ownerPlugin.certifyEditor({ ...pending, rendezvous: begun.rendezvous }, tap());
+  const delivered = await provider.deliverCertification({ rendezvous: begun.rendezvous, preSessionId, body: certSigned.body, signature: certSigned.signature });
+  expect(delivered.ok).toBe(true);
+
+  const siteObj = { pin, provider, vertical, auth, at: clock };
+  const handle = ingress(siteObj);
+  const session = await login(handle, siteObj);
+  const { queueId, receiptId } = await submit(handle, siteObj, session);
+
+  // Paired plugin inspects, verifies digests, and runs Approve -> Apply -> Publish on three separate taps.
+  expect(await ownerPlugin.listInbox()).toEqual([queueId]);
+  const review = await ownerPlugin.inspect(queueId);
+  await expectRejected(ownerPlugin.decide(review, 'approve', { type: 'click', isTrusted: true }), { reason: 'tap-required' });
+  const decision = await ownerPlugin.decide(review, 'approve', tap());
+  expect(decision.status).toBe('approved');
+  const saved = await ownerPlugin.apply(decision, tap());
+  expect(saved.status).toBe('awaiting-publish-approval');
+  const pubTicket = await ownerPlugin.preparePublish(queueId);
+  const published = await ownerPlugin.publish(pubTicket, tap());
+  expect(published).toMatchObject({ ok: true, status: 'published', editingOpen: true });
+  expect(Buffer.from(host.serve('/some-post').body).toString('utf8')).toContain('<p>☕ On Saturday. 😀</p>');
+  expect(await status(handle, siteObj, session, receiptId)).toBe('published');
+
+  // Paired plugin revokes the editor on a real tap without needing the editor device.
+  const revoked = await ownerPlugin.revokeEditor(delivered.certificateDigest, tap());
+  expect((await vertical.dispatcher.registerRevocation({ ...revoked, now: clock })).ok).toBe(true);
+  expect((await provider.revoke(revoked)).ok).toBe(true);
+  expect((await open(handle, siteObj, session)).status).toBe(403);
 });

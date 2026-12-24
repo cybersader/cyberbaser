@@ -228,4 +228,56 @@ test('paired plugin refuses tampered diffs, tampered publish intents, wrong site
 
   // Wrong site refuses certification.
   await expectRejected(f.owner.certifyEditor({ rendezvous: rand32(), body: { ...certBody, site: 'cyberbase' } }, f.tap()), { reason: 'ring-wrong-site' });
+
+  // Reject cannot proceed to Apply; tampered publishIntent refuses before signing; saved-not-published can retry Publish.
+  let intentPatch = {};
+  let failPublishOnce = true;
+  f.setHandler(async (command, input) => {
+    if (command === 'inspectSiteEditProposal') {
+      return {
+        ok: true, site: 'cyberchief', pagePath: '/some-post', publicAddress: 'https://cyberchief.example/some-post',
+        repoPath: 'content/some-post.md', baseCommit: 'a'.repeat(40), scopedPrincipal: 'p1', authAttested: true,
+        certificateDigest: '3'.repeat(64), revokedAfterSubmission: false, status: 'waiting-for-owner',
+        proposalDigest: '1'.repeat(64), evidenceDigest: '2'.repeat(64),
+        diff: { before, after, beforeSha256, afterSha256, changes: [] },
+      };
+    }
+    if (command === 'recordSiteEditDecision') return { ok: true, status: input.body.action === 'reject' ? 'rejected' : 'approved' };
+    if (command === 'applySiteEditProposal') return { ok: true, commit: 'b'.repeat(40), status: 'awaiting-publish-approval' };
+    if (command === 'prepareSiteEditPublication') {
+      const person = { name: 'Site Owner', email: 'owner@example.test', time: Math.floor(f.now() / 1000), tz: '+0000' };
+      return {
+        ok: true,
+        intent: {
+          v: 1, kind: 'publish', publisher: f.sitePin.publisher, keyId: input.keyId,
+          nonce: rand32(), issuedAt: f.now(), expiresAt: f.now() + 60_000,
+          target: { remote: 'https://forge.example/owner/cyberchief.git', branch: 'main' },
+          base: 'a'.repeat(40),
+          commit: { author: person, committer: person, message: 'Edit page: content/some-post.md\n' },
+          changes: [{ path: 'content/some-post.md', before: { mode: '100644', sha256: beforeSha256 }, after: { mode: '100644', sha256: afterSha256 } }],
+          ...intentPatch,
+        },
+      };
+    }
+    if (command === 'publishSiteEditCommit') {
+      if (failPublishOnce) { failPublishOnce = false; return { ok: false, code: 'saved-not-published', status: 'saved-not-published' }; }
+      return { ok: true, status: 'published' };
+    }
+    throw new Error(`unexpected ${command}`);
+  });
+  const rejectedReview = await f.owner.inspect(Q1);
+  const rejected = await f.owner.decide(rejectedReview, 'reject', f.tap());
+  expect(rejected.status).toBe('rejected');
+  await expectRejected(f.owner.apply(rejected, f.tap()), { reason: 'approval-review-required' });
+
+  const goodReview = await f.owner.inspect(Q1);
+  const approved = await f.owner.decide(goodReview, 'approve', f.tap());
+  await f.owner.apply(approved, f.tap());
+  intentPatch = { changes: [{ path: 'content/some-post.md', before: { mode: '100644', sha256: beforeSha256 }, after: { mode: '100644', sha256: 'f'.repeat(64) } }] };
+  await expectRejected(f.owner.preparePublish(Q1), { reason: 'approval-tampered' });
+  intentPatch = {};
+  const firstPub = await f.owner.preparePublish(Q1);
+  expect((await f.owner.publish(firstPub, f.tap())).status).toBe('saved-not-published');
+  const retryPub = await f.owner.preparePublish(Q1);
+  expect((await f.owner.publish(retryPub, f.tap())).status).toBe('published');
 });
