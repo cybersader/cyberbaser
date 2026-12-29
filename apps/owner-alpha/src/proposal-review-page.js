@@ -284,7 +284,9 @@ function mapOffset(opParts, pos, edge, toNext) {
 }
 
 function destinationChangesByOperation({ opMeta, display, baseDests, nextDests }) {
-  const byOp = new Map(); const active = opMeta.filter((m) => !m.hidden && !m.isProperty);
+  const byOp = new Map();
+  // A change with a hidden comment names only what it adds, so prefer another change to carry a shared block.
+  const active = opMeta.filter((m) => !m.isProperty).sort((a, b) => Number(a.hidden) - Number(b.hidden));
   if (!display?.available || !baseDests || !nextDests) {
     if (baseDests && nextDests && active.length > 0) {
       const diffs = diffDestinations(baseDests.items, nextDests.items);
@@ -310,9 +312,8 @@ function destinationChangesByOperation({ opMeta, display, baseDests, nextDests }
     if (prev && (bS < prev.bE || nS < prev.nE)) { prev.ops.push(number); prev.bE = Math.max(prev.bE, bE); prev.nE = Math.max(prev.nE, nE); }
     else merged.push({ ops: [number], bS, bE, nS, nE });
   }
-  const activeNums = new Set(active.map((m) => m.number));
   for (const r of merged) {
-    const first = r.ops.find((n) => activeNums.has(n));
+    const first = active.find((m) => r.ops.includes(m.number))?.number;
     const diffs = first ? diffDestinations(baseDests.items.filter((d) => d.start < r.bE && d.end > r.bS), nextDests.items.filter((d) => d.start < r.nE && d.end > r.nS)) : [];
     if (diffs.length > 0) byOp.set(first, diffs);
   }
@@ -355,7 +356,12 @@ export function reviewModel({ operations, display, document, hiddenUnavailable =
   const changes = opMeta.map(({ number, oldText, newText, hidden, oldPart, nextPart, isProperty }) => {
     const change = { number, oldText, newText, hidden, kind: 'visible', anchored: false };
     if (isProperty) return { ...change, kind: 'properties' };
-    if (hidden) return { ...change, kind: 'hidden', anchored: pageAvailable && opRow.has(number) };
+    if (hidden) {
+      // The comment stays private, but an address this change adds never does: text
+      // that only looks like a comment can still become a link on the site.
+      const added = (destChanges.get(number) ?? []).filter((d) => d.after).map((d) => ({ ...d, before: '' }));
+      return { ...change, kind: 'hidden', anchored: pageAvailable && opRow.has(number), destinations: added };
+    }
     const row = pageAvailable ? (opRow.get(number) ?? null) : null;
     const anchored = row !== null;
     const destinations = destChanges.get(number) ?? [];
@@ -773,7 +779,7 @@ function mustSeeHtml(change) {
     };
     return `<dl class="rv-kv"><dt>Now</dt><dd><code class="rv-o">${show(before)}</code></dd><dt>Proposed</dt><dd><code class="rv-n">${show(after)}</code></dd></dl>`;
   };
-  if (change.kind === 'hidden') {
+  if (change.kind === 'hidden' && !change.destinations?.length) {
     return '<li><p class="rv-note">A hidden comment in the page source would change. Readers never see it, and Cyberbaser doesn’t show hidden comments.</p></li>';
   }
   const parts = (change.destinations ?? []).map((d) => {
@@ -784,6 +790,9 @@ function mustSeeHtml(change) {
   });
   if (change.hiddenChars?.length > 0) {
     parts.push(`<li><p class="rv-note">This change adds hidden or direction-changing characters. Their names are shown in brackets.</p>${pair(change.oldText, change.newText)}</li>`);
+  }
+  if (change.kind === 'hidden') {
+    parts.unshift('<li><p class="rv-note">This change touches text marked as a hidden comment, which Cyberbaser doesn’t show. Readers could still get this address.</p></li>');
   }
   if (parts.length > 0) return parts.join('');
   if (change.kind === 'spaces') {
