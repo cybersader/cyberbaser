@@ -94,3 +94,52 @@ for (const provider of [oidcBootstrap(), betterAuthPasskey({})]) {
     epoch: token(21), publisher: device.hex, site: 'site-1', serverName: 'Server', nodeId, origin,
     opensAt: start, closesAt: start + 60_000 });
 }
+
+test('auth server refuses a concurrent POST on the same pre-session without killing the active request, and refuses logout with a mismatched session cookie', async () => {
+  const f = await fixture({ provider: passkey });
+  const entered = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const loggedOut = [];
+  const liveSession = token(33);
+  const store = {
+    access: {
+      id: 'passkey-session',
+      accepts: (proof) => proof?.kind === 'passkey-session',
+      admit: (proof) => proof.token === liveSession
+        ? { ok: true, kind: 'console-read', subject: 'site-1', actor: { provider: 'passkey-session' }, digest: 'a'.repeat(64), record: {} }
+        : { ok: false, code: 'refused' },
+    },
+    async browserTargets() {
+      entered.resolve();
+      await release.promise;
+      return [];
+    },
+    async browserOptions() {
+      return { state: { mode: 'create' }, publicKey: { challenge: token(34) } };
+    },
+    async issueRead(sessionToken) {
+      return { kind: 'passkey-session', token: sessionToken };
+    },
+    logout(sessionToken) {
+      loggedOut.push(sessionToken);
+    },
+  };
+  const app = await service(f, { store });
+  expect((await app.request('browser')).status).toBe(200);
+  const first = app.post('targets');
+  await entered.promise;
+  // A second POST with its own valid CSRF action on the same pre-session fails closed while busy.
+  const second = await app.post('create');
+  expect(second.status).toBe(403);
+  release.resolve();
+  expect((await first).status).toBe(200);
+
+  // Logout refuses when the session cookie differs from the console page's bound session token.
+  app.jar.set('__Host-session', liveSession);
+  expect((await app.request('console')).status).toBe(200);
+  const mismatch = await app.post('logout', {}, {
+    cookie: `__Host-pre=${app.jar.get('__Host-pre')}; __Host-session=${token(35)}`,
+  });
+  expect(mismatch.status).toBe(403);
+  expect(loggedOut).toEqual([]);
+});
