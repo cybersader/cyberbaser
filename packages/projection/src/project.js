@@ -364,6 +364,8 @@ export function injectAlias(buf, alias) {
   const frontmatter = findFrontmatterInText(text);
 
   if (frontmatter.kind !== 'block') {
+    const parsed = parseFrontmatter(text);
+    if (parsed.error) return { buffer: buf, injected: false, existing: [], reason: `unparseable frontmatter (${parsed.error})` };
     const block = yaml.dump({ aliases: [alias] }, { lineWidth: -1 });
     return {
       buffer: Buffer.concat([Buffer.from(`---\n${block}---\n`, 'utf8'), buf]),

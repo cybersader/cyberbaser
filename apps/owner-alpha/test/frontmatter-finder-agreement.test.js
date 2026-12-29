@@ -16,6 +16,7 @@ const relativePath = 'Fixture.md';
 const slug = 'fixture';
 const renderer = { relativePath, slug };
 const publishConfig = { allow: [] };
+const allowlistConfig = { allow: ['**'] };
 const owner = 'example';
 const trustPolicy = { trusted: [owner] };
 const head = 'a'.repeat(40);
@@ -62,11 +63,26 @@ async function withFixture(before, run) {
   }
 }
 
-function expectFinders({ before, after }, kind) {
-  for (const [text, selected] of [[before, kind === 'frontmatter'], [after, false]]) {
+function expectFinders({ before, after }, kind, { emptyBlock = false } = {}) {
+  const unclosedFence = kind === 'fence-like' && !emptyBlock;
+  for (const [text, selected, allowSelected] of [
+    [before, kind === 'frontmatter', kind === 'frontmatter' || kind === 'none' || emptyBlock],
+    [after, false, kind === 'none' || emptyBlock],
+  ]) {
     const result = selectFiles({ [relativePath]: text }, publishConfig);
-    expect(result.errors).toEqual([]);
-    expect(result.published).toEqual(selected ? [relativePath] : []);
+    const allowResult = selectFiles({ [relativePath]: text }, allowlistConfig);
+    if (unclosedFence) {
+      for (const r of [result, allowResult]) {
+        expect(r.published).toEqual([]);
+        expect(r.errors).toMatchObject([{ code: 'frontmatter-unparseable', path: relativePath }]);
+        expect(r.errors[0].message).toContain('not closed with `---`');
+      }
+    } else {
+      expect(result.errors).toEqual([]);
+      expect(result.published).toEqual(selected ? [relativePath] : []);
+      expect(allowResult.errors).toEqual([]);
+      expect(allowResult.published).toEqual(allowSelected ? [relativePath] : []);
+    }
     if (selected) expect(result.report.slugs[relativePath]).toBe(slug);
     const protectedRange = detectYamlFrontmatterRange(Buffer.from(text));
     expect(protectedRange !== null).toBe(kind !== 'none');
@@ -163,14 +179,14 @@ test('leading blank line: no reader sees properties and owner edit allows changi
   });
 });
 
-for (const [label, before, after] of [
-  ['immediately closed', '---\n---\nBody.\n', '---\n--- \nBody.\n'],
-  ['alternate close', '---\ncb-publish: true\n...\nBody.\n', '---\ncb-publish: false\n...\nBody.\n'],
-  ['unclosed', '---\ncb-publish: true\nBody.\n', '---\ncb-publish: false\nBody.\n'],
+for (const [label, before, after, emptyBlock] of [
+  ['immediately closed', '---\n---\nBody.\n', '---\n--- \nBody.\n', true],
+  ['alternate close', '---\ncb-publish: true\n...\nBody.\n', '---\ncb-publish: false\n...\nBody.\n', false],
+  ['unclosed', '---\ncb-publish: true\nBody.\n', '---\ncb-publish: false\nBody.\n', false],
 ]) {
-  test(`${label}: fence-like text is not parsed or selected, but every edit guard protects it`, async () => {
+  test(`${label}: fence-like text fails closed unless empty, and every edit guard protects it`, async () => {
     const note = { before, after };
-    expectFinders(note, 'fence-like');
+    expectFinders(note, 'fence-like', { emptyBlock });
     await withFixture(before, async ({ config, sessionFor }) => {
       for (const workspacePublication of [false, true]) {
         expectPropertyRefusal({ session: await sessionFor({ workspacePublication }), editedText: after, config, workspacePublication }, 'fence-like');

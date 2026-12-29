@@ -389,3 +389,48 @@ test('R16 default: paths are verbatim, no aliases injected, relative co-location
   expect(fs.existsSync(path.join(o, 'Cyber/Page One.md'))).toBe(true);
   expect(fs.existsSync(path.join(o, 'Cyber/img/Shot.PNG'))).toBe(true);
 });
+
+describe('unclosed and dot-closed settings blocks fail closed in projection', () => {
+  test('project excludes unclosed and dot-closed allowlisted notes and their exclusive assets', () => {
+    const v = mkroot('unclosed-proj');
+    write(v, 'publish.yml', 'allow:\n  - pub\n');
+    write(v, 'pub/Good.md', '---\ntitle: Good\n---\n\nVisible.\n');
+    write(v, 'pub/Unclosed.md', '---\ncb-publish: false\nSecret ![[only-secret.png]].\n');
+    write(v, 'pub/DotClosed.md', '---\ndraft: true\n...\nSecret ![[only-secret-2.png]].\n');
+    write(v, 'pub/only-secret.png', Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+    write(v, 'pub/only-secret-2.png', Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+
+    const { outDir: o } = outPair('unclosed-proj-out');
+    const r = project(v, o, { writeReport: false });
+    expect(r.ok).toBe(true);
+    expect(fs.existsSync(path.join(o, 'pub/Good.md'))).toBe(true);
+    expect(fs.existsSync(path.join(o, 'pub/Unclosed.md'))).toBe(false);
+    expect(fs.existsSync(path.join(o, 'pub/DotClosed.md'))).toBe(false);
+    expect(fs.existsSync(path.join(o, 'pub/only-secret.png'))).toBe(false);
+    expect(fs.existsSync(path.join(o, 'pub/only-secret-2.png'))).toBe(false);
+    expect(r.warnings.filter((w) => w.code === 'frontmatter-unparseable').map((w) => w.path).sort()).toEqual([
+      'pub/DotClosed.md',
+      'pub/Unclosed.md',
+    ]);
+  });
+
+  test('preflightFrontmatter and injectAlias refuse unclosed and dot-closed blocks', () => {
+    const v = mkroot('unclosed-pre');
+    const unclosed = '---\ncb-publish: false\nPrivate body.\n';
+    const dotClosed = '---\ndraft: true\n...\nPrivate body.\n';
+    write(v, 'pub/Unclosed.md', unclosed);
+    write(v, 'pub/DotClosed.md', dotClosed);
+
+    const pre = preflightFrontmatter(v, ['pub/Unclosed.md', 'pub/DotClosed.md']);
+    expect(pre.failures.map((f) => f.path)).toEqual(['pub/Unclosed.md', 'pub/DotClosed.md']);
+    for (const f of pre.failures) expect(f.message).toContain('not closed with `---`');
+
+    for (const raw of [unclosed, dotClosed]) {
+      const buf = Buffer.from(raw, 'utf8');
+      const res = injectAlias(buf, 'pub/Old');
+      expect(res.injected).toBe(false);
+      expect(res.buffer.equals(buf)).toBe(true);
+      expect(res.reason).toContain('not closed with `---`');
+    }
+  });
+});
