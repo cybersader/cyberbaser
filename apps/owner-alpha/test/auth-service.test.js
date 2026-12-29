@@ -172,6 +172,36 @@ test('fault reproduction: unauthenticated GET /login flood cannot lock out other
   }).toEqual({ visitorLogin: 200, adminConsole: 200 });
 });
 
+test('anonymous visitors who start sign-ins cannot lock out a signed-in administrator or a device enrollment', async () => {
+  const f = await fixture({ provider: passkey });
+  const liveSession = token(36);
+  const store = {
+    access: {
+      id: 'passkey-session',
+      accepts: (proof) => proof?.kind === 'passkey-session',
+      admit: () => ({ ok: true, kind: 'console-read', subject: 'site-1', actor: { provider: 'passkey-session' }, digest: 'a'.repeat(64), record: {} }),
+    },
+    issueRead: async (sessionToken) => ({ kind: 'passkey-session', token: sessionToken }),
+    beginLogin: async () => ({ state: { started: true }, publicKey: { challenge: token(38) } }),
+  };
+  const app = await service(f, { store });
+  const started = [];
+  for (let i = 0; i < 130; i += 1) {
+    const stranger = authBrowser(app.socket, app.publisher);
+    expect((await stranger.request('login')).status).toBe(200);
+    started.push((await stranger.post('login')).status);
+  }
+  const admin = authBrowser(app.socket, app.publisher);
+  admin.jar.set('__Host-session', liveSession);
+  expect((await admin.request('console')).status).toBe(200);
+  const enrolling = authBrowser(app.socket, app.publisher);
+  expect((await enrolling.request('')).status).toBe(200);
+  expect((await enrolling.post('review', await f.prepare())).status).toBe(200);
+  // Starting sign-ins is bounded on its own.
+  expect(started.filter((status) => status === 200)).toHaveLength(64);
+  expect(started.slice(64).every((status) => status === 403)).toBe(true);
+});
+
 test('anonymous GET pool isolates signed-in console, started ceremonies, and enrollments while replacing reloads and capping total memory', async () => {
   const f = await fixture({ provider: passkey });
   const liveSession = token(36);
@@ -267,10 +297,9 @@ test('anonymous GET pool isolates signed-in console, started ceremonies, and enr
   expect((await admin.post('logout')).status).toBe(200);
   expect(loggedOut).toEqual([liveSession]);
 
-  // 5. Protected pool still enforces a hard cap of 128 entries so total memory stays bounded.
-  // Currently protected: browserFlow (certify), enrollFlow (register), secondAnon (login) = 3.
-  // Adding 125 distinct /console pre-sessions reaches 128; the 126th must fail closed with 403.
-  for (let i = 0; i < 125; i += 1) {
+  // 5. The signed-in and enrollment pool keeps its own hard cap of 64.
+  // enrollFlow (register) holds one place; 63 separate /console pages fill the rest.
+  for (let i = 0; i < 63; i += 1) {
     const res = await app.request('console', { noCookies: true, headers: { cookie: `__Host-session=${liveSession}` } });
     expect(res.status).toBe(200);
   }

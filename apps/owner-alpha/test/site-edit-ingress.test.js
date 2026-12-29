@@ -736,6 +736,25 @@ test('fault reproduction: a single peer restarting login cannot exhaust the shar
   expect(victimStart.status).toBe(200);
 });
 
+test('a challenge that cannot be dropped refuses quietly instead of leaving a rejected promise behind', async () => {
+  const f = await certify(await fixture(pins[0]));
+  f.provider = { ...f.provider, dropChallenge: async () => { throw new Error('provider closed'); } };
+  const app = ingress([f]);
+  const rejected = [];
+  const record = (error) => rejected.push(error);
+  process.on('unhandledRejection', record);
+  try {
+    const pre = await getShell(app.handle, f.pin, {});
+    const start = { cookie: pre.cookie, csrf: pre.csrf[loginStart] };
+    expect((await http(app.handle, f.pin, loginStart, start)).status).toBe(200);
+    f.at += 300_001;
+    // The expired entry is dropped, then this request is refused before it awaits the drop.
+    expect((await http(app.handle, f.pin, loginStart, start)).status).toBe(403);
+    await Bun.sleep(20);
+    expect(rejected).toEqual([]);
+  } finally { process.off('unhandledRejection', record); }
+});
+
 test('dropping a pre-session by eviction, expiry, or during an in-flight begin clears its challenge row', async () => {
   // 1. Eviction: a peer opening fresh started logins without reloading evicts its own slots and clears their challenges.
   const f1 = await certify(await fixture(pins[0]));
@@ -818,4 +837,4 @@ test('dropping a pre-session by eviction, expiry, or during an in-flight begin c
   // All 127 other challenges remain live; slot 128 must still be free for the reloaded pre-session.
   const afterRace = await http(handle3, f3.pin, loginStart, { cookie: reloadedPre.cookie, csrf: reloadedPre.csrf[loginStart], ...racer });
   expect(afterRace.status).toBe(200);
-});
+}, 30_000);

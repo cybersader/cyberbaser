@@ -128,7 +128,9 @@ export function createSiteEditIngress({ registry, providersBySite, dispatchersBy
         const entry = pre.get(id);
         if (!entry) return;
         pre.delete(id);
-        if (entry.challenged) return provider.dropChallenge?.({ preSessionId: id });
+        // A request refused before it awaits these must not leave a rejected
+        // promise behind. A row that could not be dropped still expires.
+        if (entry.challenged) return Promise.resolve(provider.dropChallenge?.({ preSessionId: id })).catch(() => {});
       };
       const dropped = [];
       for (const [id, entry] of pre) if (entry.expires <= at) dropped.push(dropPre(id));
