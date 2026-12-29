@@ -3,7 +3,9 @@
 // act (Decision, Apply, Publish, editor certification, editor revocation) checks
 // the site pins and reviewed byte digests locally and requires its own fresh tap.
 import { validateIntent } from '../../../../packages/signed-intent/src/intent.js';
-import { canonicalPublicPagePath, siteEditDecisionDigest, validateSiteEditPin } from '../../../../packages/signed-intent/src/public-site-editing.js';
+import {
+  canonicalPublicPagePath, siteEditDecisionDigest, validateSiteEditPin, verifySiteEditDecision,
+} from '../../../../packages/signed-intent/src/public-site-editing.js';
 import { b64url, fromB64url, hex, sha256 } from '../../../../packages/signed-intent/src/webcrypto.js';
 import { ApprovalProblem } from './signing.js';
 import { utf8 } from './wire.js';
@@ -74,8 +76,11 @@ export function createSiteEditOwner({ pin, request, ring, now = Date.now,
   const approvals = new WeakMap();
   const publishTickets = new WeakMap();
   const inFlight = new WeakSet();
+  const decisionsByQueue = new Map();
   const appliedByQueue = new Map();
   const randomNonce = () => b64url(random(32));
+  const APPLY_REASONS = Object.freeze({ 'worktree-not-clean': 'apply-worktree-not-clean', 'moved-base': 'apply-moved-base', 'wrong-branch': 'apply-wrong-branch' });
+  const forget = (queueId) => { decisionsByQueue.delete(queueId); appliedByQueue.delete(queueId); refuse('site-edit-not-found'); };
 
   async function ready() {
     const identity = await ring.siteEditReady();
@@ -86,6 +91,7 @@ export function createSiteEditOwner({ pin, request, ring, now = Date.now,
 
   async function requestChallenge(queueId, act) {
     const issued = await request('readSiteEditChallenge', { queueId, act });
+    if (issued?.ok === false && issued.code === 'unavailable') forget(queueId);
     if (issued?.ok !== true || issued.queueId !== queueId || issued.act !== act
       || typeof issued.challenge !== 'string' || fromB64url(issued.challenge, 32) === null
       || !Number.isSafeInteger(issued.issuedAt) || issued.issuedAt <= 0
@@ -127,9 +133,10 @@ export function createSiteEditOwner({ pin, request, ring, now = Date.now,
 
     /** Inspect one queued public edit and verify its diff digests on this device. */
     async inspect(queueId) {
-      await ready();
+      const identity = await ready();
       if (typeof queueId !== 'string' || !QUEUE_ID.test(queueId)) refuse('approval-invalid');
       const seen = await request('inspectSiteEditProposal', { site: pin.site, queueId });
+      if (seen?.ok === false && seen.code === 'unavailable') forget(queueId);
       let canonicalPath = null;
       try { canonicalPath = typeof seen?.pagePath === 'string' ? canonicalPublicPagePath(seen.pagePath) : null; } catch { canonicalPath = null; }
       if (seen?.ok !== true || seen.site !== pin.site || seen.authAttested !== true
@@ -137,6 +144,9 @@ export function createSiteEditOwner({ pin, request, ring, now = Date.now,
         || !validAddress(seen.publicAddress, pin.publicBaseUrl, canonicalPath)
         || !OID.test(seen.baseCommit ?? '')
         || !HASH.test(seen.proposalDigest ?? '') || !HASH.test(seen.evidenceDigest ?? '')
+        || typeof seen.status !== 'string' || seen.status.length === 0
+        || (seen.commit != null && !OID.test(seen.commit))
+        || (seen.message != null && typeof seen.message !== 'string')
         || typeof seen.repoPath !== 'string' || seen.repoPath.length === 0
         || typeof seen.diff?.before !== 'string' || typeof seen.diff?.after !== 'string'
         || !HASH.test(seen.diff.beforeSha256 ?? '') || !HASH.test(seen.diff.afterSha256 ?? '')) {
@@ -144,6 +154,42 @@ export function createSiteEditOwner({ pin, request, ring, now = Date.now,
       }
       const [beforeHash, afterHash] = await Promise.all([digestText(seen.diff.before), digestText(seen.diff.after)]);
       if (beforeHash !== seen.diff.beforeSha256 || afterHash !== seen.diff.afterSha256) refuse('approval-tampered');
+
+      const reviewed = {
+        queueId,
+        proposalDigest: seen.proposalDigest,
+        evidenceDigest: seen.evidenceDigest,
+        repoPath: seen.repoPath,
+        baseCommit: seen.baseCommit,
+        beforeSha256: beforeHash,
+        afterSha256: afterHash,
+      };
+      const needsApproval = ['approved', 'awaiting-publish-approval', 'saved-not-published'].includes(seen.status);
+      const needsCommit = ['awaiting-publish-approval', 'saved-not-published'].includes(seen.status);
+      let verifiedDecisionBody = null;
+      if (seen.decision != null) {
+        if (seen.status === 'waiting-for-owner') refuse('approval-tampered');
+        const record = plainSnapshot(seen.decision);
+        if (!record || typeof record.signature !== 'string' || record.signature.length !== 86 || !identity.ringView) refuse('approval-tampered');
+        const proof = await verifySiteEditDecision({
+          body: record.body, signature: record.signature, pin, ringView: identity.ringView,
+          expectedChallenge: record.body?.challenge, now: record.body?.issuedAt,
+        });
+        if (!proof.ok) refuse(proof.code === 'stale-head' ? 'ring-review-again' : 'approval-tampered');
+        if (proof.body.issuedAt > now() || proof.body.queueId !== queueId || proof.body.proposalDigest !== seen.proposalDigest
+          || proof.body.evidenceDigest !== seen.evidenceDigest || (seen.status === 'rejected' && proof.body.action !== 'reject')
+          || (needsApproval && proof.body.action !== 'approve')) refuse('approval-tampered');
+        verifiedDecisionBody = proof.body;
+      }
+      const cached = decisionsByQueue.get(queueId);
+      if (cached) {
+        const matchesCached = cached.body.head === identity.head.hash
+          && ['proposalDigest', 'evidenceDigest', 'repoPath', 'baseCommit', 'beforeSha256', 'afterSha256'].every((k) => cached[k] === reviewed[k]);
+        if (verifiedDecisionBody === null && matchesCached) verifiedDecisionBody = cached.body;
+        else if (needsApproval && !matchesCached) refuse('approval-tampered');
+      }
+      if (needsApproval && verifiedDecisionBody === null) refuse('approval-tampered');
+      if (needsCommit && !OID.test(seen.commit ?? '')) refuse('approval-invalid');
 
       const ticket = Object.freeze({
         queueId,
@@ -157,6 +203,8 @@ export function createSiteEditOwner({ pin, request, ring, now = Date.now,
         certificateDigest: seen.certificateDigest,
         revokedAfterSubmission: seen.revokedAfterSubmission === true,
         status: seen.status,
+        commit: seen.commit ?? null,
+        message: seen.message ?? null,
         diff: Object.freeze({
           before: seen.diff.before,
           after: seen.diff.after,
@@ -165,15 +213,9 @@ export function createSiteEditOwner({ pin, request, ring, now = Date.now,
           changes: Object.freeze((seen.diff.changes ?? []).map((change) => Object.freeze({ ...change }))),
         }),
       });
-      reviews.set(ticket, {
-        queueId,
-        proposalDigest: seen.proposalDigest,
-        evidenceDigest: seen.evidenceDigest,
-        repoPath: seen.repoPath,
-        baseCommit: seen.baseCommit,
-        beforeSha256: beforeHash,
-        afterSha256: afterHash,
-      });
+      if (seen.status === 'waiting-for-owner') reviews.set(ticket, reviewed);
+      if (seen.status === 'approved') approvals.set(ticket, { reviewed, decisionBody: verifiedDecisionBody });
+      if (needsCommit) appliedByQueue.set(queueId, { reviewed, commit: seen.commit });
       return ticket;
     },
 
@@ -194,9 +236,15 @@ export function createSiteEditOwner({ pin, request, ring, now = Date.now,
           body,
           signature,
         });
-        if (result?.ok !== true) refuse('approval-refused');
+        if (result?.ok !== true) {
+          if (result?.code === 'unavailable') forget(reviewed.queueId);
+          refuse('approval-refused');
+        }
         const record = Object.freeze({ queueId: reviewed.queueId, action, status: result.status, body });
-        if (action === 'approve') approvals.set(record, { reviewed, decisionBody: body });
+        if (action === 'approve') {
+          decisionsByQueue.set(reviewed.queueId, { ...reviewed, body });
+          approvals.set(record, { reviewed, decisionBody: body });
+        }
         return record;
       } finally {
         inFlight.delete(ticket);
@@ -214,14 +262,17 @@ export function createSiteEditOwner({ pin, request, ring, now = Date.now,
         const issued = await requestChallenge(saved.reviewed.queueId, 'apply');
         const body = ownerEnvelope(identity, saved.reviewed, issued, { action: 'apply', decisionDigest });
         const signature = await ring.signSiteEdit('apply', body, tap);
-        approvals.delete(approval);
         const result = await request('applySiteEditProposal', {
           queueId: saved.reviewed.queueId,
           body,
           decisionBody: saved.decisionBody,
           signature,
         });
-        if (result?.ok !== true) refuse('approval-refused');
+        if (result?.ok !== true) {
+          if (result?.code === 'unavailable') { approvals.delete(approval); forget(saved.reviewed.queueId); }
+          refuse(Object.hasOwn(APPLY_REASONS, result?.code) ? APPLY_REASONS[result.code] : 'approval-refused');
+        }
+        approvals.delete(approval);
         appliedByQueue.set(saved.reviewed.queueId, { reviewed: saved.reviewed, commit: result.commit });
         return Object.freeze({ queueId: saved.reviewed.queueId, commit: result.commit, status: result.status });
       } finally {
@@ -235,6 +286,7 @@ export function createSiteEditOwner({ pin, request, ring, now = Date.now,
       if (!applied) refuse('approval-review-required');
       const identity = await ready();
       const prepared = await request('prepareSiteEditPublication', { queueId, keyId: identity.keyId });
+      if (prepared?.ok === false && prepared.code === 'unavailable') forget(queueId);
       if (prepared?.ok !== true || !prepared.intent || typeof prepared.intent !== 'object') refuse('approval-tampered');
       const intent = freezeValue(prepared.intent);
       try { validateIntent(intent); } catch { refuse('approval-tampered'); }
@@ -277,7 +329,8 @@ export function createSiteEditOwner({ pin, request, ring, now = Date.now,
           publishIntent: staged.intent,
           publishSignature: approval.signature,
         });
-        if (result?.ok === true) appliedByQueue.delete(staged.queueId);
+        if (result?.ok === true) { appliedByQueue.delete(staged.queueId); decisionsByQueue.delete(staged.queueId); }
+        else if (result?.code === 'unavailable') forget(staged.queueId);
         return result;
       } finally {
         inFlight.delete(publishTicket);

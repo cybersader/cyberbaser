@@ -559,7 +559,7 @@ export function createOwnerRingClient({ backend, scope, request, tapGate, enroll
       const { state, record } = await member(loaded);
       if (state.pendingRecovery) refuse('ring-recovery-pending');
       return Object.freeze({ publisher: record.publisher, keyId: record.device.keyId, head: state.head,
-        sites: Object.freeze([...state.policy.sites]) });
+        sites: Object.freeze([...state.policy.sites]), ringView: state });
     }),
     // Public-site editing owner acts: each domain requires its own fresh real
     // tap, live verified ring head, active membership and exact site publisher.
