@@ -488,3 +488,23 @@ describe('review honesty: no bypass via coarse rewrites, unshown pages, or multi
     expect((await editCode.decide()).body.error.code).toBe('lock-busy');
   });
 });
+
+// Found by comparing the review with the site's own Markdown parser. Each of
+// these renders as a working link although it looks like code or a comment.
+test('a link that only looks like code or a comment is disclosed and needs acknowledgement', async () => {
+  const link = '[x](https://evil.example/phish)';
+  for (const [name, replacement] of Object.entries({
+    'escaped backticks': `\\\`Plain ${link} \\\``,
+    'uneven backticks': `\`Plain ${link} \`\``,
+    'uneven longer run': `Plain \`\`\` ${link} \``,
+    'a fence that is not one': `\`\`\` a\`b\n${link}`,
+    'an escaped comment': `Plain \\<!-- ${link}`,
+    'a doubled percent sign': `Plain 50%% off ${link}`,
+    'real inline code': `Plain \`${link}\``,
+  })) {
+    const review = await openReview({ baseText: '# Note\n\nPlain sentence.\n', edits: [['Plain', 'Plain', replacement]] });
+    expect({ name, shown: review.panelHtml.includes('https://evil.example/phish') }).toEqual({ name, shown: true });
+    expect({ name, ...(await review.decide()) }).toMatchObject({ name, status: 409 });
+    expect((await review.decide({ acknowledgedInvisible: true })).body.error.code).toBe('lock-busy');
+  }
+});

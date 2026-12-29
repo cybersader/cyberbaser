@@ -88,9 +88,21 @@ function readInlineDest(text, from) {
   return tail ? { target, end: c + tail[0].length } : null;
 }
 
-// Extract every destination Markdown, GFM, Obsidian or raw HTML turns into a link or media address.
+// Every destination Markdown, GFM, Obsidian or raw HTML could turn into a link or media address.
+// What counts as code or a comment is only a guess here: the site's own parser can
+// read uneven backticks or a stray %% differently. So an address that looks masked is
+// still listed, under its own kind, and moving one in or out of code counts as a change.
 export function extractDestinations(markdown) {
-  const masked = maskNonRendered(typeof markdown === 'string' ? markdown : '');
+  const text = typeof markdown === 'string' ? markdown : '';
+  const shown = scanDestinations(maskNonRendered(text));
+  const key = (item) => `${item.start}\0${item.target}`;
+  const known = new Set(shown.items.map(key));
+  const doubtful = scanDestinations(text).items.filter((item) => !known.has(key(item)))
+    .map((item) => ({ ...item, kind: `masked-${item.kind}` }));
+  return { defs: shown.defs, items: [...shown.items, ...doubtful].sort((a, b) => a.start - b.start || a.end - b.end) };
+}
+
+function scanDestinations(masked) {
   const defs = new Map(); const items = []; const claimed = []; const bareExcluded = [];
   const hit = (ranges, s, e) => ranges.some(([a, b]) => s < b && e > a);
   const add = (kind, target, start, end, media, claim = [start, end]) => { items.push({ kind, target, start, end, media }); if (claim) claimed.push(claim); };
@@ -142,7 +154,7 @@ export function extractDestinations(markdown) {
     while (url.endsWith(')') && (url.match(/\(/gu)?.length ?? 0) < (url.match(/\)/gu)?.length ?? 0)) url = url.slice(0, -1);
     if (url && !hit(claimed, m.index, m.index + url.length) && !hit(bareExcluded, m.index, m.index + url.length)) add('bare-url', url, m.index, m.index + url.length, false, null);
   }
-  return { defs, items: items.sort((a, b) => a.start - b.start || a.end - b.end) };
+  return { defs, items };
 }
 
 function diffDestinations(before, after) {
