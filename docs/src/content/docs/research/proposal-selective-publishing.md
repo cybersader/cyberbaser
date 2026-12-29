@@ -89,6 +89,8 @@ The exact precedence, deny-wins:
 4. Otherwise → not published.
 5. **Non-markdown assets publish by reachability, never by path**: an asset is emitted only if a published page references it. This is the rule that makes the shared-attachments-folder problem tractable, and it is why an allowlist alone is insufficient.
 
+If a note opens with a `---` line whose settings block is not closed with `---` (or whose YAML cannot be parsed), the selector refuses to publish it by any rule and reports an error naming the file so private or draft settings cannot be ignored.
+
 The URL-leak note: a file published out of a non-allowlisted folder would otherwise get a URL like `/journal-2024/one-shareable-entry/`, which broadcasts the private folder's existence and name. Requiring an explicit `slug:` in that case forces the maintainer to choose a public path. This is also the first concrete constraint on [Q06 (stable URLs)](/cyberbaser/reference/open-questions/#q06--content-addressability-slugs-hashes-or-title-based-with-redirects), which self-describes as blocking any production deploy: the URL scheme cannot be a pure function of vault path, because vault paths are sometimes secrets.
 
 ### Why this does not violate the single-vault invariant
