@@ -84,7 +84,17 @@ export function createOwnerHandoffStore({ now = Date.now, ttl = 10 * 60 * 1000, 
   const entries = new Map();
   const prune = () => { for (const [id, entry] of entries) if (entry.expires <= now()) entries.delete(id); };
   return {
-    create(value) { prune(); if (entries.size >= maximum) fail('owner-handoff-capacity', 'Handoff inbox is full.'); const id = createId(); entries.set(id, { value, expires: now() + ttl }); return id; },
+    create(value, { authenticated = false } = {}) {
+      prune();
+      if (entries.size >= maximum) {
+        if (!authenticated) fail('owner-handoff-capacity', 'Handoff inbox is full.');
+        const victim = [...entries].find(([, entry]) => !entry.authenticated)?.[0] ?? entries.keys().next().value;
+        if (victim !== undefined) entries.delete(victim);
+      }
+      const id = createId();
+      entries.set(id, { value, expires: now() + ttl, authenticated: authenticated === true });
+      return id;
+    },
     get(id) { prune(); return entries.get(id)?.value ?? null; },
     delete(id) { entries.delete(id); },
   };

@@ -76,6 +76,7 @@ export async function createSiteEditVertical({ pin, target, repoDir, remoteDir, 
   const gitOverrides = { mutateGit: (checkout, args) => gitIn(checkout)(args) };
   const inbox = new Map();
   const queueByReceipt = new Map();
+  const decisions = new Map(); // queueId -> { body, signature }
   const progress = new Map(); // queueId -> what happened after the approval
   const nonces = createNonceBook({ random: randomBytes });
   const approvalNonces = createNonceBook({ random: randomBytes, ttlMs: OWNER_CHALLENGE_TTL_MS, max: maxApprovalChallenges });
@@ -190,7 +191,8 @@ export async function createSiteEditVertical({ pin, target, repoDir, remoteDir, 
           changes: Object.freeze(file.operations.map((op) => Object.freeze({ startByte: op.start, endByte: op.end,
             before: op.expected, after: op.replacement }))) }),
         authAttested, scopedPrincipal, certificateDigest, revokedAfterSubmission: receipt.revokedAfterSubmission,
-        proposalDigest: receipt.proposalDigest, evidenceDigest: receipt.evidenceDigest, status: statusOf(receipt), commit, message });
+        proposalDigest: receipt.proposalDigest, evidenceDigest: receipt.evidenceDigest, status: statusOf(receipt),
+        decision: decisions.get(queueId) ?? null, commit, message });
     } catch { return refuse('unavailable'); }
   }
 
@@ -225,6 +227,7 @@ export async function createSiteEditVertical({ pin, target, repoDir, remoteDir, 
     check(expectedChallenge !== null, 'decision-refused');
     const proof = await verifySiteEditOwnerDecision({ pin, ringView: await ringView(), body, signature, expectedChallenge, receipt, now });
     check(proof.ok, 'decision-refused');
+    decisions.set(queueId, Object.freeze({ body: proof.body, signature }));
     return done({ queueId, action: proof.body.action, decisionDigest: proof.digest, status: statusOf(receipt) });
   });
 

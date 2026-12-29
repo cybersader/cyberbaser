@@ -88,6 +88,7 @@ export function registerV2ApplicationCases(api) {
       } }),
       saveEdit: runtime.saveEdit, lookupJob: async () => null, createJobId: () => 'OA-owner-direct-atomic' });
     const origin = `http://${runtime.config.listen.host}:${runtime.config.listen.port}`;
+    const readerOrigin = `http://${runtime.config.listen.host}:${runtime.config.listen.readerPort}`;
     const request = (url, options = {}) => handler(new Request(`${origin}${url}`, { ...options, headers: { Host: new URL(origin).host, ...options.headers } }));
     const login = await request(`/owner/bootstrap?token=${handler.bootstrapToken}`);
     const cookie = login.headers.get('set-cookie').split(';')[0];
@@ -96,7 +97,7 @@ export function registerV2ApplicationCases(api) {
       { operationId: 'edit-run-2', start: base.indexOf('teh'), end: base.indexOf('teh') + 3, expected: 'teh', replacement: 'the' },
     ];
     const handoff = { source: { path: sourcePath, byteLength: base.length, sha256: createHash('sha256').update(base).digest('hex') }, revision: item.revision, slug: 'docs/multi', operations };
-    const stage = await request('/owner/stage', { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded', Origin: 'http://127.0.0.1:4318' }, body: new URLSearchParams({ changeSet: JSON.stringify(handoff) }).toString() });
+    const stage = await request('/owner/stage', { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded', Origin: readerOrigin }, body: new URLSearchParams({ changeSet: JSON.stringify(handoff) }).toString() });
     expect(stage.status).toBe(303);
     const response = await request(stage.headers.get('location'), { headers: { Cookie: cookie } });
     const html = await response.text(); expect(response.status, html).toBe(200);
@@ -118,7 +119,7 @@ export function registerV2ApplicationCases(api) {
     const after = await gitState(item.checkout);
     const resumed = await runtime.handler.resumeJob({ jobId: 'OA-owner-direct-atomic' });
     expect(resumed.state).toBe('completed'); expect(await gitState(item.checkout)).toEqual(after);
-    const stale = await request('/owner/stage', { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ changeSet: JSON.stringify(handoff) }).toString() });
+    const stale = await request('/owner/stage', { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded', Origin: readerOrigin }, body: new URLSearchParams({ changeSet: JSON.stringify(handoff) }).toString() });
     expect((await request(stale.headers.get('location'), { headers: { Cookie: cookie } })).status).toBe(409);
     await unlink(path.join(runtime.context.storeRoot, 'owner-direct/OA-owner-direct-atomic.json'));
     expect(await expectRejected(runtime.handler.resumeJob({ jobId: 'OA-owner-direct-atomic' }))).toHaveProperty('code', 'artifact-not-found');
@@ -141,6 +142,7 @@ export function registerV2ApplicationCases(api) {
     const handler = createOwnerAlphaHandler({ config: runtime.config, proposalReview: service,
       saveEdit: runtime.saveEdit, lookupJob: async () => null });
     const origin = `http://${runtime.config.listen.host}:${runtime.config.listen.port}`;
+    const readerOrigin = `http://${runtime.config.listen.host}:${runtime.config.listen.readerPort}`;
     const request = (url, cookie) => new Request(`${origin}${url}`, { headers: { Host: new URL(origin).host, ...(cookie ? { Cookie: cookie } : {}) } });
     const signIn = await handler(request(`/owner/bootstrap?token=${handler.bootstrapToken}`));
     expect(signIn.status).toBe(303);

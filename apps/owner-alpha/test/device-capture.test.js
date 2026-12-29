@@ -233,3 +233,13 @@ test('config: an http relay is accepted only on 127.0.0.1 with a port', () => {
     expect(() => relay(bad)).toThrow();
   }
 });
+
+test('fault reproduction: submitCapture builds a valid proposal for a mixed LF/CRLF vault note without splitting a CRLF pair', async () => {
+  const checkout = await vault({ 'mixed.md': 'first\nsecond\r\nthird\r\n' });
+  const config = configFor(checkout, { publication: false });
+  const submitted = [];
+  const { run } = commandsFor({ config, grants: ['propose'], submitted });
+  const receipt = await run('submitCapture', { path: 'mixed.md', text: 'first!\nthird\n' });
+  expect(receipt).toMatchObject({ baseBound: true, deliveryPath: 'mixed.md' });
+  expect(submitted).toHaveLength(1);
+});

@@ -850,10 +850,16 @@ test('actual paired Obsidian plugin certifies editor, signs Approve -> Apply -> 
   await expectRejected(ownerPlugin.decide(review, 'approve', { type: 'click', isTrusted: true }), { reason: 'tap-required' });
   const decision = await ownerPlugin.decide(review, 'approve', tap());
   expect(decision.status).toBe('approved');
-  const saved = await ownerPlugin.apply(decision, tap());
+  // A fresh plugin instance (simulating Obsidian restart) resumes from the server's recorded signed decision.
+  const resumedPlugin = createSiteEditOwner({ pin, request, ring: ringClient, now: () => clock });
+  const resumedApproved = await resumedPlugin.inspect(queueId);
+  expect(resumedApproved.status).toBe('approved');
+  const saved = await resumedPlugin.apply(resumedApproved, tap());
   expect(saved.status).toBe('awaiting-publish-approval');
-  const pubTicket = await ownerPlugin.preparePublish(queueId);
-  const published = await ownerPlugin.publish(pubTicket, tap());
+  const resumedPublish = createSiteEditOwner({ pin, request, ring: ringClient, now: () => clock });
+  expect((await resumedPublish.inspect(queueId)).status).toBe('awaiting-publish-approval');
+  const pubTicket = await resumedPublish.preparePublish(queueId);
+  const published = await resumedPublish.publish(pubTicket, tap());
   expect(published).toMatchObject({ ok: true, status: 'published', editingOpen: true });
   expect(Buffer.from(host.serve('/some-post').body).toString('utf8')).toContain('<p>☕ On Saturday. 😀</p>');
   expect(await status(handle, siteObj, session, receiptId)).toBe('published');

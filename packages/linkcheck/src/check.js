@@ -4,8 +4,8 @@
 // internals and never reads the source vault. It answers one question per link:
 // does something on disk satisfy this href from the page that emitted it?
 
-import { readdirSync, readFileSync, statSync } from 'node:fs';
-import { join, dirname, resolve, relative, sep, extname } from 'node:path';
+import { readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import { join, dirname, resolve, relative, sep, extname, isAbsolute } from 'node:path';
 
 const HREF_RE = /\shref\s*=\s*"([^"]*)"/gi;
 const IMG_RE = /<img\b[^>]*?\ssrc\s*=\s*"([^"]*)"/gi;
@@ -73,31 +73,65 @@ export function normalizeHref(href) {
   }
 }
 
-function isFile(p) {
+function isWithin(root, candidate) {
+  const rel = relative(root, candidate);
+  return rel !== '' && rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
+}
+
+function containedFile(root, rootReal, candidate) {
+  if (!isWithin(root, candidate)) return null;
   try {
-    return statSync(p).isFile();
+    if (!statSync(candidate).isFile()) return null;
+    return isWithin(rootReal, realpathSync(candidate)) ? candidate : null;
   } catch {
-    return false;
+    return null;
   }
 }
 
 // A link resolves if the literal path is a file, or the .html sibling exists, or the
 // path is a directory served by its index.html. Directories without an index do not
-// count: a static host would 404 them.
+// count: a static host would 404 them. Links that climb above siteDir or follow
+// symlinks outside siteDir are always rejected.
 export function resolveLink(siteDir, pageFile, decoded, basePath = '') {
+  if (typeof decoded !== 'string' || decoded.includes('\0') || decoded.includes('\\')) return null;
+  const root = resolve(siteDir);
+  let rootReal;
+  try {
+    rootReal = realpathSync(root);
+  } catch {
+    return null;
+  }
   const isRoot = decoded.startsWith('/');
-  const base = isRoot ? siteDir : dirname(pageFile);
+  let base;
+  let depth;
+  if (isRoot) {
+    base = root;
+    depth = 0;
+  } else {
+    base = resolve(dirname(pageFile));
+    const relBase = relative(root, base);
+    if (relBase === '..' || relBase.startsWith(`..${sep}`) || isAbsolute(relBase)) return null;
+    depth = relBase === '' ? 0 : relBase.split(sep).length;
+  }
   let raw = isRoot ? decoded.slice(1) : decoded;
   // A root-absolute href on a site served from a subpath (GitHub Pages project sites)
   // carries the deploy prefix, which is not part of the output directory.
   if (isRoot && basePath && (raw === basePath || raw.startsWith(`${basePath}/`))) {
     raw = raw.slice(basePath.length).replace(/^\//, '');
   }
+  for (const segment of raw.split('/')) {
+    if (segment === '' || segment === '.') continue;
+    if (segment === '..') {
+      depth -= 1;
+      if (depth < 0) return null;
+    } else {
+      depth += 1;
+    }
+  }
   const target = resolve(base, raw);
-  if (isFile(target)) return target;
-  if (isFile(`${target}.html`)) return `${target}.html`;
-  if (isFile(join(target, 'index.html'))) return join(target, 'index.html');
-  return null;
+  return containedFile(root, rootReal, target)
+    ?? containedFile(root, rootReal, `${target}.html`)
+    ?? containedFile(root, rootReal, join(target, 'index.html'));
 }
 
 export function classify(decoded) {

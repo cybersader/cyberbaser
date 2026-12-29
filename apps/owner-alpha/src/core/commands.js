@@ -199,7 +199,7 @@ export function createOwnerCommands({
     // Anonymous by design: staging only keeps a bounded, expiring draft; it
     // does not read source or authorize an effect.
     async stageOwnerDirect(input) {
-      return { stageId: handoffs.create(validateOwnerHandoff(input?.handoff)) };
+      return { stageId: handoffs.create(validateOwnerHandoff(input?.handoff), { authenticated: input?.authenticated === true }) };
     },
 
     inspectOwnerDirect: command('read', 'owner-handoff-unavailable', async (input, principal) => {

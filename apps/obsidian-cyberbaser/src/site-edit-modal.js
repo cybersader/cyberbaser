@@ -9,9 +9,13 @@ const MESSAGES = Object.freeze({
   'approval-tampered': 'The server response did not match the exact change you reviewed, so nothing was signed.',
   'approval-expired': 'This review timed out. Open it again to continue.',
   'approval-refused': 'The server refused this action. Refresh the inbox and check the latest state.',
+  'apply-worktree-not-clean': 'Your local repository has unsaved changes. Save or clear them, then click Apply to local repository again.',
+  'apply-moved-base': 'The repository has newer commits than this edit was based on, so it cannot be applied automatically.',
+  'apply-wrong-branch': 'Your local repository is on a different branch. Switch back to the site branch, then click Apply to local repository again.',
   'ring-wrong-site': 'This device is paired to a different site and cannot approve edits here.',
   'ring-review-again': 'Your owner key ring changed. Refresh and review the edit again.',
   'ring-unlock-unavailable': 'Unlock your owner key on this device before confirming.',
+  'site-edit-not-found': 'This edit is no longer in the server inbox. If the server restarted, its inbox was cleared and the editor will need to submit the change again.',
   'site-edit-unavailable': 'Public-site editing is not enabled on this server.',
   'site-edit-refused': 'This action was refused by the server.',
 });
@@ -49,8 +53,10 @@ export class SiteEditReviewModal extends Modal {
     element.type = 'button';
     element.addEventListener('click', async (event) => {
       element.disabled = true;
-      try { await run(event); } catch (error) { this.status(siteEditMessage(error), true); }
-      finally { element.disabled = false; }
+      try { await run(event); } catch (error) {
+        if (error?.reason === 'site-edit-not-found') this.showLostEdit();
+        else this.status(siteEditMessage(error), true);
+      } finally { element.disabled = false; }
     });
     return element;
   }
@@ -86,21 +92,13 @@ export class SiteEditReviewModal extends Modal {
     this.button(footer, 'Refresh', () => this.showInbox());
   }
 
-  async showProposal(queueId) {
+  renderReviewSummary(review) {
     const { contentEl } = this;
-    contentEl.empty();
-    this.setTitle?.('Review public edit');
-    const line = this.status('Verifying exact change...');
-    let review;
-    try { review = await this.owner.inspect(queueId); } catch (error) {
-      line.setText(siteEditMessage(error));
-      const back = contentEl.createDiv({ cls: 'cyberbaser-actions' });
-      this.button(back, 'Back to inbox', () => this.showInbox());
-      return;
-    }
-    line.remove();
     if (review.revokedAfterSubmission) {
-      this.status('This editor passkey was revoked after submitting this change. Review carefully before approving.', true);
+      contentEl.createEl('p', {
+        cls: 'cyberbaser-problem',
+        text: 'This editor passkey was revoked after submitting this change. Review carefully before continuing.',
+      });
     }
     const details = contentEl.createEl('dl', { cls: 'cyberbaser-meta-list' });
     details.createEl('dt', { text: 'Public page' });
@@ -118,16 +116,63 @@ export class SiteEditReviewModal extends Modal {
       card.createEl('span', { cls: 'cyberbaser-muted', text: 'Added' });
       card.createEl('pre').createEl('ins', { text: change.after });
     }
+  }
 
+  showLostEdit() {
+    const { contentEl } = this;
+    contentEl.empty();
+    this.setTitle?.('Edit no longer in inbox');
+    this.status(MESSAGES['site-edit-not-found'], true);
+    const back = contentEl.createDiv({ cls: 'cyberbaser-actions' });
+    this.button(back, 'Back to inbox', () => this.showInbox(), true);
+  }
+
+  async showProposal(queueId) {
+    const { contentEl } = this;
+    contentEl.empty();
+    this.setTitle?.('Review public edit');
+    const line = this.status('Verifying exact change...');
+    let review;
+    try { review = await this.owner.inspect(queueId); } catch (error) {
+      if (error?.reason === 'site-edit-not-found') return this.showLostEdit();
+      line.setText(siteEditMessage(error));
+      this.button(contentEl.createDiv({ cls: 'cyberbaser-actions' }), 'Back to inbox', () => this.showInbox());
+      return;
+    }
+    line.remove();
+    if (review.status === 'approved') return this.showApproved(review, review);
+    if (review.status === 'awaiting-publish-approval') return this.showPublishReady(review, { queueId: review.queueId, commit: review.commit, status: review.status });
+    if (review.status === 'saved-not-published') {
+      return this.showPublishReady(
+        review,
+        { queueId: review.queueId, commit: review.commit, status: review.status },
+        'Saved, public site not updated. Your commit was pushed, so you can retry the deployment without pushing again.',
+      );
+    }
+    if (review.status === 'published') return this.showDone(review);
+    this.renderReviewSummary(review);
     const actions = contentEl.createDiv({ cls: 'cyberbaser-actions' });
-    this.button(actions, 'Approve edit', async (tap) => {
-      const decision = await this.owner.decide(review, 'approve', tap);
-      await this.showApproved(review, decision);
-    }, true);
-    this.button(actions, 'Reject edit', async (tap) => {
-      await this.owner.decide(review, 'reject', tap);
-      await this.showInbox('Edit rejected. The public page stays unchanged.');
-    });
+    if (review.status === 'waiting-for-owner') {
+      this.button(actions, 'Approve edit', async (tap) => this.showApproved(review, await this.owner.decide(review, 'approve', tap)), true);
+      this.button(actions, 'Reject edit', async (tap) => {
+        await this.owner.decide(review, 'reject', tap);
+        await this.showInbox('Edit rejected. The public page stays unchanged.');
+      });
+    } else if (review.status === 'rejected') {
+      this.setTitle?.('Rejected public edit');
+      this.status('This edit was rejected. The public page stays unchanged.');
+    } else if (review.status === 'applying' || review.status === 'publishing') {
+      this.setTitle?.('Public edit in progress');
+      this.status(review.status === 'applying'
+        ? 'This edit is being saved to the local repository now. Refresh in a moment to check its status.'
+        : 'This edit is being published now. Refresh in a moment to check its status.');
+      this.button(actions, 'Refresh', () => this.showProposal(queueId), true);
+    } else if (review.status === 'apply-failed') {
+      this.setTitle?.('Could not save edit');
+      this.status(review.message || 'The server could not save this edit to the local repository. Check the local repository before trying again.', true);
+    } else {
+      this.status('This edit is not waiting for your approval right now.');
+    }
     this.button(actions, 'Back to inbox', () => this.showInbox());
   }
 
@@ -136,6 +181,7 @@ export class SiteEditReviewModal extends Modal {
     contentEl.empty();
     this.setTitle?.('Apply approved edit');
     this.status('Decision recorded. Nothing has been saved or published yet.');
+    this.renderReviewSummary(review);
     contentEl.createEl('p', {
       cls: 'cyberbaser-muted',
       text: `Confirm below to save this exact change to ${review.repoPath} as a local commit. Pushing and publishing still require a separate confirmation.`,
@@ -155,12 +201,17 @@ export class SiteEditReviewModal extends Modal {
     const line = this.status(notice ?? 'Preparing publication details...');
     let pubTicket;
     try { pubTicket = await this.owner.preparePublish(review.queueId); } catch (error) {
+      if (error?.reason === 'site-edit-not-found') {
+        this.showLostEdit();
+        return;
+      }
       line.setText(siteEditMessage(error));
       const back = contentEl.createDiv({ cls: 'cyberbaser-actions' });
       this.button(back, 'Back to inbox', () => this.showInbox());
       return;
     }
     if (notice) line.setText(notice); else line.remove();
+    this.renderReviewSummary(review);
     const details = contentEl.createEl('dl', { cls: 'cyberbaser-meta-list' });
     details.createEl('dt', { text: 'Destination repository' });
     details.createEl('dd', { text: pubTicket.target.remote });
