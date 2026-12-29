@@ -73,11 +73,21 @@ export function createAuthHandler({ policy: input, publisherSocket, publisher = 
   const callback = oidc && new URL(policy.provider.redirectUri).pathname;
   check(!oidc || (!['/', '/auth.js', '/auth.css', '/review', '/confirm', '/register', '/login', '/console', '/browser'].includes(callback)
     && policy.origin + callback === policy.provider.redirectUri));
+  const maxAnonymous = 64;
+  const maxProtected = 128;
   const sessions = new Map();
   function discard(key) {
     const entry = sessions.get(key);
     if (entry) clearTimeout(entry.timer);
     sessions.delete(key);
+  }
+  function pruneExpired(at) {
+    for (const [id, entry] of sessions) if (at >= entry.expires) discard(id);
+  }
+  function countPool(anonymous) {
+    let n = 0;
+    for (const entry of sessions.values()) if (entry.anonymous === anonymous) n += 1;
+    return n;
   }
   function reset() {
     for (const key of sessions.keys()) discard(key);
@@ -100,17 +110,33 @@ export function createAuthHandler({ policy: input, publisherSocket, publisher = 
       const key = cookies.get(pre);
       const state = sessions.get(key);
       const active = (s) => s && now() >= s.created && now() < s.expires && (!s.binding || !closed);
-      function save(name, data, actions) {
+      function save(name, data, actions, { anonymous = false, replace = null } = {}) {
         const created = now();
         const expires = data.expires ?? created + 300_000;
-        check(expires > created && sessions.size < 128 && (!data.binding || !closed));
+        check(expires > created && (!data.binding || !closed));
+        pruneExpired(created);
+        if (replace && sessions.get(replace) && !sessions.get(replace).busy) discard(replace);
+        if (anonymous) {
+          if (countPool(true) >= maxAnonymous) {
+            const oldest = [...sessions].find(([, entry]) => entry.anonymous && !entry.busy);
+            check(oldest);
+            discard(oldest[0]);
+          }
+          check(countPool(true) < maxAnonymous);
+        } else check(countPool(false) < maxProtected);
         const id = random();
         const timer = setTimeout(() => discard(id), expires - created);
         timer.unref();
-        const next = { ...data, created, expires, timer, csrf: Object.fromEntries(actions.map((a) => [a, random()])) };
+        const next = { ...data, anonymous, created, expires, timer, csrf: Object.fromEntries(actions.map((a) => [a, random()])) };
         sessions.set(id, next);
         cookie(name, id, Math.ceil((expires - created) / 1000));
         return next;
+      }
+      function promote(entry) {
+        if (!entry.anonymous) return;
+        pruneExpired(now());
+        check(countPool(false) < maxProtected);
+        entry.anonymous = false;
       }
       async function complete(waiting, response) {
         const { privateState, binding } = waiting;
@@ -132,23 +158,24 @@ export function createAuthHandler({ policy: input, publisherSocket, publisher = 
       if (req.method === 'GET') {
         if (route === 'auth.js') return send(200, script, 'text/javascript');
         if (route === 'auth.css') return send(200, css, 'text/css');
-        if (route === 'login' && store) return html(save(pre, {}, ['login', 'signin']), 'login', 'Read server status only.');
+        if (route === 'login' && store) return html(save(pre, {}, ['login', 'signin'], { anonymous: true, replace: key }), 'login', 'Read server status only.');
         if (route === 'browser' && store) {
           const initial = active(state) && state.initial;
           if (initial) discard(key);
           const actions = ['create', 'existing', 'revoke', 'attest', 'prove', 'targets', 'lost'];
           if (initial) actions.push('initial');
-          return html(save(pre, initial ? { initial, expires: state.expires } : {}, actions), 'browser',
+          return html(save(pre, initial ? { initial, expires: state.expires } : {}, actions,
+            initial ? {} : { anonymous: true, replace: key }), 'browser',
             'Only your Site 1 administrator device can allow or revoke read-only browser sign-in.');
         }
         if (route === 'console' && store) {
           const token = cookies.get(session);
           const result = await reads.admit(await store.issueRead(token));
           check(result.ok && result.kind === 'console-read' && result.subject === 'site-1');
-          return html(save(pre, { token }, ['logout']), 'logout', 'Administrator key ring verified. Read-only access.');
+          return html(save(pre, { token }, ['logout'], { replace: key }), 'logout', 'Administrator key ring verified. Read-only access.');
         }
         check(!closed);
-        if (!route) return html(save(pre, {}, ['review']), null, 'Checking the device request.');
+        if (!route) return html(save(pre, {}, ['review'], { anonymous: true, replace: key }), null, 'Checking the device request.');
         // Some browsers withhold the newly rotated Strict cookie throughout
         // the cross-site redirect chain. A clean same-origin navigation can
         // resume the comparison, but never submits the confirmation.
@@ -197,6 +224,7 @@ export function createAuthHandler({ policy: input, publisherSocket, publisher = 
         if (route === 'assertion') return json(await provider.assertion(state.privateState, data.registration));
         if (['create', 'existing', 'initial', 'revoke'].includes(route)) {
           check(!state.browser);
+          promote(state);
           const result = await store.browserOptions(route, state.initial);
           state.browser = result.state;
           return json(result.publicKey);
@@ -208,6 +236,7 @@ export function createAuthHandler({ policy: input, publisherSocket, publisher = 
         }
         if (route === 'targets') {
           check(!state.browser);
+          promote(state);
           const targets = await store.browserTargets();
           state.browser = { mode: 'lost', targets };
           return json(targets);
@@ -224,6 +253,7 @@ export function createAuthHandler({ policy: input, publisherSocket, publisher = 
           return json({ request, comparison, csrf: next.csrf.certify });
         }
         if (route === 'login') {
+          promote(state);
           const result = await store.beginLogin();
           state.login = result.state;
           return json(result.publicKey);

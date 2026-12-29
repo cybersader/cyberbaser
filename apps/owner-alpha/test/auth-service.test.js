@@ -6,7 +6,7 @@ import { startAuthService } from '../src/auth/server.js';
 import { oidcBootstrap } from '../src/auth/oidc-bootstrap.js';
 import { betterAuthPasskey } from '../src/auth/better-auth-passkey.js';
 import { cleanup, device, fixture, nodeId, oidc, origin, passkey, start, token } from './enrollment-fixture.js';
-import { service } from './auth-fixture.js';
+import { authBrowser, service } from './auth-fixture.js';
 
 afterEach(cleanup);
 
@@ -142,4 +142,138 @@ test('auth server refuses a concurrent POST on the same pre-session without kill
   });
   expect(mismatch.status).toBe(403);
   expect(loggedOut).toEqual([]);
+});
+
+test('fault reproduction: unauthenticated GET /login flood cannot lock out other visitors or an already signed-in console administrator', async () => {
+  const f = await fixture({ provider: passkey });
+  const liveSession = token(36);
+  const store = {
+    access: {
+      id: 'passkey-session',
+      accepts: (proof) => proof?.kind === 'passkey-session',
+      admit: (proof) => proof.token === liveSession
+        ? { ok: true, kind: 'console-read', subject: 'site-1', actor: { provider: 'passkey-session' }, digest: 'a'.repeat(64), record: {} }
+        : { ok: false, code: 'refused' },
+    },
+    async issueRead(sessionToken) {
+      return { kind: 'passkey-session', token: sessionToken };
+    },
+  };
+  const app = await service(f, { store });
+  const admin = authBrowser(app.socket, app.publisher);
+  admin.jar.set('__Host-session', liveSession);
+  const visitor = authBrowser(app.socket, app.publisher);
+  for (let i = 0; i < 128; i += 1) {
+    expect((await app.request('login', { noCookies: true })).status).toBe(200);
+  }
+  expect({
+    visitorLogin: (await visitor.request('login')).status,
+    adminConsole: (await admin.request('console')).status,
+  }).toEqual({ visitorLogin: 200, adminConsole: 200 });
+});
+
+test('anonymous GET pool isolates signed-in console, started ceremonies, and enrollments while replacing reloads and capping total memory', async () => {
+  const f = await fixture({ provider: passkey });
+  const liveSession = token(36);
+  const newSession = token(37);
+  const loggedOut = [];
+  const store = {
+    access: {
+      id: 'passkey-session',
+      accepts: (proof) => proof?.kind === 'passkey-session',
+      admit: (proof) => proof.token === liveSession
+        ? { ok: true, kind: 'console-read', subject: 'site-1', actor: { provider: 'passkey-session' }, digest: 'a'.repeat(64), record: {} }
+        : { ok: false, code: 'refused' },
+    },
+    async issueRead(sessionToken) {
+      return { kind: 'passkey-session', token: sessionToken };
+    },
+    async beginLogin() {
+      return { state: { started: true }, publicKey: { challenge: token(38) } };
+    },
+    async login(state) {
+      if (!state?.started) throw new Error('missing login state');
+      return newSession;
+    },
+    async browserTargets() {
+      return [{ credentialIdHash: 'b'.repeat(64), createdAt: new Date(f.clock.at).toISOString() }];
+    },
+    async browserLost(credentialIdHash) {
+      return {
+        request: { kind: 'cyberbaser.console-request.v1', action: 'revoke-lost', binding: { credentialIdHash }, expiresAt: f.clock.at + 300_000 },
+        grant: { digest: null },
+      };
+    },
+    logout(sessionToken) {
+      loggedOut.push(sessionToken);
+    },
+  };
+  const app = await service(f, { store });
+
+  // 1. Reloading in the same browser replaces its own anonymous slot without evicting another unstarted visitor.
+  const waiting = authBrowser(app.socket, app.publisher);
+  expect((await waiting.request('login')).status).toBe(200);
+  const reloader = authBrowser(app.socket, app.publisher);
+  expect((await reloader.request('login')).status).toBe(200);
+  const firstPre = reloader.jar.get('__Host-pre');
+  const firstCsrf = reloader.csrf.login;
+  for (let i = 0; i < 80; i += 1) {
+    expect((await reloader.request('login')).status).toBe(200);
+  }
+  expect(reloader.jar.get('__Host-pre')).not.toBe(firstPre);
+  expect((await reloader.post('login', {}, { cookie: `__Host-pre=${firstPre}`, 'x-csrf-token': firstCsrf })).status).toBe(403);
+  // Waiting visitor's unstarted slot is still intact, and starting login promotes it to protected.
+  expect((await waiting.post('login')).status).toBe(200);
+
+  // 2. Start a browser ceremony, a device enrollment, and open a signed-in /console page.
+  const browserFlow = authBrowser(app.socket, app.publisher);
+  expect((await browserFlow.request('browser')).status).toBe(200);
+  expect((await browserFlow.post('targets')).status).toBe(200);
+
+  const enrollFlow = authBrowser(app.socket, app.publisher);
+  const review = await f.prepare();
+  expect((await enrollFlow.request('')).status).toBe(200);
+  expect((await enrollFlow.post('review', review)).status).toBe(200);
+
+  const admin = authBrowser(app.socket, app.publisher);
+  admin.jar.set('__Host-session', liveSession);
+  expect((await admin.request('console')).status).toBe(200);
+
+  // 3. Fill the 64-slot anonymous pool and verify oldest unstarted anonymous slot is evicted while the next survives.
+  const oldestAnon = authBrowser(app.socket, app.publisher);
+  expect((await oldestAnon.request('login')).status).toBe(200);
+  const secondAnon = authBrowser(app.socket, app.publisher);
+  expect((await secondAnon.request('login')).status).toBe(200);
+  // 2 existing (reloader + oldestAnon + secondAnon = 3); 61 more fill to 64, 62nd evicts reloader, 63rd evicts oldestAnon.
+  for (let i = 0; i < 63; i += 1) {
+    expect((await app.request('login', { noCookies: true })).status).toBe(200);
+  }
+  expect((await oldestAnon.post('login')).status).toBe(403);
+  expect((await secondAnon.post('login')).status).toBe(200);
+
+  // 4. Heavy anonymous GET flood across /, /login, and /browser never evicts any protected state.
+  for (let i = 0; i < 180; i += 1) {
+    const route = i % 3 === 0 ? '' : i % 3 === 1 ? 'login' : 'browser';
+    expect((await app.request(route, { noCookies: true })).status).toBe(200);
+  }
+  expect((await waiting.post('signin', { authentication: {} })).status).toBe(200);
+  expect((await browserFlow.post('lost', { credentialIdHash: 'b'.repeat(64) })).status).toBe(200);
+  expect((await enrollFlow.request('review')).status).toBe(200);
+  expect((await enrollFlow.post('start')).status).toBe(200);
+  // Signed-in admin can reload /console repeatedly (replacing its own slot) and still log out.
+  for (let i = 0; i < 140; i += 1) {
+    expect((await admin.request('console')).status).toBe(200);
+  }
+  expect((await admin.post('logout')).status).toBe(200);
+  expect(loggedOut).toEqual([liveSession]);
+
+  // 5. Protected pool still enforces a hard cap of 128 entries so total memory stays bounded.
+  // Currently protected: browserFlow (certify), enrollFlow (register), secondAnon (login) = 3.
+  // Adding 125 distinct /console pre-sessions reaches 128; the 126th must fail closed with 403.
+  for (let i = 0; i < 125; i += 1) {
+    const res = await app.request('console', { noCookies: true, headers: { cookie: `__Host-session=${liveSession}` } });
+    expect(res.status).toBe(200);
+  }
+  const overCap = await app.request('console', { noCookies: true, headers: { cookie: `__Host-session=${liveSession}` } });
+  expect(overCap.status).toBe(403);
 });
