@@ -43,13 +43,16 @@ function commandEnvironment(overrides = {}) {
   };
 }
 
-async function offlineSeedEnvironment() {
+async function offlineSeedEnvironment({
+  lstat: lstatFn = lstat,
+  realpath: realpathFn = realpath,
+} = {}) {
   try {
-    const metadata = await lstat(PINNED_QUARTZ_SEED_DIR);
+    const metadata = await lstatFn(PINNED_QUARTZ_SEED_DIR);
     if (metadata.isSymbolicLink() || !metadata.isDirectory()) {
       fail('quartz-seed-invalid', 'fixed Quartz seed must be one real directory');
     }
-    if (await realpath(PINNED_QUARTZ_SEED_DIR) !== PINNED_QUARTZ_SEED_DIR) {
+    if (await realpathFn(PINNED_QUARTZ_SEED_DIR) !== PINNED_QUARTZ_SEED_DIR) {
       fail('quartz-seed-invalid', 'fixed Quartz seed must not use symlink aliases');
     }
     return {
@@ -129,7 +132,10 @@ export function suggestionEnvironment(suggestions) {
   };
 }
 
-export async function renderPinnedQuartz({ contentDir, outputDir, workspaceDir, ownerOrigin, suggestions = null, siteConfigPath = null, sourceCheckout = null }) {
+export async function renderPinnedQuartz(
+  { contentDir, outputDir, workspaceDir, ownerOrigin, suggestions = null, siteConfigPath = null, sourceCheckout = null },
+  dependencyOverrides = {},
+) {
   // The vault's own site settings (.cyberbaser/site.yml), when it has one.
   if (sourceCheckout !== null && (typeof sourceCheckout !== 'string' || !path.isAbsolute(sourceCheckout) || path.normalize(sourceCheckout) !== sourceCheckout)) {
     fail('invalid-render-path', 'sourceCheckout must be null or one normalized absolute path');
@@ -143,7 +149,7 @@ export async function renderPinnedQuartz({ contentDir, outputDir, workspaceDir, 
   validatePrivateNetworkHttpOrigin(ownerOrigin, 'ownerOrigin');
   const formEnvironment = suggestionEnvironment(suggestions);
   const quartzDir = path.join(workspace, 'quartz');
-  const seedEnvironment = await offlineSeedEnvironment();
+  const seedEnvironment = await offlineSeedEnvironment(dependencyOverrides);
 
   await mkdir(workspace, { recursive: true });
   const setup = await runFixed(

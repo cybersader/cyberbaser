@@ -19,6 +19,7 @@ import {
   PINNED_QUARTZ_REF,
   PINNED_QUARTZ_RENDERER_DIR,
   PINNED_QUARTZ_REPOSITORY,
+  PINNED_QUARTZ_SEED_DIR,
   renderPinnedQuartz,
 } from '../src/quartz-renderer.js';
 
@@ -418,6 +419,7 @@ describe('pinned Quartz integration', () => {
   test('container rendering fails closed instead of fetching when the immutable seed is absent', async () => {
     const root = await temporary('missing-container-seed');
     const previous = process.env.OWNER_ALPHA_STATE_PROFILE;
+    const probedPaths = [];
     process.env.OWNER_ALPHA_STATE_PROFILE = 'rootless-test-v1';
     try {
       await expectCode(() => renderPinnedQuartz({
@@ -425,7 +427,13 @@ describe('pinned Quartz integration', () => {
         outputDir: path.join(root, 'output'),
         workspaceDir: path.join(root, 'workspace'),
         ownerOrigin: 'http://127.0.0.1:4317',
+      }, {
+        lstat: async (target) => {
+          probedPaths.push(target);
+          throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+        },
       }), 'quartz-seed-missing');
+      expect(probedPaths).toEqual([PINNED_QUARTZ_SEED_DIR]);
     } finally {
       if (previous === undefined) delete process.env.OWNER_ALPHA_STATE_PROFILE;
       else process.env.OWNER_ALPHA_STATE_PROFILE = previous;
