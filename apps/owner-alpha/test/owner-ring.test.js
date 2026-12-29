@@ -284,3 +284,18 @@ test('owner control socket refuses a fifth simultaneous connection with owner-bu
     for (const socket of held) socket.destroy();
   }
 });
+
+test('ring challenge issuance refuses with owner-busy once 64 nonces are live and recovers after expiry', async () => {
+  const f = await fixture();
+  await f.bootstrap();
+  let first;
+  for (let i = 0; i < 64; i += 1) {
+    const issued = await ownerRequest({ socketPath: f.socketPath, op: 'challenge' });
+    first ??= issued;
+  }
+  await expectRejected(ownerRequest({ socketPath: f.socketPath, op: 'challenge' }), { code: 'owner-busy' });
+  f.clock.value = first.expiresAt;
+  const renewed = await ownerRequest({ socketPath: f.socketPath, op: 'challenge' });
+  expect(renewed.publisher).toBe(f.service.ownerKeys.publisher);
+  expect(renewed.nonce).not.toBe(first.nonce);
+});
