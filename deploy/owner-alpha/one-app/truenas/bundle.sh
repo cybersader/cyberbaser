@@ -81,4 +81,9 @@ printf 'source %s\nplatform linux/amd64\nimage %s\nlocal Docker inspect ID %s\np
 mv -T --no-clobber -- "$out" "$destination"
 [[ ! -e $out ]]
 trap - EXIT
+# Each image is about 800 MB. A release built from always-on/release-*/clean
+# prunes the folder that holds that checkout. A failed prune never fails a release.
+archive_root=${destination%/*}
+[[ $repo != */.workspace/always-on/release-*/clean ]] || archive_root=${repo%/release-*/clean}
+bash "$here/prune-images.sh" "$archive_root" || printf 'Old images were not pruned.\n' >&2
 printf '%s\n' "$destination"
