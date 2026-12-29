@@ -7,9 +7,11 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { canonicalPublicPagePath, parsePublicEditQuery } from '../../../packages/signed-intent/src/public-site-editing.js';
-import { editLinkForPage, resolvePublicEditOptions } from '../../../renderers/quartz-cyberbase/components/editLink.ts';
+import { editLinkForPage, resolvePublicEditOptions, resolvePublicEditorOrigin } from '../../../renderers/quartz-cyberbase/components/editLink.ts';
 import { PUBLIC_DEPLOY_CODES, createPublicDeploy } from '../src/publisher/public-deploy/index.js';
-import { LEAK_CODES, checkPublicSnapshot } from '../src/publisher/public-deploy/leak-check.js';
+import {
+  LEAK_CODES, checkPublicSnapshot, isValidPublicEditBasePath, isValidPublicEditorOrigin,
+} from '../src/publisher/public-deploy/leak-check.js';
 import { renderModeEnvironment } from '../src/renderer-slot.js';
 import cloudflare from '../src/publisher/public-deploy/providers/cloudflare-workers-assets.js';
 import { createFakeCloudflare } from './fake-cloudflare.js';
@@ -167,6 +169,68 @@ describe('renderer: public edit link', () => {
     expect(() => renderModeEnvironment('owner', 'http://127.0.0.1:4317', { editorOrigin: ORIGIN, site: 'cyberchief' })).toThrow();
     expect(() => renderModeEnvironment('public', null, { editorOrigin: ORIGIN, site: 'site-1' })).toThrow();
     expect(() => renderModeEnvironment('public', null, { editorOrigin: 'http://edit.cyberchief.example', site: 'cyberchief' })).toThrow();
+  });
+
+  test('fault reproduction: renderModeEnvironment should fail closed on private HTTPS origins, ports, paths and bad basePath', () => {
+    for (const editorOrigin of ['https://127.0.0.1', 'https://localhost', 'https://edit.local', 'https://box.tail1234.ts.net',
+      `${ORIGIN}:8443`, `${ORIGIN}/edit`]) {
+      expect(() => renderModeEnvironment('public', null, { editorOrigin, site: 'cyberchief' })).toThrow();
+    }
+    for (const basePath of ['/../evil', '/a//b', '/a%2Fb']) {
+      expect(() => renderModeEnvironment('public', null, { editorOrigin: ORIGIN, site: 'cyberchief', basePath })).toThrow();
+    }
+  });
+
+  test('editLink.ts, leak-check.js and renderModeEnvironment agree on good and bad editor origins and base paths', () => {
+    const goodOrigins = [
+      'https://edit.cyberchief.example',
+      'https://edit.cybersader.com',
+      'https://a-1.b2.example.org',
+      'https://xn--bcher-kva.example',
+    ];
+    const goodBasePaths = ['/', '/docs', '/docs/', '/notes/caf%C3%A9', '/a%20b', `/${'a'.repeat(511)}/`];
+    const badBasePaths = ['docs', '//', '/docs//', '/../evil', '/./docs', '/a//b', '/a%2Fb', '/a%25b', '/a b',
+      '/notes/café', '/caf%c3%a9', '/%', '/a?b', '/a#b', '/a\\b', `/${'a'.repeat(512)}`, 123];
+
+    for (const editorOrigin of goodOrigins) {
+      expect(resolvePublicEditorOrigin(editorOrigin)).toBe(editorOrigin);
+      expect(isValidPublicEditorOrigin(editorOrigin)).toBe(true);
+      expect(checkPublicSnapshot(snapshotOf({ 'index.html': '<html>Home</html>' }), {
+        publicBaseUrl: 'https://cyberchief.example/',
+        publicEdit: { editorOrigin, site: 'cyberchief' },
+      }).files).toHaveLength(1);
+      expect(renderModeEnvironment('public', null, { editorOrigin, site: 'cyberchief' }).CYBERBASER_PUBLIC_EDIT_ORIGIN).toBe(editorOrigin);
+    }
+    for (const editorOrigin of BAD_ORIGINS) {
+      expect(() => resolvePublicEditorOrigin(editorOrigin)).toThrow();
+      expect(isValidPublicEditorOrigin(editorOrigin)).toBe(false);
+      expect(() => checkPublicSnapshot(snapshotOf({ 'index.html': '<html>Home</html>' }), {
+        publicBaseUrl: 'https://cyberchief.example/',
+        publicEdit: { editorOrigin, site: 'cyberchief' },
+      })).toThrow();
+      expect(() => renderModeEnvironment('public', null, { editorOrigin, site: 'cyberchief' })).toThrow();
+    }
+    for (const basePath of goodBasePaths) {
+      expect(isValidPublicEditBasePath(basePath)).toBe(true);
+      expect(resolvePublicEditOptions({
+        CYBERBASER_PUBLIC_EDIT_ORIGIN: ORIGIN,
+        CYBERBASER_PUBLIC_EDIT_SITE: 'cyberchief',
+        CYBERBASER_PUBLIC_EDIT_BASE_PATH: basePath,
+      }, 'public').basePath).toBe(basePath);
+      expect(renderModeEnvironment('public', null, { editorOrigin: ORIGIN, site: 'cyberchief', basePath }).CYBERBASER_PUBLIC_EDIT_BASE_PATH)
+        .toBe(basePath);
+    }
+    for (const basePath of badBasePaths) {
+      expect(isValidPublicEditBasePath(basePath)).toBe(false);
+      if (typeof basePath === 'string') {
+        expect(() => resolvePublicEditOptions({
+          CYBERBASER_PUBLIC_EDIT_ORIGIN: ORIGIN,
+          CYBERBASER_PUBLIC_EDIT_SITE: 'cyberchief',
+          CYBERBASER_PUBLIC_EDIT_BASE_PATH: basePath,
+        }, 'public')).toThrow();
+      }
+      expect(() => renderModeEnvironment('public', null, { editorOrigin: ORIGIN, site: 'cyberchief', basePath })).toThrow();
+    }
   });
 });
 

@@ -30,7 +30,7 @@
 //   names a public editor: on top of every check above, the editor may appear
 //   only as an exact "Edit this page" anchor for a page in this build.
 import { fail } from '../../errors.js';
-import { parsePublicEditQuery } from '../../../../../packages/signed-intent/src/public-site-editing.js';
+import { canonicalPublicPagePath, parsePublicEditQuery } from '../../../../../packages/signed-intent/src/public-site-editing.js';
 import { PUBLIC_ARTIFACT_LIMITS, freezeSnapshot } from '../../public-artifact.js';
 import { cssUrls, tokenizeHtml, urlsIn } from './markup.js';
 import { fileMetadata } from './metadata.js';
@@ -183,20 +183,47 @@ export function checkPublicFile(relativePath, bytes, policy) {
   else if (CODE.has(ext)) for (const candidate of urlsIn(text)) checkUrl(candidate, policy, relativePath);
 }
 
+/**
+ * Exact public HTTPS origin check for the public editor (no port, path, IP
+ * literal, single-label host, or private-network suffix). Shared with
+ * renderer-slot.js and kept in agreement with editLink.ts by tests.
+ */
+export function isValidPublicEditorOrigin(editorOrigin, { tailnetSuffixes = [] } = {}) {
+  if (typeof editorOrigin !== 'string') return false;
+  let url;
+  try { url = new URL(editorOrigin); } catch { return false; }
+  const host = url.hostname;
+  const labels = host.split('.');
+  return url.protocol === 'https:' && url.origin === editorOrigin && url.port === '' && host.length <= 253
+    && labels.length >= 2 && labels.every((label) => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/u.test(label))
+    && /[a-z]/u.test(labels.at(-1))
+    && ![...DEFAULT_PRIVATE_SUFFIXES, ...tailnetSuffixes]
+      .some((suffix) => `.${host}`.endsWith(`.${suffix.toLowerCase().replace(/^\./u, '')}`));
+}
+
+/**
+ * Canonical rooted base path check for the public editor link. Matches the
+ * basePath rule in editLink.ts (optional single trailing slash; empty string
+ * means no prefix; canonical percent-encoding and 512-byte limit).
+ */
+export function isValidPublicEditBasePath(basePath) {
+  if (typeof basePath !== 'string' || !basePath.startsWith('/')) return false;
+  const base = basePath.replace(/\/$/u, '');
+  if (base === '') return true;
+  if (base === '/') return false;
+  try { return canonicalPublicPagePath(base) === base; } catch { return false; }
+}
+
 // The policy's own editor address, held to the rule the renderer applies
 // (renderers/quartz-cyberbase/components/editLink.ts). A private name here is
 // a refusal: naming an editor never makes an address publishable.
 function publicEditPolicy(policy) {
   const bad = () => fail('leak-invalid-public-edit-link', 'the public editor address or site name is not valid, so nothing was uploaded');
   const { editorOrigin, site } = policy.publicEdit ?? {};
-  let url;
-  try { url = new URL(editorOrigin); } catch { bad(); }
-  const host = url.hostname;
-  const labels = host.split('.');
-  if (typeof editorOrigin !== 'string' || url.protocol !== 'https:' || url.origin !== editorOrigin || url.port !== '' || host.length > 253
-    || labels.length < 2 || !labels.every((label) => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/u.test(label)) || !/[a-z]/u.test(labels.at(-1))
-    || [...DEFAULT_PRIVATE_SUFFIXES, ...(policy.tailnetSuffixes ?? [])].some((suffix) => `.${host}`.endsWith(`.${suffix.toLowerCase().replace(/^\./u, '')}`))
-    || (policy.ownerOrigins ?? []).includes(editorOrigin) || host === new URL(policy.publicBaseUrl).hostname) bad();
+  if (!isValidPublicEditorOrigin(editorOrigin, { tailnetSuffixes: policy.tailnetSuffixes })
+    || (policy.ownerOrigins ?? []).includes(editorOrigin)) bad();
+  const host = new URL(editorOrigin).hostname;
+  if (host === new URL(policy.publicBaseUrl).hostname) bad();
   // The editor's own parser decides which site names exist.
   try { parsePublicEditQuery(new URLSearchParams({ site, pagePath: '/' }).toString()); } catch { bad(); }
   return { editorOrigin, site, host };
