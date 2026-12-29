@@ -423,7 +423,7 @@ describe('pre-apply publication effects', () => {
       baseBytes: fixture.before,
       candidateBytes: fixture.candidate,
       operation: fixture.operation,
-      trustPolicy: trustPolicy(),
+      trustPolicy: { ...trustPolicy(), frontmatterAllowlist: ['slug', 'publish'] },
       targetPage: 'pub/Page.html',
       renderer: () => { throw new Error('publication refusal must come before rendering'); },
     };
