@@ -366,6 +366,35 @@ describe('suggestions rehearsal fixture (hermetic)', () => {
       expect(() => prepareCommand({ env: { [PREPARE_WRAPPER_ENV]: bad }, script })).toThrow('without a shell');
     }
   });
+
+  test('prepare script installs every lockfile-backed internal package imported by the two apps in check.sh order', async () => {
+    const prepare = await readFile(path.join(PROJECT_ROOT, 'apps/owner-alpha/bin/suggestions-rehearsal-prepare.sh'), 'utf8');
+    const check = await readFile(path.join(PROJECT_ROOT, 'scripts/check.sh'), 'utf8');
+    const needed = new Set();
+    const queue = ['apps/owner-alpha', 'apps/account-free-intake'];
+    while (queue.length > 0) {
+      const dir = queue.shift();
+      const manifest = JSON.parse(await readFile(path.join(PROJECT_ROOT, dir, 'package.json'), 'utf8'));
+      for (const spec of Object.values(manifest.dependencies ?? {})) {
+        if (typeof spec !== 'string' || !spec.startsWith('file:')) continue;
+        const target = path.relative(PROJECT_ROOT, path.resolve(PROJECT_ROOT, dir, spec.slice('file:'.length)));
+        if (!needed.has(target)) {
+          needed.add(target);
+          queue.push(target);
+        }
+      }
+    }
+    const lockfileBacked = [];
+    for (const dir of needed) {
+      if (await exists(path.join(PROJECT_ROOT, dir, 'bun.lock'))) lockfileBacked.push(dir);
+    }
+    const checkOrder = [...check.matchAll(/\b(?:packages|apps)\/[a-z0-9-]+\b/gu)].map((match) => match[0]);
+    const expected = [...lockfileBacked, 'apps/account-free-intake', 'apps/owner-alpha']
+      .sort((a, b) => checkOrder.indexOf(a) - checkOrder.indexOf(b));
+    const prepared = [...prepare.matchAll(/\b(?:packages|apps)\/[a-z0-9-]+\b/gu)].map((match) => match[0]);
+    expect(prepared).toEqual(expected);
+    expect(prepare).toContain('--frozen-lockfile --ignore-scripts');
+  });
 });
 
 const realTest = process.env.SUGGESTIONS_REHEARSAL_REAL_QUARTZ === '1' ? test : test.skip;
