@@ -296,7 +296,7 @@ export async function createSiteEditPasskeyProvider({ pin: input, directory, ses
   async function begin({ preSessionId }) {
     const pre = mac('pre', preSessionId);
     const view = await ring();
-    check(db.query('SELECT COUNT(*) AS n FROM challenges').get().n < 128);
+    check(db.query('SELECT COUNT(*) AS n FROM challenges WHERE pre!=?').get(pre).n < 128);
     // Use only the plugin's option generator. Never expose its cookie, public
     // handlers or signup. Our verifier consumes the challenge in the same
     // transaction as the counter and session, including zero-counter devices.
@@ -305,6 +305,10 @@ export async function createSiteEditPasskeyProvider({ pin: input, directory, ses
     check(publicKey.rpId === rpId && publicKey.userVerification === 'required' && fromB64url(publicKey.challenge, 32));
     db.query('INSERT OR REPLACE INTO challenges VALUES(?,?,?,?)').run(pre, publicKey.challenge, view.head.hash, clock() + 60_000);
     return { ok: true, publicKey: { challenge: publicKey.challenge, rpId, userVerification: 'required' } };
+  }
+  function dropChallenge({ preSessionId }) {
+    db.query('DELETE FROM challenges WHERE pre=?').run(mac('pre', preSessionId));
+    return { ok: true };
   }
   async function finish({ preSessionId, authentication, previousSessionId }) {
     const state = db.query('DELETE FROM challenges WHERE pre=? RETURNING *').get(mac('pre', preSessionId));
@@ -400,7 +404,7 @@ export async function createSiteEditPasskeyProvider({ pin: input, directory, ses
     return { ok: true, revoked: true, certificateDigest: digest };
   }
   const admit = serial(signDispatcherRequest);
-  const provider = Object.freeze({ providerId, pin, siteAuthPublicKey, begin: serial(begin, false), finish: serial(finish),
+  const provider = Object.freeze({ providerId, pin, siteAuthPublicKey, begin: serial(begin, false), dropChallenge: serial(dropChallenge), finish: serial(finish),
     admit, signDispatcherRequest: admit, consumeNonce: serial(consumeNonce), revoke: serial(revoke), logout: serial(logout),
     beginCertification: serial(beginCertification), finishCertification: serial(finishCertification),
     inspectPendingCertification: serial(inspectPendingCertification), deliverCertification: serial(deliverCertification),

@@ -70,16 +70,18 @@ async function readBody(req, length) {
 // A real peer keeps at most eight. The shared Unix peer relies on the proxy's
 // limit_req per address, so it gets a larger pool of logins nobody has started.
 // A started login goes only when that peer has no unstarted slot left.
-function makeRoom(pre, peer) {
+function makeRoom(pre, peer, drop) {
   const own = [...pre].filter(([, entry]) => entry.peer === peer);
   const unstarted = own.filter(([, entry]) => !entry.started);
   const unix = peer === 'unix';
   const full = unix ? unstarted.length >= maxUnixUnstarted : own.length >= maxPeerPre;
+  let dropped;
   if (full || pre.size >= maxPre) {
     const oldest = unstarted[0] ?? (unix || full ? own[0] : undefined);
-    if (oldest) pre.delete(oldest[0]);
+    if (oldest) dropped = drop(oldest[0]);
   }
   check(pre.size < maxPre);
+  return dropped;
 }
 
 /** peerKey(req) may name the peer from trusted socket metadata, for example a
@@ -122,14 +124,22 @@ export function createSiteEditIngress({ registry, providersBySite, dispatchersBy
       const peer = peerKey(req);
       check(typeof peer === 'string' && peer.length > 0 && peer.length <= 256);
       const at = now();
-      for (const [id, entry] of pre) if (entry.expires <= at) pre.delete(id);
+      const dropPre = (id) => {
+        const entry = pre.get(id);
+        if (!entry) return;
+        pre.delete(id);
+        if (entry.challenged) return provider.dropChallenge?.({ preSessionId: id });
+      };
+      const dropped = [];
+      for (const [id, entry] of pre) if (entry.expires <= at) dropped.push(dropPre(id));
       if (req.method === 'GET') {
         check(query);
         // A reload replaces this visitor's own slot instead of taking another.
-        if (pre.get(preSessionId)?.peer === peer) pre.delete(preSessionId);
-        makeRoom(pre, peer);
+        if (pre.get(preSessionId)?.peer === peer) dropped.push(dropPre(preSessionId));
+        dropped.push(makeRoom(pre, peer, dropPre));
         const id = randomBytes(32).toString('base64url');
-        pre.set(id, { expires: at + 300_000, peer, started: false });
+        pre.set(id, { expires: at + 300_000, peer, started: false, challenged: false });
+        await Promise.all(dropped);
         issue(preCookie, id);
         // Only the pinned site, its host and the canonical path enter markup,
         // never the raw query, credentials or session identifiers.
@@ -144,13 +154,20 @@ export function createSiteEditIngress({ registry, providersBySite, dispatchersBy
       check(supplied && timingSafeEqual(supplied, fromB64url(csrf(login ? preSessionId : sessionId, route), 32)));
       const body = await readBody(req, headers.get('content-length'));
       if (login) {
-        check(pre.get(preSessionId)?.expires > now());
+        if (dropped.length) await Promise.all(dropped);
+        const entry = pre.get(preSessionId);
+        check(entry?.expires > now());
         if (route === '/auth/login/start') {
           check(exact(body, []));
+          entry.challenged = true;
           const result = await provider.begin({ preSessionId });
-          const entry = pre.get(preSessionId);
-          check(result.ok && entry?.expires > now());
-          entry.started = true;
+          const current = pre.get(preSessionId);
+          if (!result.ok || current !== entry || !(current.expires > now())) {
+            if (current === entry && !(current.expires > now())) pre.delete(preSessionId);
+            await provider.dropChallenge?.({ preSessionId });
+            check(false);
+          }
+          current.started = true;
           return json({ publicKey: result.publicKey });
         }
         check(exact(body, ['authentication']) && pre.delete(preSessionId));

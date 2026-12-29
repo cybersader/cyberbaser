@@ -719,3 +719,103 @@ test('end-to-end Wave 1 vertical slice wires ingress, passkey provider, real dis
   expect((await verifySiteEditOwnerApply({ pin: a.pin, ringView: a.view, body: applyBody, signature: applySig,
     expectedChallenge: applyChallenge, receipt, decisionBody, now: a.at })).ok).toBe(true);
 });
+
+test('fault reproduction: a single peer restarting login cannot exhaust the shared challenge cap and lock out other peers', async () => {
+  const f = await certify(await fixture(pins[0]));
+  const app = ingress([f]);
+  const attacker = { remoteAddress: '10.0.0.5' };
+  const victim = { remoteAddress: '10.0.0.6' };
+  let pre = await getShell(app.handle, f.pin, attacker);
+  for (let i = 0; i < 128; i += 1) {
+    const started = await http(app.handle, f.pin, loginStart, { cookie: pre.cookie, csrf: pre.csrf[loginStart], ...attacker });
+    expect(started.status).toBe(200);
+    pre = await getShell(app.handle, f.pin, { cookie: pre.cookie, ...attacker });
+  }
+  const cleanPre = await getShell(app.handle, f.pin, victim);
+  const victimStart = await http(app.handle, f.pin, loginStart, { cookie: cleanPre.cookie, csrf: cleanPre.csrf[loginStart], ...victim });
+  expect(victimStart.status).toBe(200);
+});
+
+test('dropping a pre-session by eviction, expiry, or during an in-flight begin clears its challenge row', async () => {
+  // 1. Eviction: a peer opening fresh started logins without reloading evicts its own slots and clears their challenges.
+  const f1 = await certify(await fixture(pins[0]));
+  const app1 = ingress([f1]);
+  const attacker = { remoteAddress: '10.0.0.5' };
+  const victim = { remoteAddress: '10.0.0.6' };
+  for (let i = 0; i < 140; i += 1) {
+    const pre = await getShell(app1.handle, f1.pin, attacker);
+    const started = await http(app1.handle, f1.pin, loginStart, { cookie: pre.cookie, csrf: pre.csrf[loginStart], ...attacker });
+    expect(started.status).toBe(200);
+  }
+  const victimPre = await getShell(app1.handle, f1.pin, victim);
+  const victimStart = await http(app1.handle, f1.pin, loginStart, { cookie: victimPre.cookie, csrf: victimPre.csrf[loginStart], ...victim });
+  expect(victimStart.status).toBe(200);
+  f1.provider.close();
+
+  // 2. Expiry: when a started pre-session expires, ingress explicitly drops its challenge on the next request.
+  const f2 = await certify(await fixture(pins[0]));
+  const dropped = [];
+  const spyProvider = Object.freeze({
+    ...f2.provider,
+    dropChallenge(input) {
+      dropped.push(input.preSessionId);
+      return f2.provider.dropChallenge(input);
+    },
+  });
+  const app2 = ingress([f2]);
+  const handle2 = createSiteEditIngress({
+    registry,
+    providersBySite: new Map([[f2.pin.site, spyProvider]]),
+    dispatchersBySite: app2.dispatchersBySite,
+    now: () => f2.at,
+  });
+  const expiring = await getShell(handle2, f2.pin, attacker);
+  expect((await http(handle2, f2.pin, loginStart, { cookie: expiring.cookie, csrf: expiring.csrf[loginStart], ...attacker })).status).toBe(200);
+  f2.at += 300_000;
+  await getShell(handle2, f2.pin, victim);
+  expect(dropped).toEqual([expiring.cookie.split('=')[1]]);
+  f2.provider.close();
+
+  // 3. In-flight begin race: a begin that completes after its pre-session was dropped leaves no challenge row behind.
+  const f3 = await certify(await fixture(pins[0]));
+  let gate = null;
+  let held = null;
+  const racedProvider = Object.freeze({
+    ...f3.provider,
+    async begin(input) {
+      if (gate) {
+        const wait = gate;
+        gate = null;
+        held.resolve();
+        await wait.promise;
+      }
+      return f3.provider.begin(input);
+    },
+  });
+  const app3 = ingress([f3]);
+  const handle3 = createSiteEditIngress({
+    registry,
+    providersBySite: new Map([[f3.pin.site, racedProvider]]),
+    dispatchersBySite: app3.dispatchersBySite,
+    now: () => f3.at,
+  });
+  for (let i = 0; i < 127; i += 1) {
+    const peer = { remoteAddress: `10.0.1.${i}` };
+    const pre = await getShell(handle3, f3.pin, peer);
+    expect((await http(handle3, f3.pin, loginStart, { cookie: pre.cookie, csrf: pre.csrf[loginStart], ...peer })).status).toBe(200);
+  }
+  const racer = { remoteAddress: '10.0.2.1' };
+  const initialPre = await getShell(handle3, f3.pin, racer);
+  const release = Promise.withResolvers();
+  gate = release;
+  held = Promise.withResolvers();
+  const inFlight = http(handle3, f3.pin, loginStart, { cookie: initialPre.cookie, csrf: initialPre.csrf[loginStart], ...racer });
+  await held.promise;
+  // Drop the pre-session by reloading BEFORE provider.begin even writes the challenge row.
+  const reloadedPre = await getShell(handle3, f3.pin, { cookie: initialPre.cookie, ...racer });
+  release.resolve();
+  expect((await inFlight).status).toBe(403);
+  // All 127 other challenges remain live; slot 128 must still be free for the reloaded pre-session.
+  const afterRace = await http(handle3, f3.pin, loginStart, { cookie: reloadedPre.cookie, csrf: reloadedPre.csrf[loginStart], ...racer });
+  expect(afterRace.status).toBe(200);
+});
