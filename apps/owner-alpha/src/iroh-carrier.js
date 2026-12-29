@@ -44,7 +44,7 @@ export const IROH_COMMANDS = Object.freeze(['submitProposal', 'submitCapture', '
   // Manage server, site 1 only (sites/admin-console.js).
   'readServerAdmin', 'readAdminChallenge', 'submitAdminRequest', 'readPublicSealKey', 'readPublicRedeployChallenge',
   // Public-site editing owner review, apply and publish (site-edit/vertical-flow.js).
-  'listSiteEditInbox', 'inspectSiteEditProposal', 'recordSiteEditDecision', 'applySiteEditProposal', 'prepareSiteEditPublication', 'publishSiteEditCommit']);
+  'listSiteEditInbox', 'inspectSiteEditProposal', 'readSiteEditChallenge', 'recordSiteEditDecision', 'applySiteEditProposal', 'prepareSiteEditPublication', 'publishSiteEditCommit']);
 // After a request verified, a command's own refusal may name one of these
 // fixed reasons so the device can say something useful. Signature, key, grant
 // and binding failures stay the single generic refusal.

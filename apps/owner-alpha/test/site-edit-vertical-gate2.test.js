@@ -24,7 +24,9 @@ import cloudflare from '../src/publisher/public-deploy/providers/cloudflare-work
 import { removeTree } from '../src/safe-remove.js';
 import { createSiteEditDispatcher } from '../src/site-edit/dispatcher.js';
 import { buildSiteEditIndex } from '../src/site-edit/index-store.js';
-import { SAVED_NOT_PUBLISHED, createSiteEditVertical } from '../src/site-edit/vertical-flow.js';
+import {
+  MAX_APPROVAL_CHALLENGES, OWNER_CHALLENGE_TTL_MS, SAVED_NOT_PUBLISHED, createSiteEditVertical,
+} from '../src/site-edit/vertical-flow.js';
 import { expectRejected } from './async-assert.js';
 import { b64, device, ec, entry, key, kit, other, passkey, start } from './enrollment-fixture.js';
 import { createFakeCloudflare } from './fake-cloudflare.js';
@@ -270,15 +272,39 @@ async function ownerBody(f, queueId, extra) {
     proposalDigest: seen.proposalDigest, evidenceDigest: seen.evidenceDigest, challenge: random(),
     issuedAt: f.at, deadline: f.at + 60_000, ...extra };
 }
-async function decide(f, queueId, action = 'approve') {
-  const body = await ownerBody(f, queueId, { action });
-  const signature = await wire.signSiteEditDecision(device.cryptoKey, body);
-  const result = await f.vertical.recordOwnerDecision({ queueId, body, signature, expectedChallenge: body.challenge, now: f.at });
-  return { body, result };
+async function signedDecision(f, queueId, action = 'approve', patch = {}, { requestChallenge = true } = {}) {
+  let challenge = patch.challenge;
+  if (challenge === undefined) {
+    if (requestChallenge) {
+      const issued = await f.vertical.issueChallenge({ queueId, act: 'decision', now: f.at });
+      if (!issued.ok) return { body: null, issued };
+      challenge = issued.challenge;
+    } else {
+      challenge = random();
+    }
+  }
+  const body = await ownerBody(f, queueId, { action, challenge, ...patch });
+  return { queueId, body, signature: await wire.signSiteEditDecision(device.cryptoKey, body), now: f.at };
 }
-async function signedApply(f, queueId, decisionBody, patch = {}) {
-  const body = await ownerBody(f, queueId, { action: 'apply', decisionDigest: await wire.siteEditDecisionDigest(decisionBody), ...patch });
-  return { queueId, body, decisionBody, signature: await wire.signSiteEditApply(device.cryptoKey, body), expectedChallenge: body.challenge, now: f.at };
+async function decide(f, queueId, action = 'approve') {
+  const signed = await signedDecision(f, queueId, action);
+  if (signed.body === null) return { body: null, result: signed.issued };
+  const result = await f.vertical.recordOwnerDecision(signed);
+  return { body: signed.body, result };
+}
+async function signedApply(f, queueId, decisionBody, patch = {}, { requestChallenge = true } = {}) {
+  let challenge = patch.challenge;
+  if (challenge === undefined) {
+    if (requestChallenge) {
+      const issued = await f.vertical.issueChallenge({ queueId, act: 'apply', now: f.at });
+      challenge = issued.ok ? issued.challenge : random();
+    } else {
+      challenge = random();
+    }
+  }
+  const body = await ownerBody(f, queueId, { action: 'apply', decisionDigest: await wire.siteEditDecisionDigest(decisionBody),
+    challenge, ...patch });
+  return { queueId, body, decisionBody, signature: await wire.signSiteEditApply(device.cryptoKey, body), now: f.at };
 }
 const apply = async (f, queueId, decisionBody) => f.vertical.applyApprovedProposal(await signedApply(f, queueId, decisionBody));
 const signIntent = (intent, { privateKey } = device) => b64(sign(null,
@@ -331,14 +357,20 @@ test('one edit needs a separate Approve, Apply and Publish before the exact page
   expect((await decide(f, queueId, 'reject')).result.ok).toBe(false);
   expect((await vertical.preparePublication({ queueId, keyId: device.keyId, now: f.at })).ok).toBe(false);
 
-  // Apply needs its own challenge, a ring signature and the exact revision.
-  const good = await signedApply(f, queueId, decisionBody);
-  for (const bad of [await signedApply(f, queueId, decisionBody, { challenge: decisionBody.challenge }),
-    await signedApply(f, queueId, decisionBody, { proposalDigest: 'a'.repeat(64) }), { ...good, expectedChallenge: random() },
-    { ...good, signature: await wire.signSiteEditApply(other.cryptoKey, good.body) }]) {
+  // Apply needs its own server-issued challenge, a ring signature and the exact revision.
+  for (const bad of [
+    await signedApply(f, queueId, decisionBody, { challenge: decisionBody.challenge }),
+    await signedApply(f, queueId, decisionBody, { proposalDigest: 'a'.repeat(64) }),
+    await signedApply(f, queueId, decisionBody, {}, { requestChallenge: false }),
+    await (async () => {
+      const issued = await signedApply(f, queueId, decisionBody);
+      return { ...issued, signature: await wire.signSiteEditApply(other.cryptoKey, issued.body) };
+    })(),
+  ]) {
     expect((await vertical.applyApprovedProposal(bad)).ok).toBe(false);
   }
   expect(f.world()).toEqual(initial);
+  const good = await signedApply(f, queueId, decisionBody);
   const saved = await vertical.applyApprovedProposal(good);
   expect(saved).toMatchObject({ ok: true, status: 'awaiting-publish-approval', baseCommit: f.first });
   const { commit } = saved;
@@ -550,7 +582,7 @@ test('a remote that moves after Apply refuses Publish without a push or deployme
   expect((await f.vertical.inspectProposal(queueId)).status).toBe('awaiting-publish-approval');
 });
 
-test('unsaved local work refuses Apply without spending it, and a failed index rebuild only closes editing', async () => {
+test('unsaved local work refuses Apply without spending the approval, spends the challenge, and a failed index rebuild only closes editing', async () => {
   const { f, handle, session } = await editor();
   const { queueId } = await submit(handle, f, session);
   const { body } = await decide(f, queueId);
@@ -561,7 +593,8 @@ test('unsaved local work refuses Apply without spending it, and a failed index r
   expect(await f.vertical.applyApprovedProposal(signed)).toEqual({ ok: false, code: 'worktree-not-clean' });
   expect(f.world()).toEqual(initial);
   unlinkSync(draft);
-  expect((await f.vertical.applyApprovedProposal(signed)).ok).toBe(true);
+  expect(await f.vertical.applyApprovedProposal(signed)).toEqual({ ok: false, code: 'apply-refused' });
+  expect((await apply(f, queueId, body)).ok).toBe(true);
   f.indexBroken = true;
   expect(await publish(f, queueId)).toMatchObject({ ok: true, status: 'published', editingOpen: false });
   expect(f.page()).toContain('On Saturday.');
@@ -704,6 +737,7 @@ test('actual paired Obsidian plugin certifies editor, signs Approve -> Apply -> 
     }
     if (command === 'listSiteEditInbox') return vertical.listInbox();
     if (command === 'inspectSiteEditProposal') return vertical.inspectProposal(input.queueId);
+    if (command === 'readSiteEditChallenge') return vertical.issueChallenge({ ...input, now: clock });
     if (command === 'recordSiteEditDecision') return vertical.recordOwnerDecision({ ...input, now: clock });
     if (command === 'applySiteEditProposal') return vertical.applyApprovedProposal({ ...input, now: clock });
     if (command === 'prepareSiteEditPublication') return vertical.preparePublication({ ...input, now: clock });
@@ -829,4 +863,264 @@ test('actual paired Obsidian plugin certifies editor, signs Approve -> Apply -> 
   expect((await vertical.dispatcher.registerRevocation({ ...revoked, now: clock })).ok).toBe(true);
   expect((await provider.revoke(revoked)).ok).toBe(true);
   expect((await open(handle, siteObj, session)).status).toBe(403);
+});
+
+test('approval challenges: caller-invented challenge and caller-supplied expectedChallenge are refused', async () => {
+  const { f, handle, session } = await editor();
+  const { queueId } = await submit(handle, f, session);
+  // No server challenge issued: caller-invented challenge fails with or without expectedChallenge.
+  const inventedDecision = await signedDecision(f, queueId, 'approve', {}, { requestChallenge: false });
+  expect(await f.vertical.recordOwnerDecision(inventedDecision)).toEqual({ ok: false, code: 'decision-refused' });
+  expect(await f.vertical.recordOwnerDecision({ ...inventedDecision, expectedChallenge: inventedDecision.body.challenge }))
+    .toEqual({ ok: false, code: 'decision-refused' });
+  // Even when a server challenge IS issued, passing expectedChallenge is refused and never overrides it.
+  const issuedDecision = await f.vertical.issueChallenge({ queueId, act: 'decision', now: f.at });
+  expect(issuedDecision.ok).toBe(true);
+  const validDecision = await signedDecision(f, queueId, 'approve', { challenge: issuedDecision.challenge }, { requestChallenge: false });
+  expect(await f.vertical.recordOwnerDecision({ ...validDecision, expectedChallenge: issuedDecision.challenge }))
+    .toEqual({ ok: false, code: 'decision-refused' });
+  // Now decide legitimately, then repeat both checks for Apply.
+  const { body: decisionBody, result: approved } = await decide(f, queueId);
+  expect(approved.ok).toBe(true);
+  const inventedApply = await signedApply(f, queueId, decisionBody, {}, { requestChallenge: false });
+  expect(await f.vertical.applyApprovedProposal(inventedApply)).toEqual({ ok: false, code: 'apply-refused' });
+  expect(await f.vertical.applyApprovedProposal({ ...inventedApply, expectedChallenge: inventedApply.body.challenge }))
+    .toEqual({ ok: false, code: 'apply-refused' });
+});
+
+test('approval challenges: reuse after refusal or success is rejected', async () => {
+  const { f, handle, session } = await editor();
+  const { queueId } = await submit(handle, f, session);
+  const issued = await f.vertical.issueChallenge({ queueId, act: 'decision', now: f.at });
+  expect(issued.ok).toBe(true);
+  const valid = await signedDecision(f, queueId, 'approve', { challenge: issued.challenge }, { requestChallenge: false });
+  // A refused attempt (wrong signer) spends the challenge; retrying the valid signature with the same challenge fails.
+  const forged = { ...valid, signature: await wire.signSiteEditDecision(other.cryptoKey, valid.body) };
+  expect(await f.vertical.recordOwnerDecision(forged)).toEqual({ ok: false, code: 'decision-refused' });
+  expect(await f.vertical.recordOwnerDecision(valid)).toEqual({ ok: false, code: 'decision-refused' });
+  // A fresh server challenge succeeds once, then replaying it is refused.
+  const fresh = await signedDecision(f, queueId, 'approve');
+  expect((await f.vertical.recordOwnerDecision(fresh)).ok).toBe(true);
+  expect(await f.vertical.recordOwnerDecision(fresh)).toEqual({ ok: false, code: 'decision-refused' });
+
+  // Same for Apply: bad signature spends the challenge, fresh succeeds once, replay is refused.
+  const applyIssued = await f.vertical.issueChallenge({ queueId, act: 'apply', now: f.at });
+  expect(applyIssued.ok).toBe(true);
+  const validApply = await signedApply(f, queueId, fresh.body, { challenge: applyIssued.challenge }, { requestChallenge: false });
+  const forgedApply = { ...validApply, signature: await wire.signSiteEditApply(other.cryptoKey, validApply.body) };
+  expect(await f.vertical.applyApprovedProposal(forgedApply)).toEqual({ ok: false, code: 'apply-refused' });
+  expect(await f.vertical.applyApprovedProposal(validApply)).toEqual({ ok: false, code: 'apply-refused' });
+  const freshApply = await signedApply(f, queueId, fresh.body);
+  expect((await f.vertical.applyApprovedProposal(freshApply)).ok).toBe(true);
+  expect(await f.vertical.applyApprovedProposal(freshApply)).toEqual({ ok: false, code: 'apply-refused' });
+});
+
+test('approval challenges: decision and apply challenges never cross acts', async () => {
+  const { f, handle, session } = await editor();
+  const { queueId } = await submit(handle, f, session);
+  expect(await f.vertical.issueChallenge({ queueId, act: 'apply', now: f.at })).toEqual({ ok: false, code: 'challenge-refused' });
+  expect(await f.vertical.issueChallenge({ queueId, act: 'publish', now: f.at })).toEqual({ ok: false, code: 'challenge-refused' });
+  const { body: decisionBody, result } = await decide(f, queueId);
+  expect(result.ok).toBe(true);
+  expect(await f.vertical.issueChallenge({ queueId, act: 'decision', now: f.at })).toEqual({ ok: false, code: 'challenge-refused' });
+
+  // Using the decision challenge for apply is refused both before and after an apply challenge is issued.
+  const usingDecisionChallenge = await signedApply(f, queueId, decisionBody, { challenge: decisionBody.challenge }, { requestChallenge: false });
+  expect(await f.vertical.applyApprovedProposal(usingDecisionChallenge)).toEqual({ ok: false, code: 'apply-refused' });
+  expect((await f.vertical.issueChallenge({ queueId, act: 'apply', now: f.at })).ok).toBe(true);
+  expect(await f.vertical.applyApprovedProposal(usingDecisionChallenge)).toEqual({ ok: false, code: 'apply-refused' });
+
+  // Issuing an apply challenge on Q1 cannot be used to decide another waiting proposal Q2,
+  // and a decision challenge on Q2 cannot be used to apply Q1.
+  const second = await submit(handle, f, session, 'Friday', 'Sunday');
+  const applyChallenge = await f.vertical.issueChallenge({ queueId, act: 'apply', now: f.at });
+  const decisionChallenge = await f.vertical.issueChallenge({ queueId: second.queueId, act: 'decision', now: f.at });
+  expect(applyChallenge.ok && decisionChallenge.ok).toBe(true);
+  const crossActDecision = await signedDecision(f, second.queueId, 'approve', { challenge: applyChallenge.challenge }, { requestChallenge: false });
+  expect(await f.vertical.recordOwnerDecision(crossActDecision)).toEqual({ ok: false, code: 'decision-refused' });
+  const crossActApply = await signedApply(f, queueId, decisionBody, { challenge: decisionChallenge.challenge }, { requestChallenge: false });
+  expect(await f.vertical.applyApprovedProposal(crossActApply)).toEqual({ ok: false, code: 'apply-refused' });
+});
+
+test('approval challenges: one proposal challenge never works for another proposal', async () => {
+  const { f, handle, session } = await editor();
+  const first = await submit(handle, f, session, 'Friday', 'Saturday');
+  const second = await submit(handle, f, session, 'Friday', 'Sunday');
+  const c1 = await f.vertical.issueChallenge({ queueId: first.queueId, act: 'decision', now: f.at });
+  expect(c1.ok).toBe(true);
+  const stolenForSecond = await signedDecision(f, second.queueId, 'approve', { challenge: c1.challenge }, { requestChallenge: false });
+  expect(await f.vertical.recordOwnerDecision(stolenForSecond)).toEqual({ ok: false, code: 'decision-refused' });
+  // Even when the second proposal has its own live challenge, the first proposal's challenge is refused for it.
+  const c2 = await f.vertical.issueChallenge({ queueId: second.queueId, act: 'decision', now: f.at });
+  expect(c2.ok && c2.challenge !== c1.challenge).toBe(true);
+  expect(await f.vertical.recordOwnerDecision(stolenForSecond)).toEqual({ ok: false, code: 'decision-refused' });
+
+  // Even when both proposals are approved and first has an apply challenge, second cannot use it.
+  const d1 = await decide(f, first.queueId);
+  const d2 = await decide(f, second.queueId);
+  expect(d1.result.ok && d2.result.ok).toBe(true);
+  const a1 = await f.vertical.issueChallenge({ queueId: first.queueId, act: 'apply', now: f.at });
+  expect(a1.ok).toBe(true);
+  const stolenApply = await signedApply(f, second.queueId, d2.body, { challenge: a1.challenge }, { requestChallenge: false });
+  expect(await f.vertical.applyApprovedProposal(stolenApply)).toEqual({ ok: false, code: 'apply-refused' });
+});
+
+test('approval challenges: expiry refuses stale challenges even when the signed body deadline is still open', async () => {
+  const { f, handle, session } = await editor();
+  const { queueId } = await submit(handle, f, session);
+  const issued = await f.vertical.issueChallenge({ queueId, act: 'decision', now: f.at });
+  expect(issued.ok).toBe(true);
+  expect(issued.expiresAt - issued.issuedAt).toBe(OWNER_CHALLENGE_TTL_MS);
+  // Signed deadline is 5 minutes (still valid at +60s), but the server challenge expires at +60s.
+  const longLived = await signedDecision(
+    f, queueId, 'approve',
+    { challenge: issued.challenge, deadline: f.at + 5 * 60_000 },
+    { requestChallenge: false },
+  );
+  f.at = issued.expiresAt;
+  expect(await f.vertical.recordOwnerDecision({ ...longLived, now: f.at })).toEqual({ ok: false, code: 'decision-refused' });
+
+  // A fresh challenge succeeds, then the same expiry rule holds for Apply.
+  const { body: decisionBody, result } = await decide(f, queueId);
+  expect(result.ok).toBe(true);
+  const applyIssued = await f.vertical.issueChallenge({ queueId, act: 'apply', now: f.at });
+  const longApply = await signedApply(
+    f, queueId, decisionBody,
+    { challenge: applyIssued.challenge, deadline: f.at + 5 * 60_000 },
+    { requestChallenge: false },
+  );
+  f.at = applyIssued.expiresAt;
+  expect(await f.vertical.applyApprovedProposal({ ...longApply, now: f.at })).toEqual({ ok: false, code: 'apply-refused' });
+});
+
+test('approval challenges: asking again for the same queue ID and act replaces and retires the earlier one', async () => {
+  const { f, handle, session } = await editor();
+  const first = await submit(handle, f, session, 'Friday', 'Saturday');
+  const second = await submit(handle, f, session, 'Friday', 'Sunday');
+
+  // Proposal 1: ask twice, prove the earlier challenge is retired and refused.
+  const oldC = await f.vertical.issueChallenge({ queueId: first.queueId, act: 'decision', now: f.at });
+  const newC = await f.vertical.issueChallenge({ queueId: first.queueId, act: 'decision', now: f.at });
+  expect(oldC.ok && newC.ok && oldC.challenge !== newC.challenge).toBe(true);
+  const usingOld = await signedDecision(f, first.queueId, 'approve', { challenge: oldC.challenge }, { requestChallenge: false });
+  expect(await f.vertical.recordOwnerDecision(usingOld)).toEqual({ ok: false, code: 'decision-refused' });
+
+  // Proposal 2: ask twice, prove the replacement challenge succeeds.
+  const superseded = await f.vertical.issueChallenge({ queueId: second.queueId, act: 'decision', now: f.at });
+  const current = await f.vertical.issueChallenge({ queueId: second.queueId, act: 'decision', now: f.at });
+  expect(superseded.challenge).not.toBe(current.challenge);
+  const usingCurrent = await signedDecision(f, second.queueId, 'approve', { challenge: current.challenge }, { requestChallenge: false });
+  expect((await f.vertical.recordOwnerDecision(usingCurrent)).ok).toBe(true);
+});
+
+test('approval challenges: outstanding challenges are bounded and repeated asks on one proposal never lock out others', async () => {
+  expect(MAX_APPROVAL_CHALLENGES).toBe(16);
+  const f = await chiefSite();
+  f.vertical = await createSiteEditVertical({ ...f.options, maxApprovalChallenges: 2 });
+  await certifyEditor(f);
+  const handle = ingress(f);
+  const session = await login(handle, f);
+  const q1 = (await submit(handle, f, session, 'Friday', 'Saturday')).queueId;
+  const q2 = (await submit(handle, f, session, 'Friday', 'Sunday')).queueId;
+  const q3 = (await submit(handle, f, session, 'Friday', 'Monday')).queueId;
+
+  // Asking 20 times for q1 replaces its single slot and never locks out q2.
+  let firstIssued;
+  for (let i = 0; i < 20; i += 1) {
+    const res = await f.vertical.issueChallenge({ queueId: q1, act: 'decision', now: f.at });
+    expect(res.ok).toBe(true);
+    firstIssued = res;
+  }
+  const secondIssued = await f.vertical.issueChallenge({ queueId: q2, act: 'decision', now: f.at });
+  expect(secondIssued.ok).toBe(true);
+
+  // Now 2 of 2 slots are live: q3 is refused, while refreshing q1 in place still works.
+  expect(await f.vertical.issueChallenge({ queueId: q3, act: 'decision', now: f.at })).toEqual({ ok: false, code: 'challenge-refused' });
+  expect((await f.vertical.issueChallenge({ queueId: q1, act: 'decision', now: f.at })).ok).toBe(true);
+
+  // After expiry, capacity recovers and q3 succeeds.
+  f.at = Math.max(firstIssued.expiresAt, secondIssued.expiresAt);
+  expect((await f.vertical.issueChallenge({ queueId: q3, act: 'decision', now: f.at })).ok).toBe(true);
+});
+
+test('approval challenges: two simultaneous uses admit at most one decision and at most one apply', async () => {
+  const f = await chiefSite();
+  let gate = null;
+  f.vertical = await createSiteEditVertical({
+    ...f.options,
+    ring: {
+      view: async () => {
+        if (gate !== null) {
+          const current = gate;
+          gate = null;
+          current.entered.resolve();
+          await current.release.promise;
+        }
+        return f.view;
+      },
+    },
+  });
+  await certifyEditor(f);
+  const handle = ingress(f);
+  const session = await login(handle, f);
+  const { queueId } = await submit(handle, f, session);
+
+  const armGate = () => {
+    const current = { entered: Promise.withResolvers(), release: Promise.withResolvers() };
+    gate = current;
+    return current;
+  };
+
+  const decReq = await signedDecision(f, queueId, 'approve');
+  // Even when the first concurrent call is refused (leaving state.decision unset), the second cannot reuse the same challenge.
+  const forgedDecReq = { ...decReq, signature: await wire.signSiteEditDecision(other.cryptoKey, decReq.body) };
+  const g1 = armGate();
+  const refusedRace = Promise.all([
+    f.vertical.recordOwnerDecision(forgedDecReq),
+    f.vertical.recordOwnerDecision(decReq),
+  ]);
+  await g1.entered.promise;
+  g1.release.resolve();
+  expect(await refusedRace).toEqual([
+    { ok: false, code: 'decision-refused' },
+    { ok: false, code: 'decision-refused' },
+  ]);
+
+  const freshDecReq = await signedDecision(f, queueId, 'approve');
+  const g2 = armGate();
+  const decPair = Promise.all([
+    f.vertical.recordOwnerDecision(freshDecReq),
+    f.vertical.recordOwnerDecision(freshDecReq),
+  ]);
+  await g2.entered.promise;
+  g2.release.resolve();
+  const decResults = await decPair;
+  expect(decResults.filter((r) => r.ok)).toHaveLength(1);
+  expect(decResults.filter((r) => !r.ok)).toEqual([{ ok: false, code: 'decision-refused' }]);
+
+  const applyReq = await signedApply(f, queueId, freshDecReq.body);
+  const beforeWorld = f.world();
+  const g3 = armGate();
+  const applyPair = Promise.all([
+    f.vertical.applyApprovedProposal(applyReq),
+    f.vertical.applyApprovedProposal(applyReq),
+  ]);
+  await g3.entered.promise;
+  g3.release.resolve();
+  const applyResults = await applyPair;
+  expect(applyResults.filter((r) => r.ok)).toHaveLength(1);
+  expect(applyResults.filter((r) => !r.ok)).toEqual([{ ok: false, code: 'apply-refused' }]);
+  expect(f.world().commits).toBe(beforeWorld.commits + 1);
+}, 15_000);
+
+test('approval challenges: process restart forgets all outstanding challenges', async () => {
+  const { f, handle, session } = await editor();
+  const { queueId } = await submit(handle, f, session);
+  const issued = await f.vertical.issueChallenge({ queueId, act: 'decision', now: f.at });
+  expect(issued.ok).toBe(true);
+  const preRestartSigned = await signedDecision(f, queueId, 'approve', { challenge: issued.challenge }, { requestChallenge: false });
+
+  // Simulate process restart with a fresh vertical instance.
+  f.vertical = await createSiteEditVertical(f.options);
+  expect((await f.vertical.recordOwnerDecision(preRestartSigned)).ok).toBe(false);
 });

@@ -230,8 +230,9 @@ test('public-site edit commands refuse non-owner, propose-only, disabled and wro
   const siteEditCommands = [
     ['listSiteEditInbox', { site: 'cyberchief' }],
     ['inspectSiteEditProposal', { site: 'cyberchief', queueId }],
-    ['recordSiteEditDecision', { queueId, body: {}, signature: 'sig', expectedChallenge: 'ch' }],
-    ['applySiteEditProposal', { queueId, body: {}, decisionBody: {}, signature: 'sig', expectedChallenge: 'ch' }],
+    ['readSiteEditChallenge', { queueId, act: 'decision' }],
+    ['recordSiteEditDecision', { queueId, body: {}, signature: 'sig' }],
+    ['applySiteEditProposal', { queueId, body: {}, decisionBody: {}, signature: 'sig' }],
     ['prepareSiteEditPublication', { queueId, keyId: 'k'.repeat(64) }],
     ['publishSiteEditCommit', { queueId, publishIntent: {}, publishSignature: 'sig' }],
   ];
@@ -264,6 +265,7 @@ test('public-site edit commands refuse non-owner, propose-only, disabled and wro
     pin: { site: 'cyberchief' },
     listInbox: () => { called += 1; return [queueId]; },
     inspectProposal: () => { called += 1; return { ok: true }; },
+    issueChallenge: () => { called += 1; return { ok: true, queueId, act: 'decision', challenge: 'A'.repeat(43), issuedAt: 1, expiresAt: 60_001 }; },
     recordOwnerDecision: () => { called += 1; return { ok: true }; },
     applyApprovedProposal: () => { called += 1; return { ok: true }; },
     preparePublication: () => { called += 1; return { ok: true }; },
@@ -278,7 +280,64 @@ test('public-site edit commands refuse non-owner, propose-only, disabled and wro
   }
   expect(await expectRejected(active.listSiteEditInbox({ site: 'cyberbase' }, ownerDevice))).toHaveProperty('code', 'site-edit-refused');
   expect(await expectRejected(active.inspectSiteEditProposal({ site: 'cyberbase', queueId }, ownerDevice))).toHaveProperty('code', 'site-edit-refused');
+  expect(await expectRejected(active.readSiteEditChallenge({ queueId, act: 'publish' }, ownerDevice))).toHaveProperty('code', 'site-edit-refused');
   expect(called).toBe(0);
   expect(await active.listSiteEditInbox({ site: 'cyberchief' }, ownerDevice)).toEqual([queueId]);
-  expect(called).toBe(1);
+  expect(await active.readSiteEditChallenge({ queueId, act: 'decision' }, ownerDevice)).toMatchObject({ ok: true, queueId, act: 'decision' });
+  expect(called).toBe(2);
+});
+
+test('recordSiteEditDecision and applySiteEditProposal refuse expectedChallenge in closed input and pass no caller challenge through', async () => {
+  const seen = [];
+  const devicePrincipalAdapter = {
+    ownerId: example.owner.identity,
+    isVerified: () => true,
+    consumeRequest: () => true,
+    hasGrant: (p, grant) => p.grants.includes(grant),
+  };
+  const ownerDevice = {
+    method: 'device-key',
+    keyId: 'phone',
+    id: example.owner.identity,
+    actor: { kind: 'owner-device', id: example.owner.identity, label: 'phone' },
+    grants: ['publish', 'propose'],
+  };
+  const siteEdit = {
+    pin: { site: 'cyberchief' },
+    recordOwnerDecision: (input) => { seen.push(['decision', input]); return { ok: false, code: 'decision-refused' }; },
+    applyApprovedProposal: (input) => { seen.push(['apply', input]); return { ok: false, code: 'apply-refused' }; },
+  };
+  const commands = fixtureCommands({ devicePrincipalAdapter, siteEdit });
+  const clientChallenge = 'A'.repeat(43);
+  for (const extra of [{ expectedChallenge: clientChallenge }, { expectedChallenge: undefined }]) {
+    expect(await expectRejected(commands.recordSiteEditDecision({
+      queueId,
+      body: { challenge: clientChallenge },
+      signature: 'sig',
+      ...extra,
+    }, ownerDevice))).toHaveProperty('code', 'invalid-command-input');
+    expect(await expectRejected(commands.applySiteEditProposal({
+      queueId,
+      body: { challenge: clientChallenge },
+      decisionBody: { challenge: 'B'.repeat(43) },
+      signature: 'sig',
+      ...extra,
+    }, ownerDevice))).toHaveProperty('code', 'invalid-command-input');
+  }
+  expect(seen).toEqual([]);
+  expect(await commands.recordSiteEditDecision({
+    queueId,
+    body: { challenge: clientChallenge },
+    signature: 'sig',
+  }, ownerDevice)).toEqual({ ok: false, code: 'decision-refused' });
+  expect(await commands.applySiteEditProposal({
+    queueId,
+    body: { challenge: clientChallenge },
+    decisionBody: { challenge: 'B'.repeat(43) },
+    signature: 'sig',
+  }, ownerDevice)).toEqual({ ok: false, code: 'apply-refused' });
+  expect(seen.map(([act, input]) => [act, Object.keys(input).sort()])).toEqual([
+    ['decision', ['body', 'queueId', 'signature']],
+    ['apply', ['body', 'decisionBody', 'queueId', 'signature']],
+  ]);
 });

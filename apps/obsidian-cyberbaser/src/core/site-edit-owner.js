@@ -4,7 +4,7 @@
 // the site pins and reviewed byte digests locally and requires its own fresh tap.
 import { validateIntent } from '../../../../packages/signed-intent/src/intent.js';
 import { canonicalPublicPagePath, siteEditDecisionDigest, validateSiteEditPin } from '../../../../packages/signed-intent/src/public-site-editing.js';
-import { b64url, hex, sha256 } from '../../../../packages/signed-intent/src/webcrypto.js';
+import { b64url, fromB64url, hex, sha256 } from '../../../../packages/signed-intent/src/webcrypto.js';
 import { ApprovalProblem } from './signing.js';
 import { utf8 } from './wire.js';
 
@@ -12,6 +12,7 @@ const HASH = /^[0-9a-f]{64}$/u;
 const OID = /^[0-9a-f]{40}$/u;
 const QUEUE_ID = /^Q-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u;
 const OWNER_LIFETIME_MS = 60_000;
+const MAX_OWNER_LIFETIME_MS = 5 * 60_000;
 const refuse = (reason) => { throw new ApprovalProblem(reason); };
 const digestText = async (text) => hex(await sha256(utf8(text)));
 
@@ -74,7 +75,7 @@ export function createSiteEditOwner({ pin, request, ring, now = Date.now,
   const publishTickets = new WeakMap();
   const inFlight = new WeakSet();
   const appliedByQueue = new Map();
-  const challenge = () => b64url(random(32));
+  const randomNonce = () => b64url(random(32));
 
   async function ready() {
     const identity = await ring.siteEditReady();
@@ -83,8 +84,21 @@ export function createSiteEditOwner({ pin, request, ring, now = Date.now,
     return identity;
   }
 
-  async function ownerEnvelope(identity, reviewed, extra) {
-    const issuedAt = now();
+  async function requestChallenge(queueId, act) {
+    const issued = await request('readSiteEditChallenge', { queueId, act });
+    if (issued?.ok !== true || issued.queueId !== queueId || issued.act !== act
+      || typeof issued.challenge !== 'string' || fromB64url(issued.challenge, 32) === null
+      || !Number.isSafeInteger(issued.issuedAt) || issued.issuedAt <= 0
+      || !Number.isSafeInteger(issued.expiresAt) || issued.expiresAt <= issued.issuedAt
+      || issued.expiresAt - issued.issuedAt > MAX_OWNER_LIFETIME_MS
+      || issued.expiresAt <= now()) {
+      refuse('approval-invalid');
+    }
+    return issued;
+  }
+
+  function ownerEnvelope(identity, reviewed, issued, extra) {
+    const deadline = Math.min(issued.issuedAt + OWNER_LIFETIME_MS, issued.expiresAt);
     return {
       installationId: pin.installationId,
       site: pin.site,
@@ -95,9 +109,9 @@ export function createSiteEditOwner({ pin, request, ring, now = Date.now,
       queueId: reviewed.queueId,
       proposalDigest: reviewed.proposalDigest,
       evidenceDigest: reviewed.evidenceDigest,
-      challenge: challenge(),
-      issuedAt,
-      deadline: issuedAt + OWNER_LIFETIME_MS,
+      challenge: issued.challenge,
+      issuedAt: issued.issuedAt,
+      deadline,
       ...extra,
     };
   }
@@ -171,14 +185,14 @@ export function createSiteEditOwner({ pin, request, ring, now = Date.now,
       inFlight.add(ticket);
       try {
         const identity = await ready();
-        const body = await ownerEnvelope(identity, reviewed, { action });
+        const issued = await requestChallenge(reviewed.queueId, 'decision');
+        const body = ownerEnvelope(identity, reviewed, issued, { action });
         const signature = await ring.signSiteEdit('decision', body, tap);
         reviews.delete(ticket);
         const result = await request('recordSiteEditDecision', {
           queueId: reviewed.queueId,
           body,
           signature,
-          expectedChallenge: body.challenge,
         });
         if (result?.ok !== true) refuse('approval-refused');
         const record = Object.freeze({ queueId: reviewed.queueId, action, status: result.status, body });
@@ -197,7 +211,8 @@ export function createSiteEditOwner({ pin, request, ring, now = Date.now,
       try {
         const identity = await ready();
         const decisionDigest = await siteEditDecisionDigest(saved.decisionBody);
-        const body = await ownerEnvelope(identity, saved.reviewed, { action: 'apply', decisionDigest });
+        const issued = await requestChallenge(saved.reviewed.queueId, 'apply');
+        const body = ownerEnvelope(identity, saved.reviewed, issued, { action: 'apply', decisionDigest });
         const signature = await ring.signSiteEdit('apply', body, tap);
         approvals.delete(approval);
         const result = await request('applySiteEditProposal', {
@@ -205,7 +220,6 @@ export function createSiteEditOwner({ pin, request, ring, now = Date.now,
           body,
           decisionBody: saved.decisionBody,
           signature,
-          expectedChallenge: body.challenge,
         });
         if (result?.ok !== true) refuse('approval-refused');
         appliedByQueue.set(saved.reviewed.queueId, { reviewed: saved.reviewed, commit: result.commit });
@@ -300,7 +314,7 @@ export function createSiteEditOwner({ pin, request, ring, now = Date.now,
         authEpoch: pin.authEpoch,
         keyId: identity.keyId,
         certificateDigest,
-        nonce: challenge(),
+        nonce: randomNonce(),
         issuedAt,
         deadline: issuedAt + OWNER_LIFETIME_MS,
       };
