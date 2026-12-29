@@ -35,6 +35,9 @@ function checkSpan({ startByte, endByte }, length) {
   check(offset(startByte) && offset(endByte) && startByte < endByte && endByte <= length);
 }
 
+const ATX_HEADING_MARKER = /^ {0,3}#{1,6}[ \t]+$/u;
+const SETEXT_UNDERLINE = /(?:^|\n)[ \t]*(?:=+|-+)[ \t]*\r?(?=\n|$)/u;
+
 // Only ordinary prose is enrolled. Do not try to sanitize arbitrary Markdown.
 // Check the reconstructed lines too: two otherwise harmless operations can
 // assemble an inclusion, a new link destination or a tag across a splice.
@@ -43,6 +46,7 @@ function safeProse(value) {
   check(!/(?:https?|ftp|mailto|javascript|vbscript|data):/iu.test(value.replace(/\s/gu, '')));
   check(!/(?:^|[\s(])www\./iu.test(value));
   check(!/(?:^|\s)#[a-z0-9_-]/iu.test(value) && !/(?:^|[\r\n])\s*#/u.test(value));
+  check(!SETEXT_UNDERLINE.test(value));
 }
 
 function buildEntry(index, page, metadata) {
@@ -156,17 +160,40 @@ export function mapBlockOperationsToFileUtf8({ entry, sourceBytes, operations })
   const candidate = constructCandidate(source, normalized);
   const prefix = protectedEnd(source);
   check(protectedEnd(candidate) === prefix && source.subarray(0, prefix).equals(candidate.subarray(0, prefix)));
+  const blocks = Object.values(entry.blocks);
   let delta = 0;
   let checkedTo = -1;
   for (const op of normalized) {
-    const start = op.start + delta;
+    const prevDelta = delta;
+    const start = op.start + prevDelta;
     const end = start + Buffer.byteLength(op.replacement);
     delta = end - op.end;
     if (end <= checkedTo) continue;
     const lineStart = start === 0 ? 0 : candidate.lastIndexOf(10, start - 1) + 1;
     const newline = candidate.indexOf(10, end);
     checkedTo = newline < 0 ? candidate.length : newline;
-    safeProse(candidate.toString('utf8', Math.max(prefix, lineStart), checkedTo));
+    const candStart = Math.max(prefix, lineStart);
+    const srcStart = candStart - prevDelta;
+    const block = blocks.find((b) => b.startByte <= op.start && op.end <= b.endByte);
+    if (block?.kind === 'heading') {
+      const srcLineEnd = source.indexOf(10, srcStart);
+      const lineLimit = srcLineEnd < 0 ? source.length : srcLineEnd;
+      const headingOnlyLine = !blocks.some((b) => b.kind !== 'heading' && b.startByte < lineLimit && b.endByte > srcStart);
+      const origMarker = headingOnlyLine && block.startByte > srcStart && block.endByte <= lineLimit
+        ? source.subarray(srcStart, block.startByte) : null;
+      if (origMarker && ATX_HEADING_MARKER.test(origMarker.toString('utf8'))) {
+        check(candidate.subarray(candStart, candStart + origMarker.length).equals(origMarker));
+        const body = candidate.toString('utf8', candStart + origMarker.length, checkedTo);
+        safeProse(body);
+        check(/\S/u.test(body) && !/[ \t]+#+[ \t]*\r?$/u.test(body));
+        continue;
+      }
+      const line = candidate.toString('utf8', candStart, checkedTo);
+      safeProse(line);
+      check(/\S/u.test(line));
+      continue;
+    }
+    safeProse(candidate.toString('utf8', candStart, checkedTo));
   }
   return normalized;
 }
