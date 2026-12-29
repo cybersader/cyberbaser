@@ -5,7 +5,7 @@ import { promisify } from 'node:util';
 import path from 'node:path';
 import { assertPrerequisites, createSuggestionsFixture, optionsFromArgs, PAGES, PREPARE_COMMAND, PROJECT_ROOT, QUOTE, REPLACEMENT } from '../bin/suggestions-rehearsal-fixture.js';
 import { EventEmitter } from 'node:events';
-import { instructions, installSignInSignal } from '../bin/suggestions-rehearsal.js';
+import { instructions, installSignInSignal, prepareCommand, PREPARE_WRAPPER_ENV } from '../bin/suggestions-rehearsal.js';
 import { copyCommittedFolder, MAX_COPY_BYTES } from '../bin/suggestions-rehearsal-source.js';
 import { validateOwnerAlphaConfig } from '../src/config.js';
 import { deriveIntakeConfig } from '../src/suggestions.js';
@@ -354,6 +354,17 @@ describe('suggestions rehearsal fixture (hermetic)', () => {
 
   test('missing renderer has a plain preparation command, without creating throwaway state', async () => {
     await expect(assertPrerequisites({ seed: path.join(PROJECT_ROOT, '.workspace/no-such-suggestions-seed') })).rejects.toThrow(PREPARE_COMMAND);
+  });
+
+  test('prepare runs bash directly by default and accepts an optional argv-only wrapper env var', () => {
+    const script = '/tmp/suggestions-rehearsal-prepare.sh';
+    expect(prepareCommand({ env: {}, script })).toEqual(['bash', script]);
+    expect(prepareCommand({ env: { [PREPARE_WRAPPER_ENV]: '   ' }, script })).toEqual(['bash', script]);
+    expect(prepareCommand({ env: { [PREPARE_WRAPPER_ENV]: 'nice -n 10' }, script })).toEqual(['nice', '-n', '10', 'bash', script]);
+    expect(prepareCommand({ env: { [PREPARE_WRAPPER_ENV]: 'local-limit --' }, script })).toEqual(['local-limit', '--', 'bash', script]);
+    for (const bad of ['wrap; rm -rf /', 'wrap && id', 'wrap "$(id)"', 'wrap \'a b\'', 'wrap\nnext']) {
+      expect(() => prepareCommand({ env: { [PREPARE_WRAPPER_ENV]: bad }, script })).toThrow('without a shell');
+    }
   });
 });
 
