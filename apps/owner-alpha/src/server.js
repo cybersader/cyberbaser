@@ -12,7 +12,7 @@ import { recordProposalDecision, recoverProposalDecisions } from './proposal-dec
 import { createOwnerProposalReviewService } from './proposal-review-service.js';
 import { createProposalReviewClient } from './proposal-review-client.js';
 import { createOwnerProposalReviewSource } from './proposal-review.js';
-import { documentProjection, segmentsWithinSpan } from '@cyberbaser/review-projection';
+import { documentProjection, exposeInvisibleText, segmentsWithinSpan } from '@cyberbaser/review-projection';
 import { fail, OwnerAlphaError } from './errors.js';
 import { listDurableJobs, loadDurableJob, validateJobId } from './job-state.js';
 import { ensureOwnerSite } from './site.js';
@@ -484,10 +484,10 @@ function changeInspection(entry, { hiddenOperations = new Set(), hasHidden = fal
   const view = proposalView(entry);
   return `<section class="change-inspection" aria-label="Each exact change"><h2>Exact changes</h2>${view.operations.map((op, index) => {
     const position = op.startPosition ? `Line ${op.startPosition.line}, column ${op.startPosition.column}` : `Bytes ${op.start}–${op.end}`;
-    const context = (value) => hasHidden || hasHiddenProposalSource(value ?? '') ? '' : `<p class="context-note">${escapeHtml(value ?? '')}</p>`;
+    const context = (value) => hasHidden || hasHiddenProposalSource(value ?? '') ? '' : `<p class="context-note">${escapeHtml(exposeInvisibleText(value ?? ''))}</p>`;
     const hidden = hiddenOperations.has(index + 1) || hasHiddenProposalSource(op.expected + op.replacement);
     const exact = hidden ? '<p>Hidden content. Source not shown.</p>'
-      : `${context(op.context?.before ?? (index === 0 ? view.prefix : ''))}<div class="exact-change-grid"><div><h4>Before</h4><pre>${escapeHtml(op.expected)}</pre></div><div><h4>After</h4><pre>${escapeHtml(op.replacement)}</pre></div></div>${context(op.context?.after ?? (index === 0 ? view.suffix : ''))}`;
+      : `${context(op.context?.before ?? (index === 0 ? view.prefix : ''))}<div class="exact-change-grid"><div><h4>Before</h4><pre>${escapeHtml(exposeInvisibleText(op.expected))}</pre></div><div><h4>After</h4><pre>${escapeHtml(exposeInvisibleText(op.replacement))}</pre></div></div>${context(op.context?.after ?? (index === 0 ? view.suffix : ''))}`;
     return `<article class="inspected-change"><h3>Change ${index + 1}: ${escapeHtml(position)}</h3>${exact}</article>`;
   }).join('')}</section>`;
 }
