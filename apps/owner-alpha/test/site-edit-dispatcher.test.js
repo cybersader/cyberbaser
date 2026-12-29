@@ -426,3 +426,38 @@ test('paired guards bind all three digests, site, ring, challenge and revision; 
   expect((await other.decide({ ...other.approval, action: 'reject' })).ok).toBe(true);
   expect((await other.authorize()).ok).toBe(false);
 });
+
+test('maxInFlight refuses concurrent excess requests and maxPeerAttempts caps attempts across distinct principals', async () => {
+  const started = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  let calls = 0;
+  const busy = await fixture(chief, {
+    limits: { maxInFlight: 1 },
+    consume: async () => {
+      if (++calls === 1) {
+        started.resolve();
+        await release.promise;
+      }
+      return true;
+    },
+  });
+  const firstFrame = await busy.frame('open', { pagePath });
+  const secondFrame = await busy.frame('open', { pagePath });
+  const first = busy.api.open(firstFrame);
+  await started.promise;
+  await denied(busy.api.open(secondFrame));
+  release.resolve();
+  expect((await first).blocks).toHaveLength(1);
+  // Capacity returns once the active request finishes.
+  expect((await busy.api.open(await busy.frame('open', { pagePath }))).blocks).toHaveLength(1);
+
+  const peerCapped = await fixture(chief, { limits: { maxPeerAttempts: 2, maxAttempts: 10 } });
+  const secondPrincipal = certificate(chief, { principal: token() });
+  const thirdPrincipal = certificate(chief, { principal: token() });
+  expect((await peerCapped.open()).blocks).toHaveLength(1);
+  expect((await peerCapped.open({ identity: secondPrincipal })).blocks).toHaveLength(1);
+  // Third distinct principal from the same peer exceeds maxPeerAttempts before its own per-principal cap.
+  await denied(peerCapped.open({ identity: thirdPrincipal }));
+  // After the rate window expires, the peer can make requests again.
+  expect((await peerCapped.open({ identity: thirdPrincipal, at: now + 60_001 })).blocks).toHaveLength(1);
+});
