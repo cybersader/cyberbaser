@@ -178,6 +178,14 @@ function isUtf8Boundary(bytes, offset) {
   return offset === 0 || offset === bytes.length || (bytes[offset] & 0xc0) !== 0x80;
 }
 
+function isCrlfSplit(bytes, offset) {
+  return offset > 0 && offset < bytes.length && bytes[offset - 1] === 0x0d && bytes[offset] === 0x0a;
+}
+
+function isSpliceBoundary(bytes, offset) {
+  return isUtf8Boundary(bytes, offset) && !isCrlfSplit(bytes, offset);
+}
+
 function validateSpliceOffsets(base, startValue, endValue, phase, labelPrefix) {
   const start = requireSafeOffset(startValue, `${labelPrefix}.start`, phase);
   const end = requireSafeOffset(endValue, `${labelPrefix}.end`, phase);
@@ -286,7 +294,7 @@ function commonPrefixLength(left, right) {
   const maximum = Math.min(left.length, right.length);
   let offset = 0;
   while (offset < maximum && left[offset] === right[offset]) offset += 1;
-  while (offset > 0 && (!isUtf8Boundary(left, offset) || !isUtf8Boundary(right, offset))) {
+  while (offset > 0 && (!isSpliceBoundary(left, offset) || !isSpliceBoundary(right, offset))) {
     offset -= 1;
   }
   return offset;
@@ -313,7 +321,7 @@ function contiguousDifference(base, edited) {
   while (
     end < base.length
     && editedEnd < edited.length
-    && (!isUtf8Boundary(base, end) || !isUtf8Boundary(edited, editedEnd))
+    && (!isSpliceBoundary(base, end) || !isSpliceBoundary(edited, editedEnd))
   ) {
     end += 1;
     editedEnd += 1;

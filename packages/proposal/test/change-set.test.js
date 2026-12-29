@@ -12,6 +12,7 @@ import {
   criticMarkupAdapter, changeSetDisplayAdapters,
   prepareProposal, parseProposal, serializeProposal, proposalDigest, applyProposal,
 } from '../src/index.js';
+import { deriveContiguousCorrection } from '@cyberbaser/correction';
 import { parseProposal as parseFromV2 } from '../src/v2.js';
 
 const hash = (bytes) => `sha-256=:${createHash('sha256').update(bytes).digest('base64')}:`;
@@ -411,4 +412,55 @@ test('deterministic fuzz: 300 Unicode/CRLF bases preserve every undeclared byte 
     }
     expect(candidate.subarray(candidateCursor)).toEqual(bytes.subarray(baseCursor));
   }
+});
+
+test('seeded fuzz: deriveContiguousCorrection over mixed CR, LF, CRLF, multi-byte and emoji feeds createChangeSetProposal cleanly', () => {
+  let seed = 0x79fc422;
+  const next = (n) => {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    return seed % n;
+  };
+  const mixed = ['a', 'b', '\r', '\n', '\r\n', 'é', '漢', '🧭', '👩🏽‍💻'];
+  const validEdited = ['a', 'b', '\n', '\r\n', 'é', '漢', '🧭', '👩🏽‍💻'];
+  const makeText = (pool, maxLen) => {
+    let out = '';
+    const len = 1 + next(maxLen);
+    for (let i = 0; i < len; i += 1) out += pool[next(pool.length)];
+    return out;
+  };
+  let acceptedCount = 0;
+  for (let trial = 0; trial < 500; trial += 1) {
+    // Anchor at least one shared byte on most trials so valid pairs are not whole-file replacements.
+    const prefix = trial % 3 === 0 ? '' : 'P';
+    const suffix = trial % 4 === 0 ? '' : 'S';
+    const baseText = prefix + makeText(mixed, 8) + suffix;
+    const editedText = prefix + makeText(trial % 5 === 0 ? mixed : validEdited, 8) + suffix;
+    if (baseText === editedText) continue;
+    const baseBytes = Buffer.from(baseText, 'utf8');
+    const editedBytes = Buffer.from(editedText, 'utf8');
+    const correction = deriveContiguousCorrection(baseBytes, editedText);
+    const op = {
+      operationId: 'op:derived',
+      start: correction.start,
+      end: correction.end,
+      expected: correction.expectedOldBytes.toString('utf8'),
+      replacement: correction.replacementBytes.toString('utf8'),
+    };
+    expect(baseBytes.subarray(0, op.start).equals(editedBytes.subarray(0, op.start))).toBe(true);
+    expect(baseBytes.subarray(op.end).equals(editedBytes.subarray(op.start + correction.replacementBytes.length))).toBe(true);
+    const wholeFile = baseBytes.length > 0 && op.start === 0 && op.end === baseBytes.length;
+    const loneCrInReplacement = /\r(?!\n)/u.test(op.replacement);
+    if (!wholeFile && !loneCrInReplacement) {
+      const proposal = create([op], baseBytes);
+      expect(applyChangeSetProposal(baseBytes, proposal)).toEqual(editedBytes);
+      acceptedCount += 1;
+    } else if (!wholeFile) {
+      // If editedText itself has a lone CR inside the edited span, only invalid-line-ending may refuse it, never crlf-split.
+      expect(/\r(?!\n)/u.test(editedText)).toBe(true);
+      code(() => create([op], baseBytes), 'invalid-line-ending');
+    } else if (!loneCrInReplacement) {
+      code(() => create([op], baseBytes), 'whole-file-operation');
+    }
+  }
+  expect(acceptedCount).toBeGreaterThan(250);
 });
