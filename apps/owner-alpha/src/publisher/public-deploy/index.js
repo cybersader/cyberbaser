@@ -95,12 +95,15 @@ async function privateDirectory(directory, uid) {
   }
 }
 
-async function readPrivate(file, uid) {
+export async function readPrivate(file, uid, attempts = 20) {
   let handle;
   try { handle = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW); }
   catch (error) { if (error?.code === 'ENOENT') return null; fail('publisher-unsafe-deploy-state', 'public deployment state is unreadable'); }
   try {
     const metadata = await handle.stat();
+    // No name left: a writer replaced the file between open and stat. Read the
+    // new one. Every other surprise still refuses.
+    if (metadata.nlink === 0 && attempts > 1) return await readPrivate(file, uid, attempts - 1);
     if (!metadata.isFile() || metadata.nlink !== 1 || (uid !== null && metadata.uid !== uid) || (metadata.mode & 0o077) !== 0
       || metadata.size > MAX_STATE_BYTES) fail('publisher-unsafe-deploy-state', 'public deployment state must be a private file');
     return JSON.parse(await handle.readFile('utf8'));

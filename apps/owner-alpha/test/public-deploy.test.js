@@ -6,7 +6,7 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
-import { chmod, mkdir, mkdtemp, readdir, readFile, rename, rm, symlink, writeFile } from 'node:fs/promises';
+import { chmod, link, mkdir, mkdtemp, readdir, readFile, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { createJsonArtifactOnce } from '../src/artifacts.js';
@@ -16,7 +16,7 @@ import { initializeDurableJob, loadDurableJob, transitionDurableJob } from '../s
 import { pipelineArtifactPaths } from '../src/pipeline.js';
 import { readPublicRecord, resumePublicPhase, runPublicPhase } from '../src/public-phase.js';
 import { artifactDigestOf, digestPublicDirectory } from '../src/public-artifact.js';
-import { createPublicDeploy } from '../src/publisher/public-deploy/index.js';
+import { createPublicDeploy, readPrivate } from '../src/publisher/public-deploy/index.js';
 import { deployRequest, startDeployControl } from '../src/publisher/public-deploy/deploy-control.js';
 import { createPublicJobDeployer, loadRendererPin } from '../src/publisher/public-deploy/job.js';
 import { checkPublicFile, checkPublicSnapshot } from '../src/publisher/public-deploy/leak-check.js';
@@ -1285,3 +1285,24 @@ describe('the node\'s public phase only asks the publisher', () => {
       deployPublic: async () => { throw new Error('must not run'); } })).toBeNull();
   });
 });
+
+test('deployment state read while a writer replaces it is the new state, not a fault', async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), 'cb-state-swap-'));
+  try {
+    const file = path.join(directory, 'state.json');
+    const swap = async (n) => { await writeFile(`${file}.next`, JSON.stringify({ n }), { mode: 0o600 }); await rename(`${file}.next`, file); };
+    await swap(0);
+    let writing = true;
+    const writer = (async () => { for (let n = 1; n <= 3000; n += 1) await swap(n); writing = false; })();
+    let last = 0;
+    while (writing) {
+      const { n } = await readPrivate(file, process.getuid());
+      expect(n).toBeGreaterThanOrEqual(last);
+      last = n;
+    }
+    await writer;
+    // A second name for the same file is still refused.
+    await link(file, path.join(directory, 'other-name.json'));
+    await expectRejected(readPrivate(file, process.getuid()), { code: 'publisher-unsafe-deploy-state' });
+  } finally { await rm(directory, { recursive: true }); }
+}, 30_000);
