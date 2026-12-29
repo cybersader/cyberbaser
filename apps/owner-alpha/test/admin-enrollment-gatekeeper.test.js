@@ -383,3 +383,40 @@ test('dedicated auth socket checks credentials before frames, and separates revi
   const { head } = (await auth('ringView', view)).result.body;
   expect((await auth('ringPage', { head: head.hash, offset: 0 })).result.entries).toEqual([f.tuple.genesis]);
 });
+
+test('dedicated auth socket drops a fifth simultaneous connection before reading frames and recovers when one closes', async () => {
+  const f = await fixture();
+  const address = path.join(f.root, 'auth-cap.sock');
+  const server = net.createServer(createAuthSocket({ ring: f.ring, authUid: 65531, peerUid: () => 65531 }));
+  await new Promise((resolve, reject) => { server.once('error', reject); server.listen(address, resolve); });
+  clean.push(async () => {
+    await new Promise((resolve) => server.close(resolve));
+    await unlink(address).catch((error) => { if (error.code !== 'ENOENT') throw error; });
+  });
+  const call = (op, request = {}) => new Promise((resolve) => {
+    const socket = net.createConnection(address);
+    let text = '';
+    socket.on('error', () => resolve(null));
+    socket.on('data', (chunk) => { text += chunk; });
+    socket.on('end', () => socket.destroy());
+    socket.on('close', () => resolve(text ? JSON.parse(text) : null));
+    socket.on('connect', () => socket.write(`${canonicalJson({ v: 1, op, request })}\n`));
+  });
+  const { ref, B } = await f.prepare();
+  const held = [];
+  try {
+    for (let i = 0; i < 4; i += 1) {
+      const socket = await new Promise((resolve, reject) => {
+        const client = net.createConnection(address, () => resolve(client));
+        client.once('error', reject);
+      });
+      held.push(socket);
+    }
+    expect(await call('review', { ref, B })).toBeNull();
+    const released = held.pop();
+    await new Promise((resolve) => { released.once('close', resolve); released.destroy(); });
+    expect((await call('review', { ref, B })).result.body.ref).toBe(ref);
+  } finally {
+    for (const socket of held) socket.destroy();
+  }
+});
