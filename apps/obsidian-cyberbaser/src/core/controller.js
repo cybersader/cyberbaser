@@ -124,7 +124,8 @@ const MESSAGES = Object.freeze({
   'bundle-file-count': 'A page can bring at most 4 new images.',
   'asset-unreferenced': 'An image is not shown on the page.',
   'remote-image-refused': 'The page shows an image from another site. Save it into your vault first.',
-  'image-has-location': 'A photo still records where it was taken and could not be cleaned.',
+  'image-has-location': 'A photo still records where it was taken and could not be cleaned. Re-export it without location metadata, then publish again.',
+  'leak-file-metadata': 'A file still contains hidden metadata, so the public site was not updated. Remove its metadata or re-export it without metadata, then publish again.',
   'public-set-removal-refused': 'This change would take pages off your site.',
   'address-changed': 'This change would move a page to another address.',
   'address-style-unknown': "Your site's settings (.cyberbaser/site.yml) name an address style this version does not know.",
@@ -152,7 +153,15 @@ export function messageFor(error) {
     case 'invalid-code': return "That isn't a pairing code from your node.";
     case 'words-mismatch': return 'The words did not match. Nothing was paired.';
     case 'too-large': return 'This note is too large to send from here.';
-    default: return MESSAGES[error.reason] ?? 'Your node refused this. This device may not be allowed to do it.';
+    default: {
+      if (error.reason === 'image-has-location' && typeof error.path === 'string' && error.path.length > 0) {
+        return `The photo "${error.path}" still records where it was taken and could not be cleaned. Re-export it without location metadata, then publish again.`;
+      }
+      if (error.reason === 'leak-file-metadata' && typeof error.path === 'string' && error.path.length > 0) {
+        return `The file "${error.path}" still contains hidden metadata, so the public site was not updated. Remove its metadata or re-export it without metadata, then publish again.`;
+      }
+      return MESSAGES[error.reason] ?? 'Your node refused this. This device may not be allowed to do it.';
+    }
   }
 }
 
@@ -425,7 +434,10 @@ export function createController({ client, store, signingStore = null, ringStore
       const current = await loaded();
       if (current === null) throw new NodeError('refused', 'not-paired');
       const problem = newPageProblem({ status, images, remote });
-      if (problem !== null) throw new NodeError('refused', problem);
+      if (problem !== null) {
+        const refusedImage = images.find((image) => image.refused === problem);
+        throw new NodeError('refused', problem, refusedImage?.path ?? null);
+      }
       const sent = [];
       for (const image of images) {
         const sha = hex(await sha256(image.bytes));
