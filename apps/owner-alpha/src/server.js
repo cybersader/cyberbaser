@@ -2100,8 +2100,10 @@ export function createOwnerAlphaHandler({
       if (url.search) return errorResponse(400, 'unexpected-query');
       const requestOrigin = request.headers.get('origin');
       const secFetchSite = request.headers.get('sec-fetch-site');
+      // A page built before the reader named itself sends `null`. Only the browser
+      // can set Sec-Fetch-Site, so `same-site` still keeps other websites out.
       const allowedSite = requestOrigin === expectedOrigin ? 'same-origin'
-        : requestOrigin === readerOrigin ? 'same-site' : null;
+        : requestOrigin === readerOrigin || (requestOrigin === 'null' && secFetchSite !== null) ? 'same-site' : null;
       if (allowedSite === null || (secFetchSite !== null && secFetchSite !== allowedSite)) {
         return errorResponse(403, 'invalid-origin');
       }

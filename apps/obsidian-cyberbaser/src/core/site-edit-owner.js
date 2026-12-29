@@ -176,7 +176,8 @@ export function createSiteEditOwner({ pin, request, ring, now = Date.now,
           expectedChallenge: record.body?.challenge, now: record.body?.issuedAt,
         });
         if (!proof.ok) refuse(proof.code === 'stale-head' ? 'ring-review-again' : 'approval-tampered');
-        if (proof.body.issuedAt > now() || proof.body.queueId !== queueId || proof.body.proposalDigest !== seen.proposalDigest
+        // The server's clock stamped this act, so allow this device's clock to run behind.
+        if (proof.body.issuedAt > now() + MAX_OWNER_LIFETIME_MS || proof.body.queueId !== queueId || proof.body.proposalDigest !== seen.proposalDigest
           || proof.body.evidenceDigest !== seen.evidenceDigest || (seen.status === 'rejected' && proof.body.action !== 'reject')
           || (needsApproval && proof.body.action !== 'approve')) refuse('approval-tampered');
         verifiedDecisionBody = proof.body;
