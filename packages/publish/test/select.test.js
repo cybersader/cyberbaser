@@ -343,3 +343,67 @@ test('raw HTML media in a published note makes its asset reachable; code and ext
   const refs = extractRefs('<IMG SRC="a b.png"> <img data-src="no.png"> <source src=\'c.webp\'>');
   expect(refs.htmlSrcs.map((x) => x.target)).toEqual(['a b.png', 'c.webp']);
 });
+
+// --------------------------------------------------- unclosed frontmatter matrix
+
+const FRONTMATTER_MATRIX = [
+  { label: 'private, missing close', path: 'cyber/private-unclosed.md', text: '---\ncb-publish: false\nPrivate body.\n', published: false, rule: RULES.FRONTMATTER_ERROR, error: true },
+  { label: 'private, dot-close', path: 'cyber/private-dots.md', text: '---\ncb-publish: false\n...\nPrivate body.\n', published: false, rule: RULES.FRONTMATTER_ERROR, error: true },
+  { label: 'draft, missing close', path: 'cyber/draft-unclosed.md', text: '---\ndraft: true\nDraft body.\n', published: false, rule: RULES.FRONTMATTER_ERROR, error: true },
+  { label: 'draft, dot-close', path: 'cyber/draft-dots.md', text: '---\ndraft: true\n...\nDraft body.\n', published: false, rule: RULES.FRONTMATTER_ERROR, error: true },
+  { label: 'unmarked, missing close (leading horizontal rule)', path: 'cyber/leading-rule.md', text: '---\nFirst line was a horizontal rule.\n', published: false, rule: RULES.FRONTMATTER_ERROR, error: true },
+  { label: 'unmarked, dot-close', path: 'cyber/unmarked-dots.md', text: '---\ntitle: Unmarked\n...\nBody.\n', published: false, rule: RULES.FRONTMATTER_ERROR, error: true },
+  { label: 'private, CRLF, missing close', path: 'cyber/crlf-unclosed.md', text: '---\r\ncb-publish: false\r\nPrivate body.\r\n', published: false, rule: RULES.FRONTMATTER_ERROR, error: true },
+  { label: 'private, CRLF, dot-close', path: 'cyber/crlf-dots.md', text: '---\r\ncb-publish: false\r\n...\r\nPrivate body.\r\n', published: false, rule: RULES.FRONTMATTER_ERROR, error: true },
+  { label: 'private, BOM, missing close', path: 'cyber/bom-unclosed.md', text: '\uFEFF---\ncb-publish: false\nPrivate body.\n', published: false, rule: RULES.FRONTMATTER_ERROR, error: true },
+  { label: 'private, trailing spaces on opener, missing close', path: 'cyber/spaces-unclosed.md', text: '---  \t\ncb-publish: false\nPrivate body.\n', published: false, rule: RULES.FRONTMATTER_ERROR, error: true },
+  { label: 'private, no newline at end, dot-close', path: 'cyber/eof-dots.md', text: '---\ncb-publish: false\n...', published: false, rule: RULES.FRONTMATTER_ERROR, error: true },
+  { label: 'unclosed outside allowlist with cb-publish:true', path: 'private/grant-unclosed.md', text: '---\ncb-publish: true\nslug: leaked\nBody.\n', published: false, rule: RULES.FRONTMATTER_ERROR, error: true },
+  { label: 'private, valid block', path: 'cyber/private-valid.md', text: '---\ncb-publish: false\n---\nPrivate body.\n', published: false, rule: RULES.DENY_FLAG, error: false },
+  { label: 'valid block, CRLF', path: 'cyber/valid-crlf.md', text: '---\r\ntitle: CRLF Note\r\n---\r\nBody.\r\n', published: true, rule: RULES.ALLOWLIST, error: false },
+  { label: 'valid block, BOM', path: 'cyber/valid-bom.md', text: '\uFEFF---\ntitle: BOM Note\n---\nBody.\n', published: true, rule: RULES.ALLOWLIST, error: false },
+  { label: 'valid block, trailing spaces', path: 'cyber/valid-spaces.md', text: '--- \t\ntitle: Spaces Note\n--- \t\nBody.\n', published: true, rule: RULES.ALLOWLIST, error: false },
+  { label: 'valid block, no newline at end', path: 'cyber/valid-eof.md', text: '---\ntitle: EOF Note\n---', published: true, rule: RULES.ALLOWLIST, error: false },
+  { label: 'empty block (directly followed by ---)', path: 'cyber/empty-direct.md', text: '---\n---\nBody.\n', published: true, rule: RULES.ALLOWLIST, error: false },
+  { label: 'empty block, no newline at end', path: 'cyber/empty-eof.md', text: '---\n---', published: true, rule: RULES.ALLOWLIST, error: false },
+  { label: 'empty block with blank line', path: 'cyber/empty-blank.md', text: '---\n\n---\nBody.\n', published: true, rule: RULES.ALLOWLIST, error: false },
+  { label: 'ordinary note without settings', path: 'cyber/ordinary.md', text: '# Ordinary\n\nBody.\n', published: true, rule: RULES.ALLOWLIST, error: false },
+  { label: 'ordinary note with --- not on first line', path: 'cyber/later-rule.md', text: '# Ordinary\n\n---\n\nBody.\n', published: true, rule: RULES.ALLOWLIST, error: false },
+];
+
+test('shared frontmatter matrix: unclosed and dot-closed blocks fail closed; valid, empty and ordinary notes stay unchanged', () => {
+  for (const row of FRONTMATTER_MATRIX) {
+    const { published, errors, report } = selectFiles({ [row.path]: row.text }, CONFIG);
+    expect(published, row.label).toEqual(row.published ? [row.path] : []);
+    if (row.published) {
+      expect(report.granted[row.path], row.label).toBe(row.rule);
+      expect(errors, row.label).toEqual([]);
+    } else {
+      expect(deniedRule(report, row.path), row.label).toBe(row.rule);
+      if (row.error) {
+        expect(errors, row.label).toHaveLength(1);
+        expect(errors[0].code, row.label).toBe(RULES.FRONTMATTER_ERROR);
+        expect(errors[0].path, row.label).toBe(row.path);
+        expect(errors[0].message, row.label).toContain('not closed with `---`');
+      } else {
+        expect(errors, row.label).toEqual([]);
+      }
+    }
+  }
+});
+
+test('assets referenced only by a note with an unclosed or dot-closed settings block never publish', () => {
+  const { published, errors, report } = selectFiles({
+    'cyber/unclosed.md': '---\ncb-publish: false\nSee ![[secret-a.png]] and ![alt](secret-b.png) and <img src="secret-c.png">.\n',
+    'cyber/dot-closed.md': '---\ndraft: true\n...\nSee ![[secret-d.png]].\n',
+    'shared/secret-a.png': null,
+    'shared/secret-b.png': null,
+    'shared/secret-c.png': null,
+    'shared/secret-d.png': null,
+  }, CONFIG);
+  expect(published).toEqual([]);
+  expect(errors.map((e) => e.path).sort()).toEqual(['cyber/dot-closed.md', 'cyber/unclosed.md']);
+  for (const asset of ['shared/secret-a.png', 'shared/secret-b.png', 'shared/secret-c.png', 'shared/secret-d.png']) {
+    expect(deniedRule(report, asset)).toBe(RULES.ASSET_UNREACHABLE);
+  }
+});
