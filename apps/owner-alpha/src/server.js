@@ -2092,19 +2092,27 @@ export function createOwnerAlphaHandler({
       });
     }
 
-    // Inert cross-origin handoff only. No cookie, CSRF, edit session, durable
-    // authorization, job or source write is created here. Even a hostile reader
-    // can do no more than ask the owner to inspect an expiring bounded draft.
+    // Inert handoff from the owner's reader origin or owner origin only. No
+    // cookie, CSRF, edit session, durable authorization, job or source write is
+    // created here. A signed-in owner can still stage when the inbox is full.
     if (url.pathname === '/owner/stage') {
       if (request.method !== 'POST') return response(null, 405, { Allow: 'POST' });
       if (url.search) return errorResponse(400, 'unexpected-query');
+      const requestOrigin = request.headers.get('origin');
+      const secFetchSite = request.headers.get('sec-fetch-site');
+      const allowedSite = requestOrigin === expectedOrigin ? 'same-origin'
+        : requestOrigin === readerOrigin ? 'same-site' : null;
+      if (allowedSite === null || (secFetchSite !== null && secFetchSite !== allowedSite)) {
+        return errorResponse(403, 'invalid-origin');
+      }
+      const authenticated = resolveSession(requestCookie(request, cookieName)) !== null;
       try {
         const handoff = await readBoundedJson(request, 800 * 1024, text => {
           const fields = new URLSearchParams(text);
           if ([...fields.keys()].join(',') !== 'changeSet') throw Error('invalid fields');
           return JSON.parse(fields.get('changeSet'));
         }, 'application/x-www-form-urlencoded');
-        const { stageId } = await commands.stageOwnerDirect({ handoff });
+        const { stageId } = await commands.stageOwnerDirect({ handoff, authenticated });
         return response(null, 303, { Location: `/owner/staged/${stageId}` });
       } catch (error) { return errorResponse(error?.status ?? (error?.code === 'owner-handoff-capacity' ? 503 : 400), error?.code ?? 'invalid-owner-handoff'); }
     }
