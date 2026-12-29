@@ -55,8 +55,8 @@ const URL_ATTRIBUTES = new Set(['href', 'src', 'srcset', 'action', 'formaction',
   'xlink:href', 'imagesrcset', 'codebase', 'longdesc', 'usemap', 'icon', 'archive', 'profile', 'lowsrc', 'dynsrc']);
 const UTF8 = new TextDecoder('utf-8', { fatal: false });
 
-function refuse(code, relativePath) {
-  fail(code, 'the public build would expose something private, so it was not uploaded', { path: relativePath });
+function refuse(code, relativePath, message = 'the public build would expose something private, so it was not uploaded', extra = {}) {
+  fail(code, message, { path: relativePath, ...extra });
 }
 
 /** True for loopback, RFC 1918, CGNAT, link-local and unspecified IPv4 addresses. */
@@ -161,8 +161,25 @@ function checkMarkup(text, policy, relativePath) {
   }
 }
 
+const UNREADABLE_METADATA_REASONS = new Set([
+  'malformed', 'trailing-data', 'not-a-jpeg', 'not-a-png', 'not-a-webp', 'not-a-gif', 'not-a-pdf',
+  'too-many-segments', 'too-many-chunks', 'structure-unresolved', 'stream-not-inspectable',
+  'filter-chain', 'encrypted', 'too-many-streams', 'too-much-inflated',
+]);
+
+function metadataMessage(relativePath, reason) {
+  if (reason === 'comment') {
+    return `The file "${relativePath}" contains a comment that may identify a person or place, so the site was not uploaded. Remove the comment or re-export the file without comments, then publish again.`;
+  }
+  if (UNREADABLE_METADATA_REASONS.has(reason)) {
+    return `The file "${relativePath}" could not be read cleanly to check for hidden metadata, so the site was not uploaded. Re-export or replace that file, then publish again.`;
+  }
+  return `The file "${relativePath}" still contains hidden metadata, so the site was not uploaded. Remove its metadata or re-export it without metadata, then publish again.`;
+}
+
 function checkMetadata(ext, bytes, relativePath) {
-  if (fileMetadata(ext, bytes) !== null) refuse('leak-file-metadata', relativePath);
+  const reason = fileMetadata(ext, bytes);
+  if (reason !== null) refuse('leak-file-metadata', relativePath, metadataMessage(relativePath, reason), { reason });
 }
 
 /**

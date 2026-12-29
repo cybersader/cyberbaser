@@ -217,7 +217,12 @@ export async function checkPageBundle({ bundle: input, git, head, readAsset, max
     const bytes = candidates.get(file.path);
     if (file.kind === 'create-asset') {
       const verdict = checkAsset(file.path, bytes);
-      if (!verdict.ok) fail(verdict.code, 'this image cannot be added', { path: file.path });
+      if (!verdict.ok) {
+        const message = verdict.code === 'image-has-location'
+          ? `The image "${file.path}" still records where it was taken and was not added. Remove its location metadata or re-export it without location data, then publish again.`
+          : 'this image cannot be added';
+        fail(verdict.code, message, { path: file.path });
+      }
       if (verdict.mediaType !== file.mediaType) fail('asset-type-mismatch', 'the image type does not match its name', { path: file.path });
       images.push({ path: file.path, mediaType: file.mediaType, byteLength: bytes.length });
     } else {

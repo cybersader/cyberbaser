@@ -393,7 +393,11 @@ describe('leak check', () => {
     ];
     for (const [file, bytes] of cases) expect(timed(file, bytes).ms).toBeLessThan(2000);
     // WebP: a chunk size that would run backwards or past the end, and a flood of empty chunks.
-    const riff = (body) => Buffer.concat([Buffer.from('RIFF'), Buffer.alloc(4), Buffer.from('WEBP'), body]);
+    const riff = (body) => {
+      const head = Buffer.from('RIFF\0\0\0\0WEBP', 'latin1');
+      head.writeUInt32LE(4 + body.length, 4);
+      return Buffer.concat([head, body]);
+    };
     const chunk = (type, size) => { const b = Buffer.alloc(8); b.write(type, 0, 'latin1'); b.writeUInt32LE(size, 4); return b; };
     expect(timed('img/a.webp', riff(chunk('VP8 ', 0xffffffff)))).toMatchObject({ code: 'leak-file-metadata' });
     const flood = timed('img/b.webp', riff(Buffer.concat(Array.from({ length: 20_000 }, () => chunk('JUNK', 0)))));
