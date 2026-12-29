@@ -25,13 +25,13 @@ Enter **b** then Enter in the terminal for a fresh sign-in link if the first exp
 
 ### Prepare once if asked
 
-You need Bun, Git, Node.js/npm, rsync, Linux `flock`, `sha256sum`, and the `build-contained` helper installed on this development machine. The launcher checks its app dependencies and pinned Quartz renderer before creating a vault. If they are missing, it prints this exact preparation command:
+You need Bun, Git, Node.js/npm, rsync, Linux `flock`, and `sha256sum`. The launcher checks its app dependencies and pinned Quartz renderer before creating a vault. If they are missing, run the preparation script directly from the repository root:
 
 ```bash
-bun run --cwd docs try:suggestions --prepare
+bash apps/owner-alpha/bin/suggestions-rehearsal-prepare.sh
 ```
 
-Preparation runs inside `build-contained`. It installs the two apps' frozen dependency closures without install scripts, then downloads the pinned Quartz checkout and installs its pinned npm dependencies. It does not update project lockfiles. Internet access is needed for preparation. Its reusable renderer seed lives at `.workspace/suggestions-rehearsal-renderer`; it is not part of the disposable vault. The normal launcher never downloads dependencies or a browser. The first real site build can take a minute.
+The launcher itself prints `bun run --cwd docs try:suggestions --prepare`, which currently wraps that script in a maintainer-local `build-contained` helper not shipped in this repository. Running the script directly installs the two apps' frozen dependency closures without install scripts, then downloads the pinned Quartz checkout and installs its pinned npm dependencies. It does not update project lockfiles. Internet access is needed for preparation. Its reusable renderer seed lives at `.workspace/suggestions-rehearsal-renderer`; it is not part of the disposable vault. The normal launcher never downloads dependencies or a browser. The first real site build can take a minute.
 
 ## Use a copy of real content
 
@@ -114,7 +114,7 @@ The printed directory contains the disposable vault, local remote, owner config 
 
 ## Troubleshooting
 
-- **Missing dependencies or Quartz seed:** run the printed `--prepare` command. Preparation uses the existing pinned renderer setup and may need npm/Git network access. The launcher does not silently install anything.
+- **Missing dependencies or Quartz seed:** run `bash apps/owner-alpha/bin/suggestions-rehearsal-prepare.sh` from the repository root. Preparation uses the existing pinned renderer setup and may need npm/Git network access. The launcher does not silently install anything.
 - **A port is occupied:** stop the other rehearsal, or choose another three consecutive ports, for example `bun run --cwd docs try:suggestions --port 46537`. Use `--host PRIVATE_IPV4` when another device needs access; public and wildcard addresses are refused.
 - **Proposals asks you to sign in:** use the bootstrap link in the same browser. The private reader page being accessible does not authenticate the separate owner origin. Enter **b** for a fresh one-time link, or run this launcher's printed `kill -USR1 <launcher-pid>` command and read its original output.
 - **A copied page link does not open from chat:** open the printed site home and use its page list. The reader repairs one extra encoding layer only, not repeated encoding or links outside this partial copy.
