@@ -1143,16 +1143,16 @@ describe('publisher: sealed credential entry', () => {
     return { v: 1, kind, admin: 'e'.repeat(64), keyId: 'f'.repeat(64), nonce: randomBytes(32).toString('base64url'), issuedAt: now,
       expiresAt: now + 60_000, subject };
   }
-  async function fixture() {
+  async function fixture({ now = Date.now, deployJob = async () => { throw new Error('not here'); } } = {}) {
     const root = await temporary('seal');
     const config = validateOwnerAlphaConfig(await publicConfig(root));
     const fake = createFakeCloudflare({ publicBaseUrl: config.live.baseUrl });
     const service = await createPublicDeploy({ directory: path.join(root, 'deploy'), providerName: cloudflare.name, http: fake.http,
-      sleep: async () => {}, liveDelayMs: 0 });
+      sleep: async () => {}, liveDelayMs: 0, now });
     const keys = gatekeeper();
     await mkdir(path.dirname(config.publisher.socketPath), { recursive: true, mode: 0o700 });
     const control = await startDeployControl({ socketPath: config.publisher.socketPath, service, ownerKeys: keys, site: 'cyberchief',
-      deployJob: async () => { throw new Error('not here'); } });
+      deployJob, now });
     const ask = (op, fields = {}) => deployRequest({ socketPath: config.publisher.socketPath, op, ...fields });
     const record = async (tamper = {}) => {
       const statement = await ask('seal-key');
@@ -1191,6 +1191,26 @@ describe('publisher: sealed credential entry', () => {
       // Delivered again later, after the state moved on: refused.
       await expectCode(() => f.ask('rollback', { record: { intent: f.intent('public-deploy-rollback', subject), signature: 'signed' } }),
         'public-deploy-version-mismatch');
+    } finally { await f.control.close(); }
+  });
+
+  test('seal-key and redeploy-challenge refuse with deploy-busy at four live entries and recover after expiry', async () => {
+    let at = 1_800_000_000_000;
+    const deployJob = Object.assign(async () => { throw new Error('not here'); }, { head: async () => 'a'.repeat(40) });
+    const f = await fixture({ now: () => at, deployJob });
+    try {
+      const firstSeal = await f.ask('seal-key');
+      for (let i = 0; i < 3; i += 1) await f.ask('seal-key');
+      await expectCode(() => f.ask('seal-key'), 'deploy-busy');
+      at = firstSeal.body.expiresAt;
+      await f.ask('connect', { record: await f.record() });
+
+      const firstChallenge = await f.ask('redeploy-challenge');
+      for (let i = 0; i < 3; i += 1) await f.ask('redeploy-challenge');
+      await expectCode(() => f.ask('redeploy-challenge'), 'deploy-busy');
+      at = firstChallenge.body.expiresAt;
+      const renewed = await f.ask('redeploy-challenge');
+      expect(renewed.body.nonce).not.toBe(firstChallenge.body.nonce);
     } finally { await f.control.close(); }
   });
 });
