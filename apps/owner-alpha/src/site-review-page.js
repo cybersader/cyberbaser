@@ -9,6 +9,7 @@ import { constants } from 'node:fs';
 import { open, realpath } from 'node:fs/promises';
 import path from 'node:path';
 import { DEFAULT_ADDRESS_STYLE, pageSlug, parseFrontmatter, slugTargetPath } from '@cyberbaser/publish';
+import { hasHiddenCharacters } from '@cyberbaser/review-projection';
 import { escapeHtml, replacementHtml, REWRITE_THRESHOLD, wholeWordChange } from './proposal-review-page.js';
 import { hasHiddenProposalSource, refineForDisplay } from './publication-display.js';
 import { BUNDLED_RENDERER_NAME } from './renderer-slot.js';
@@ -373,7 +374,7 @@ function highlightStyle(numbers, first) {
  * line by line (display only; its exact bytes are unchanged).
  */
 export function markSitePage({ html, provenance, baseText, operations, model }) {
-  if (!model?.pageAvailable || model.coarse || model.properties.length > 0 || model.blocked) return null;
+  if (!model?.pageAvailable || model.coarse || model.properties.length > 0 || model.blocked || model.mustSee.length > 0) return null;
   if (model.body.length !== operations.length) return null;
   if (model.body.some((change) => change.kind !== 'visible' || change.hidden)) return null;
   let tree;
@@ -400,9 +401,10 @@ export function markSitePage({ html, provenance, baseText, operations, model }) 
       const span = wordSpan(baseText, part);
       if (span === false) return null;
       if (span === null) continue;
-      if (MARKDOWN.test(span.newText) || hasHiddenProposalSource(span.oldText + span.newText)) return null;
+      if (MARKDOWN.test(span.newText) || hasHiddenProposalSource(span.oldText + span.newText)
+        || hasHiddenCharacters(span.oldText) || hasHiddenCharacters(span.newText)) return null;
       const located = locate(provenance.leaves, base, span) ?? locateSpanning(provenance.leaves, base, span);
-      if (located === null) return null;
+      if (located === null || hasHiddenCharacters(located.leaf.text)) return null;
       const parent = located.leaf.parent === '$body' ? article : byId.get(located.leaf.parent);
       const node = parent?.children[located.leaf.child];
       if (node?.tag !== '#text' || decodeText(html.slice(node.token.start, node.token.end)) !== located.leaf.text) return null;
