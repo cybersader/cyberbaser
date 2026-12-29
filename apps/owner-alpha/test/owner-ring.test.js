@@ -1,6 +1,7 @@
 import { afterEach, expect, test } from 'bun:test';
 import { sign } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { b64url, ed25519FromSeed, sha256Hex, verifyStatement } from '../../../packages/signed-intent/src/index.js';
@@ -9,7 +10,7 @@ import { DEFAULT_RING_POLICY, ringEntryBytes, ringEntryHash, ringKeyId } from '.
 import { createFirstOwnerRing } from '../../obsidian-cyberbaser/src/core/ring-bootstrap.js';
 import { importOwnerRingCli, runSetupForgeCli } from '../bin/owner-alpha-publisher.js';
 import { validateOwnerAlphaConfig } from '../src/config.js';
-import { ownerRequest } from '../src/publisher/owner-control.js';
+import { ownerRequest, ownerSocketPath } from '../src/publisher/owner-control.js';
 import { RING_FILES } from '../src/publisher/owner-ring.js';
 import { startOwnerServices } from '../src/publisher/owner-services.js';
 import { createDevice } from './signed-device.js';
@@ -261,4 +262,25 @@ test('installed launch and copied config reject report-only approval', async () 
   const config = JSON.parse(await readFile(path.resolve(import.meta.dir, '../owner-alpha.example.json'), 'utf8'));
   expect(() => validateOwnerAlphaConfig({ ...config, owners: { mode: 'report' } })).toThrow();
   expect(() => validateOwnerAlphaConfig({ ...config, publisher: { ...config.publisher, mode: 'report' } })).toThrow();
+});
+
+test('owner control socket refuses a fifth simultaneous connection with owner-busy and recovers when one closes', async () => {
+  const f = await fixture();
+  const address = ownerSocketPath(f.socketPath);
+  const held = [];
+  try {
+    for (let i = 0; i < 4; i += 1) {
+      const socket = await new Promise((resolve, reject) => {
+        const client = net.createConnection({ path: address }, () => resolve(client));
+        client.once('error', reject);
+      });
+      held.push(socket);
+    }
+    await expectRejected(ownerRequest({ socketPath: f.socketPath, op: 'status' }), { code: 'owner-busy' });
+    const released = held.pop();
+    await new Promise((resolve) => { released.once('close', resolve); released.destroy(); });
+    expect(await ownerRequest({ socketPath: f.socketPath, op: 'status' })).toMatchObject({ identity: 'ring', ringState: 'uninitialized' });
+  } finally {
+    for (const socket of held) socket.destroy();
+  }
 });
