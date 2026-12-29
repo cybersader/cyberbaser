@@ -808,10 +808,19 @@ describe('privileged proposal review routes', () => {
     }));
     expect(unknown.status).toBe(400);
 
-    const accepted = await fetch(request(decisionPath, {
+    // This fixture omits document text, so the page cannot be shown and approving needs acknowledgement.
+    const unacknowledged = await fetch(request(decisionPath, {
       method: 'POST',
       headers: { Origin: ORIGIN, Cookie: opened.cookie, 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
+    }));
+    expect(unacknowledged.status).toBe(409);
+    expect(await unacknowledged.json()).toMatchObject({ error: { code: 'unseen-changes-not-acknowledged' } });
+
+    const accepted = await fetch(request(decisionPath, {
+      method: 'POST',
+      headers: { Origin: ORIGIN, Cookie: opened.cookie, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...body, acknowledgedInvisible: true }),
     }));
     expect(accepted.status).toBe(201);
     expect(await accepted.json()).toMatchObject({
