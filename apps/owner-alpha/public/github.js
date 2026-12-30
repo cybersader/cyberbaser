@@ -10,6 +10,8 @@
   const panel = document.getElementById('forge-panel');
   let pollTimer = null;
   let tickTimer = null;
+  let pollAbort = null;
+  let attemptId = 0;
   let lastApp = null;
   let sessionEnded = false;
   const setupMode = root.dataset.mode === 'setup';
@@ -30,9 +32,10 @@
     return node;
   };
 
-  async function call(route, body) {
+  async function call(route, body, signal = null) {
     const init = body === undefined ? { credentials: 'same-origin' }
       : { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...body, csrf }) };
+    if (signal) init.signal = signal;
     let response;
     try { response = await fetch(route, init); } catch { throw new Error('This page lost contact with Cyberbaser. Reload to try again.'); }
     const value = await response.json().catch(() => null);
@@ -46,10 +49,16 @@
   }
 
   function stopTimers() {
+    attemptId += 1;
     clearTimeout(pollTimer);
     clearInterval(tickTimer);
     pollTimer = null;
     tickTimer = null;
+    if (pollAbort) {
+      pollAbort.abort();
+      pollAbort = null;
+    }
+    return attemptId;
   }
 
   function show(...nodes) {
@@ -126,19 +135,22 @@
   }
 
   async function startSignIn(event) {
+    const attempt = stopTimers();
     const trigger = event?.currentTarget;
     if (trigger) trigger.disabled = true;
     try {
       const started = await call('/owner/github/start', {});
+      if (attempt !== attemptId || sessionEnded) return;
       announce({ state: 'waiting-for-code' });
       waiting(started);
     } catch (error) {
+      if (attempt !== attemptId || sessionEnded) return;
       notConnected(error.message);
     }
   }
 
   function waiting({ userCode, verificationUri, expiresAt }) {
-    stopTimers();
+    const attempt = stopTimers();
     const expires = Date.parse(expiresAt);
     const copy = button('Copy code', async () => {
       try { await navigator.clipboard.writeText(userCode); copy.textContent = 'Copied'; }
@@ -146,11 +158,19 @@
     }, 'quiet');
     const timer = el('span', { class: 'pair-timer' });
     const tick = () => {
+      if (attempt !== attemptId) return;
       const seconds = Math.max(0, Math.round((expires - Date.now()) / 1000));
       timer.textContent = `Code works for ${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
     };
     tick();
     tickTimer = setInterval(tick, 1000);
+    const cancel = button('Cancel', async () => {
+      cancel.disabled = true;
+      const cancelAttempt = stopTimers();
+      await call('/owner/github/cancel', {}).catch(() => {});
+      if (cancelAttempt !== attemptId || sessionEnded) return;
+      notConnected();
+    }, 'quiet');
     show(el('div', { class: 'forge-sheet' },
       el('h3', {}, 'Enter this code on GitHub'),
       el('p', { class: 'pair-hint' }, setupMode
@@ -161,13 +181,23 @@
         copy),
       el('div', { class: 'pair-row forge-actions' },
         el('a', { class: 'forge-link-button', href: verificationUri, target: '_blank', rel: 'noopener noreferrer' }, 'Open GitHub'),
-        button('Cancel', async () => { stopTimers(); await call('/owner/github/cancel', {}).catch(() => {}); notConnected(); }, 'quiet')),
+        cancel),
       el('p', { class: 'forge-waiting', role: 'status' }, el('span', { class: 'forge-pulse', 'aria-hidden': 'true' }), 'Waiting for GitHub…', ' ', timer),
     ));
     const poll = async () => {
+      if (attempt !== attemptId || sessionEnded) return;
+      const controller = typeof AbortController === 'function' ? new AbortController() : null;
+      pollAbort = controller;
       let state;
-      try { state = await call('/owner/github/state'); }
-      catch { if (!sessionEnded) pollTimer = setTimeout(poll, 3000); return; }
+      try { state = await call('/owner/github/state', undefined, controller?.signal); }
+      catch {
+        if (pollAbort === controller) pollAbort = null;
+        if (attempt !== attemptId || sessionEnded) return;
+        pollTimer = setTimeout(poll, 3000);
+        return;
+      }
+      if (pollAbort === controller) pollAbort = null;
+      if (attempt !== attemptId || sessionEnded) return;
       if (state.state === 'waiting-for-code') { pollTimer = setTimeout(poll, 2000); return; }
       render(state);
     };
@@ -175,11 +205,16 @@
   }
 
   async function picker(previous = null) {
-    stopTimers();
+    const attempt = stopTimers();
     show(el('div', { class: 'forge-sheet' }, el('h3', {}, 'Pick the repository'), el('p', { class: 'pair-hint' }, 'Looking up the repositories Cyberbaser was installed on…')));
     let listing;
     try { listing = await call('/owner/github/repositories'); }
-    catch (error) { problem({ message: error.message }); return; }
+    catch (error) {
+      if (attempt !== attemptId || sessionEnded) return;
+      problem({ message: error.message });
+      return;
+    }
+    if (attempt !== attemptId || sessionEnded) return;
     // Usable repositories first; the rest stay findable with the reason shown.
     const rows = [...listing.repositories].sort((left, right) => Number(left.problem !== null) - Number(right.problem !== null));
     const search = el('input', {
@@ -319,11 +354,16 @@
   }
 
   function problem(state) {
-    stopTimers();
+    const attempt = stopTimers();
     // Access that is gone can only be restored by signing in again; anything
     // else may clear up, so checking again comes first.
     const gone = ['revoked', 'sign-in-expired'].includes(state.problem) && root.dataset.provider === 'github-app';
-    const retry = button('Check again', async () => { retry.disabled = true; render(await call('/owner/github/check').catch((error) => ({ state: 'problem', message: error.message }))); }, gone ? 'quiet' : '');
+    const retry = button('Check again', async () => {
+      retry.disabled = true;
+      const next = await call('/owner/github/check').catch((error) => ({ state: 'problem', message: error.message }));
+      if (attempt !== attemptId || sessionEnded) return;
+      render(next);
+    }, gone ? 'quiet' : '');
     const webSignIn = lastApp?.signIn === 'web' && setupMode;
     const reconnect = webSignIn ? linkButton('Connect again', '/setup/github/sign-in', gone ? '' : 'quiet')
       : button('Connect again', startSignIn, gone ? '' : 'quiet');
@@ -353,5 +393,9 @@
   }
 
   // Opening the page checks with GitHub, so a removed app or token shows at once.
-  call('/owner/github/check').then(render, (error) => problem({ message: error.message }));
+  const initialAttempt = attemptId;
+  call('/owner/github/check').then(
+    (state) => { if (initialAttempt === attemptId && !sessionEnded) render(state); },
+    (error) => { if (initialAttempt === attemptId && !sessionEnded) problem({ message: error.message }); },
+  );
 })();
