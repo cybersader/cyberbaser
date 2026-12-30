@@ -169,6 +169,7 @@ export async function setupSuggestMode(form: HTMLFormElement): Promise<boolean> 
   const comments: Record<string, string> = {}
   const key = `cyberbaser:suggesting:v2:${form.dataset.pageId}:${manifest.source.sha256}`
   const retryKey = `${key}:retry`
+  let fallbackRetry: { fingerprint: string; idempotencyKey: string } | null = null
   let navigating = false
   const ownerEntry = document.querySelector<HTMLAnchorElement>(".edit-this-page a[href*='/owner/in-place?']")
   const resumeOwnerDraft = () => store(`${key}:paused`, null)
@@ -612,7 +613,7 @@ export async function setupSuggestMode(form: HTMLFormElement): Promise<boolean> 
     for (const view of views) view.model.reset()
     sourceEdits.clear(); history.clear()
     for (const id of Object.keys(comments)) delete comments[id]
-    store(key, null); store(retryKey, null); store(`${key}:paused`, null); render(); exit()
+    store(key, null); store(retryKey, null); store(`${key}:paused`, null); fallbackRetry = null; render(); exit()
   })
   draft.addEventListener("click", () => {
     persist()
@@ -681,8 +682,9 @@ export async function setupSuggestMode(form: HTMLFormElement): Promise<boolean> 
         rationale: [rationale.trim(), commentText].filter(Boolean).join("\n"), evidenceText: evidence ? new URL(evidence).href : "",
       }
       const fingerprint = JSON.stringify(input)
-      const idempotencyKey = retryIdempotencyKey(fingerprint, parseRetryState(stored(retryKey)), crypto.getRandomValues(new Uint8Array(32)))
+      const idempotencyKey = retryIdempotencyKey(fingerprint, parseRetryState(stored(retryKey)) ?? fallbackRetry, crypto.getRandomValues(new Uint8Array(32)))
       const intent = buildSuggestionIntent({ ...input, idempotencyKey })
+      fallbackRetry = { fingerprint, idempotencyKey }
       store(retryKey, JSON.stringify({ fingerprint, idempotencyKey }))
       busy = true; root.contentEditable = "false"; challenge?.submitting(); updateSubmit(); say("Sending for owner review…", true)
       navigating = !finish.needsChallenge
@@ -693,6 +695,7 @@ export async function setupSuggestMode(form: HTMLFormElement): Promise<boolean> 
         for (const view of views) view.model.reset()
         sourceEdits.clear(); history.clear()
         for (const id of Object.keys(comments)) delete comments[id]
+        fallbackRetry = null
         store(key, null); store(retryKey, null); form.reset(); render(); showReview(false); setMode(false)
         entry.focus({ preventScroll: true })
       }
@@ -733,7 +736,7 @@ export async function setupSuggestMode(form: HTMLFormElement): Promise<boolean> 
   discardLeave.addEventListener("click", () => {
     const target = destination; if (!target) return
     for (const view of views) view.model.reset()
-    sourceEdits.clear(); history.clear(); store(key, null); store(retryKey, null)
+    sourceEdits.clear(); history.clear(); fallbackRetry = null; store(key, null); store(retryKey, null)
     leave.hidden = true; destination = undefined; render(); setMode(false)
     // Replay this one approved click. Quartz's existing router retains navigation authority.
     target.click()

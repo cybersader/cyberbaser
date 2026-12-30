@@ -155,6 +155,11 @@ async function browser({ signedIn = false, blocks = [['heading', 'Drill night'],
     }
     // The server has finished, but the reply is lost on the way back.
     if (server.fail === url) { server.fail = null; throw new TypeError('network lost'); }
+    if (server.intercept?.[url]) {
+      const override = server.intercept[url];
+      delete server.intercept[url];
+      return override;
+    }
     return { ok: res.status === 200, status: res.status, json: async () => JSON.parse(res.body), text: async () => res.body };
   }
   const location = { pathname: '/edit', search: '?site=cyberchief&pagePath=%2Fdrill-night' };
@@ -358,4 +363,25 @@ test('refused and cancelled passkeys, added line breaks and accidental sign-out 
   expect(b.content.all('textarea')[0].value).toBe('Drill day');
   await b.click('Sign out');
   expect(b.sessions.size).toBe(0);
+});
+
+test('an HTTP 200 non-receipt JSON reply does not mark edits as sent or drop the retry request ID', async () => {
+  const b = await browser();
+  await b.click('Sign in with a passkey');
+  b.type(0, 'Drill day');
+  await b.click('Preview changes');
+  b.server.intercept = {
+    '/edit/submit': { ok: true, status: 200, json: async () => ({ error: { code: 'blocked' } }), text: async () => '{"error":{"code":"blocked"}}' },
+  };
+  await b.click('Send for review');
+  expect(b.title()).toBe('Edit this page');
+  expect(b.notice.textContent).toContain('Your edits are still in this tab.');
+  expect(b.content.all('textarea')[0].value).toBe('Drill day');
+  let warned = false;
+  b.listeners.beforeunload({ preventDefault() { warned = true; } });
+  expect(warned).toBe(true);
+  await b.click('Preview changes');
+  await b.click('Send for review');
+  expect(b.submits()[1].requestId).toBe(b.submits()[0].requestId);
+  expect(b.title()).toBe('Waiting for the site owner');
 });

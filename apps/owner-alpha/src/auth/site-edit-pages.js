@@ -408,6 +408,9 @@ async function send() {
       draft.body = { handle: page.handle, requestId: draft.requestId, operations: operations() };
     }
     receipt = await post(routes.submit, draft.body);
+    if (typeof receipt?.receiptId !== 'string' || !receipt.receiptId || !Object.hasOwn(outcomes, receipt.status)) {
+      throw new Error('Submission was not confirmed.');
+    }
   } catch (error) {
     // A refusal recorded nothing, so the next attempt may use a fresh handle.
     // With no reply at all, repeat the identical body and let it deduplicate.
