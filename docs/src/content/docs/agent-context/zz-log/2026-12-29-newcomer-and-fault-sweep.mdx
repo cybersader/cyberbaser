@@ -1,0 +1,40 @@
+---
+title: "Newcomer check and fault sweep"
+description: Followed the public instructions as a newcomer, searched for faults with failing tests, and fixed what was confirmed.
+---
+
+The owner asked for research, small code fixes and a lot of testing. Workers followed the public instructions from a clean copy and searched the code for faults. A fault counted only when a test failed because of it. A separate review read every fix before it was combined.
+
+## What changed
+
+The fixes are in two places. PR #23 goes straight to `main`. The rest is on PR #22.
+
+**PR #23**
+- A note whose settings block is never closed, or is closed with `...`, now stops the publish. Before this, its private setting could be missed.
+- The newcomer instructions and scripts work from a clean copy.
+
+**PR #22: publishing and privacy**
+- A note published from outside the allowed folders no longer reveals its original folder or file name in links, redirects, image addresses or the search index. The projection writes the list of such notes to `.cyberbaser/projection.json`, and the Quartz renderer reads it and never publishes it.
+- The vault's own `README.md` or `index.md` is the exception. It has no folder name to hide, and it keeps its edit and source links.
+- Obsidian `%%` comments are removed using the same Markdown parser that renders the page, so code containing `%%` no longer confuses it.
+- Titles, tags and excerpts in search, Mermaid text and redirect pages are treated as text, not HTML.
+- Images with location or personal metadata are refused in more formats.
+
+**PR #22: approval and sign-in**
+- Each approval uses a one-time challenge issued by the server, and survives closing the page, a restart or a refused Apply.
+- The review page shows every changed link address and hidden character.
+- Many unfinished sign-ins can no longer lock out a signed-in owner.
+- A suggestion counts as received only with a valid receipt. Forgejo lists longer than one page are read in full.
+
+**PR #22: releases**
+- The release script refuses output from Docker Compose versions that drop the missing-folder protection (2.38.2 does, 5.5.0 does not).
+
+## Known limits
+
+- Changing the key ring after an approval strands that edit.
+- A server restart clears the public editing inbox.
+- Someone who can reach the private admin address can start 64 sign-ins and delay new ones for up to five minutes. A proxy request limit would prevent this.
+- The Solid starter does not read `.cyberbaser/projection.json`, so its pages still show original folder names.
+- Image checks cover AVIF only by a text search, and do not cover video, audio or C2PA blocks.
+
+These limits need a decision before public-site editing is switched on. Nothing here was deployed, and no pull request was merged.
