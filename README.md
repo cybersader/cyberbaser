@@ -94,11 +94,12 @@ The canonical knowledge base lives in `docs/` and is published to GitHub Pages.
 ```bash
 cd docs
 bun install
-bun run dev              # localhost:4321/cyberbaser/
-bun run dev:host         # bind to 0.0.0.0
-bun run build            # production build
-bun run preview --host   # serve built output
-bun run test:local       # Playwright smoke tests
+bun run dev                      # localhost:4321/cyberbaser/
+bun run dev:host                 # bind to 0.0.0.0
+bun run build                    # production build
+bun run preview --host           # serve built output
+bunx playwright install chromium # once, before test:local
+bun run test:local               # Playwright smoke tests
 ```
 
 ## Contributing
