@@ -14,6 +14,7 @@ import { prepareOwnerPublication } from '../src/owner-publication.js';
 import { OwnerAlphaError } from '../src/errors.js';
 import { BASE, MAPPING, PRIVATE_ID, PRIVATE_PATH, cleanup, publicationFixture } from './publication-fixture.js';
 import { cleanupPublicationReviewFixture, publicationReviewCase } from './publication-readonly-checkpoints.js';
+import { expectRejected } from './async-assert.js';
 
 afterEach(async () => { await Promise.all(cleanup.splice(0).map((root) =>
   cleanupPublicationReviewFixture(root, () => rm(root, { recursive: true, force: true })))); });
@@ -62,12 +63,12 @@ test('writer absence denies direct Publish before any context, source, checkout,
     const runtime = createOwnerPublicationRuntime({ config: data.config, context: data.context, pipeline,
       readNote: forbidden, sourceSession: forbidden, checkoutReady: forbidden, onCompletion: forbidden });
     expect(runtime.publishAvailable).toBe(false);
-    await expect(runtime.publish({ draftId: draft.draftId })).rejects.toMatchObject({ code: 'publication-start-unavailable' });
+    await expectRejected(runtime.publish({ draftId: draft.draftId }), { code: 'publication-start-unavailable' });
     const poison = createOwnerPublicationRuntime({ config: data.config, context: new Proxy({}, { get: forbidden }) });
-    await expect(poison.publish({ draftId: 'invalid' })).rejects.toMatchObject({ code: 'publication-start-unavailable' });
+    await expectRejected(poison.publish({ draftId: 'invalid' }), { code: 'publication-start-unavailable' });
   }
   expect(accesses).toBe(0); expect(data.reads).toBe(1);
-  await expect(readFile(path.join(data.context.storeRoot, 'owner-publication/authorizations', `${draft.draftId}.json`))).rejects.toMatchObject({ code: 'ENOENT' });
+  await expectRejected(readFile(path.join(data.context.storeRoot, 'owner-publication/authorizations', `${draft.draftId}.json`)), { code: 'ENOENT' });
   expect(await data.runtime.readJob(draft.jobId)).toEqual({ status: 'missing' });
   expect(data.runtime.publishAvailable).toBe(true);
 }));
@@ -117,7 +118,7 @@ test('unchanged views enforce the total byte ceiling independently of entry coun
   expect(() => data.runtime.loadCurrent({ viewId: first })).toThrow();
   expect(data.runtime.loadCurrent({ viewId: second }).byteLength).toBe(400_000);
   data.setText('c'.repeat(710_000));
-  await expect(data.prepare()).rejects.toMatchObject({ code: 'publication-view-too-large' });
+  await expectRejected(data.prepare(), { code: 'publication-view-too-large' });
   expect(data.runtime.loadCurrent({ viewId: second }).byteLength).toBe(400_000);
   expect(data.reads).toBe(3); expect(data.sessions).toBe(3);
 }));
@@ -134,8 +135,8 @@ test('pinned Git trust reader preserves significant trailing UTF-8 bytes instead
 test('missing or malformed pinned trust policy refuses preparation, with no permissive fallback', async () => {
   for (const trust of [null, '[]\n', 'broken: [\n']) {
     const data = await publicationFixture({ trust });
-    await expect(data.prepare()).rejects.toMatchObject({ code: 'publication-immediate-checks-failed' });
-    await expect(readFile(path.join(data.context.storeRoot, 'owner-publication/drafts'))).rejects.toMatchObject({ code: 'ENOENT' });
+    await expectRejected(data.prepare(), { code: 'publication-immediate-checks-failed' });
+    await expectRejected(readFile(path.join(data.context.storeRoot, 'owner-publication/drafts')), { code: 'ENOENT' });
   }
 });
 
@@ -149,7 +150,7 @@ test('actual durable pipeline acceptance and concurrent duplicate Publish share 
   expect(status.status).toBe('present');
   expect(status.session.origin.reference.source.identity).toBe(PRIVATE_ID);
   expect(status.publication.draftId).toBe(draft.draftId);
-  data.setSource(); // same bytes, newer coherent save version must still refuse.
+  data.setSource(BASE, 7); // Same advisory version, different text.
   data.renderGate.resolve({ ok: true, rendered: { witnesses: { old: 'old', new: 'new' } } });
   const completed = await data.completion;
   expect(completed.state).toBe('blocked-pre-apply');
@@ -170,7 +171,7 @@ test('a source save AFTER successful rendering and final checkout verification s
     runPreApplyChecks: async () => { const checks = await data.renderGate.promise; rendered = true; return checks; },
     assertCheckoutReady: async (config) => {
       const ready = await assertCheckoutReady(config, { git: data.git });
-      if (rendered) data.setSource(); // completed render, then checkout, then host save.
+      if (rendered) data.setSource(BASE, 7); // completed render, then checkout, then host save.
       return ready;
     },
     applyAcceptedOperation: async () => { effects += 1; throw new Error('must not apply'); },
@@ -203,7 +204,7 @@ test('guard keeps stale source, missing or tampered authorization, and missing d
     }
     await data.runtime.publish({ draftId: draft.draftId });
     const authorization = path.join(data.context.storeRoot, 'owner-publication/authorizations', `${draft.draftId}.json`);
-    if (condition === 'stale') data.setSource();
+    if (condition === 'stale') data.setSource(BASE, 7);
     if (condition === 'missing-authorization') await rm(authorization);
     if (condition === 'missing-draft') await rm(path.join(data.context.storeRoot, 'owner-publication/drafts', `${draft.draftId}.json`));
     if (condition === 'tampered-authorization') {
@@ -243,7 +244,7 @@ test('guard allowlisted codes use fixed messages and never copy a known error me
   Object.defineProperty(known, 'message', { get() { getters += 1; throw new Error(PRIVATE_PATH); } });
   Object.defineProperty(known, 'details', { get() { getters += 1; throw new Error(PRIVATE_ID); } });
   const session = { origin: { type: 'owner-publication', get draftId() { throw known; } } };
-  await expect(guard({ jobId: 'synthetic-unstarted', session, operation: {} })).rejects.toMatchObject({ code: 'publication-authorization-mismatch',
+  await expectRejected(guard({ jobId: 'synthetic-unstarted', session, operation: {} }), { code: 'publication-authorization-mismatch',
     message: 'publication owner authorization does not match the reviewed draft', details: {} });
   expect(getters).toBe(0);
 });

@@ -10,6 +10,7 @@ import { createOwnerHandoffStore, deriveOwnerDirect, authorizeOwnerDirect, guard
 import { defineStoreContext } from '../src/store.js';
 import { readJsonArtifact } from '../src/artifacts.js';
 import { applyEditorOperation } from '../src/operation.js';
+import { expectRejected } from './async-assert.js';
 
 const cleanups = [];
 afterEach(async () => { for (const root of cleanups.splice(0)) await rm(root, { recursive: true, force: true }); });
@@ -89,12 +90,12 @@ test('owner-direct immutable authority binds all exact operations, session and p
   expect(record.authority).toBe('owner-direct'); expect(record.source.baseCommit).toBe(f.session.baseCommit);
   expect(record.operationsDigest).toMatch(/^sha256:/);
   expect(applyEditorOperation(session, derived.operation).toString()).toBe(text.replace('**bold**', '*bold*').replace('teh', 'the'));
-  await expect(authorizeOwnerDirect({ context: f.context, jobId: 'OA-direct-test', ...derived })).rejects.toHaveProperty('code', 'artifact-already-exists');
+  expect(await expectRejected(authorizeOwnerDirect({ context: f.context, jobId: 'OA-direct-test', ...derived }))).toHaveProperty('code', 'artifact-already-exists');
   const modified = structuredClone(derived.operation); modified.proposal.changeSet.files[0].operations[1].replacement = 'bad';
-  await expect(guardOwnerDirect({ context: f.context, config: f.config, jobId: 'OA-direct-test', session, operation: modified })).rejects.toHaveProperty('code', 'owner-direct-authority-mismatch');
-  await expect(guardOwnerDirect({ context: f.context, config: f.config, jobId: 'OA-other', session, operation: derived.operation })).rejects.toHaveProperty('code', 'owner-direct-authority-mismatch');
+  expect(await expectRejected(guardOwnerDirect({ context: f.context, config: f.config, jobId: 'OA-direct-test', session, operation: modified }))).toHaveProperty('code', 'owner-direct-authority-mismatch');
+  expect(await expectRejected(guardOwnerDirect({ context: f.context, config: f.config, jobId: 'OA-other', session, operation: derived.operation }))).toHaveProperty('code', 'owner-direct-authority-mismatch');
   await rm(path.join(f.context.storeRoot, 'owner-direct/OA-direct-test.json'));
-  await expect(guardOwnerDirect({ context: f.context, config: f.config, jobId: 'OA-direct-test', session, operation: derived.operation })).rejects.toHaveProperty('code', 'artifact-not-found');
+  expect(await expectRejected(guardOwnerDirect({ context: f.context, config: f.config, jobId: 'OA-direct-test', session, operation: derived.operation }))).toHaveProperty('code', 'artifact-not-found');
 });
 
 test('handoff storage is bounded, expires and holds no durable authority', () => {

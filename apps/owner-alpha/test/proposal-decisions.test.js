@@ -42,6 +42,7 @@ import {
   resolveStorePath,
   validateOwnerAlphaConfig,
 } from '../src/index.js';
+import { expectRejected } from './async-assert.js';
 
 const execFileAsync = promisify(execFile);
 const APP_ROOT = path.resolve(import.meta.dir, '..');
@@ -402,7 +403,7 @@ describe('immutable owner proposal decisions', () => {
     await writeFile(temporary, '{}\n', { mode: 0o600 });
     await recoverProposalDecisions(project.context);
     expect(await readFile(indexFile)).toEqual(expected);
-    await expect(readFile(temporary)).rejects.toMatchObject({ code: 'ENOENT' });
+    await expectRejected(readFile(temporary), { code: 'ENOENT' });
   });
 
   test('retains create-once authority after an index-write interruption', async () => {

@@ -35,6 +35,7 @@
 
 | Topic | Canonical page |
 |---|---|
+| Owner identity: one key ring, signed publishing settings, server-only sign-in and recovery | `design/owner-identity.mdx` |
 | Real owner setup: proposed hosting, identity-authorized publishing and source preservation | `development/real-owner-setup-plan.mdx` |
 | TrueNAS container viability: package/platform evidence, publisher-renderer boundaries and conditional VM choice | `research/truenas-container-viability.mdx` |
 | Community operating model: people, four journeys, earned trust versus scoped grants, private sharing, near/next/long-term configurations | `design/contribution-trust-and-access.mdx` |

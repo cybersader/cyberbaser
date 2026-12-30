@@ -2318,7 +2318,7 @@ main .content-panel:has(+ .content-panel .cb-hero) {
  * Pre-existing. Documented here so the vocabulary is in one place.
  *
  *   <div class="cb-tree">
- *     <div class="cb-tree-hd"><span class="cb-tree-fold">▾</span> cyberbase · main<span class="cb-tree-tag">yours</span></div>
+ *     <div class="cb-tree-hd"><span class="cb-tree-fold">⌄</span> cyberbase · main<span class="cb-tree-tag">yours</span></div>
  *     <div class="cb-tree-row"><svg class="cb-tree-ic" …/>zero-trust.md</div>
  *     <div class="cb-tree-row cb-tree-hot"><svg class="cb-tree-ic" …/>publish.yml<span class="cb-tree-tag">policy</span></div>
  *   </div>
@@ -2682,11 +2682,19 @@ main .content-panel:has(+ .content-panel .cb-hero) {
 }
 .sl-markdown-content details > summary::-webkit-details-marker { display: none; }
 .sl-markdown-content details > summary::before {
-  content: '▸';
+  /* Down chevron that flips up when open. No sideways triangles (owner rule, 2026-12-05). */
+  content: '';
   flex: 0 0 auto;
-  color: var(--sl-color-accent);
-  font-size: 0.8em;
+  align-self: center;
+  width: 0.4em;
+  height: 0.4em;
+  margin: 0 0.1em 0.2em;
+  border-right: 2px solid var(--sl-color-accent);
+  border-bottom: 2px solid var(--sl-color-accent);
+  transform: rotate(45deg);
+  transition: transform 0.15s ease;
 }
-.sl-markdown-content details[open] > summary::before { content: '▾'; }
+.sl-markdown-content details[open] > summary::before { transform: translateY(0.18em) rotate(-135deg); }
+@media (prefers-reduced-motion: reduce) { .sl-markdown-content details > summary::before { transition: none; } }
 .sl-markdown-content details > summary:hover { color: var(--sl-color-accent-high); }
 .sl-markdown-content details > summary + * { margin-top: 0.3rem; }

@@ -2,7 +2,7 @@ import { test, expect } from 'bun:test';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { select, selectFiles, RULES } from '../src/select.js';
+import { select, selectFiles, selectTree, RULES } from '../src/select.js';
 import { extractRefs } from '../src/links.js';
 
 const fm = (obj, body = 'body\n') => `---\n${Object.entries(obj).map(([k, v]) => `${k}: ${JSON.stringify(v)}`).join('\n')}\n---\n\n${body}`;
@@ -344,6 +344,25 @@ test('raw HTML media in a published note makes its asset reachable; code and ext
   expect(refs.htmlSrcs.map((x) => x.target)).toEqual(['a b.png', 'c.webp']);
 });
 
+test('selectTree: same answer as select() from an in-memory tree; missing or bad publish.yml fails closed', () => {
+  const files = vault();
+  const yml = 'allow:\n  - cyber/**\n  - tools/**\n';
+  expect(selectTree(files, yml).published).toEqual(run(files).published);
+  expect(selectTree({ ...files, 'publish.yml': yml }, yml).published).toEqual(run(files).published);
+  expect(selectTree(files, null)).toMatchObject({ published: [], errors: [{ code: 'config-missing' }] });
+  expect(selectTree(files, 'allow: [')).toMatchObject({ published: [], errors: [{ code: 'config-unparseable' }] });
+});
+
+test('fault reproduction: allowlisted notes with legacy-closed or unclosed frontmatter containing cb-publish:false or draft:true must not publish', () => {
+  const files = vault({
+    'cyber/legacy-closed-private.md': '---\ncb-publish: false\ndraft: true\n...\nPrivate body.\n',
+    'cyber/unclosed-private.md': '---\ncb-publish: false\ndraft: true\nPrivate body.\n',
+  });
+  const { published } = run(files);
+  expect(published).not.toContain('cyber/legacy-closed-private.md');
+  expect(published).not.toContain('cyber/unclosed-private.md');
+});
+
 // --------------------------------------------------- unclosed frontmatter matrix
 
 const FRONTMATTER_MATRIX = [
@@ -394,16 +413,17 @@ test('shared frontmatter matrix: unclosed and dot-closed blocks fail closed; val
 
 test('assets referenced only by a note with an unclosed or dot-closed settings block never publish', () => {
   const { published, errors, report } = selectFiles({
-    'cyber/unclosed.md': '---\ncb-publish: false\nSee ![[secret-a.png]] and ![alt](secret-b.png) and <img src="secret-c.png">.\n',
+    'cyber/unclosed.md': '---\ncb-publish: false\ncover: shared/secret-e.png\nSee ![[secret-a.png]] and ![alt](secret-b.png) and <img src="secret-c.png">.\n',
     'cyber/dot-closed.md': '---\ndraft: true\n...\nSee ![[secret-d.png]].\n',
     'shared/secret-a.png': null,
     'shared/secret-b.png': null,
     'shared/secret-c.png': null,
     'shared/secret-d.png': null,
+    'shared/secret-e.png': null,
   }, CONFIG);
   expect(published).toEqual([]);
   expect(errors.map((e) => e.path).sort()).toEqual(['cyber/dot-closed.md', 'cyber/unclosed.md']);
-  for (const asset of ['shared/secret-a.png', 'shared/secret-b.png', 'shared/secret-c.png', 'shared/secret-d.png']) {
+  for (const asset of ['shared/secret-a.png', 'shared/secret-b.png', 'shared/secret-c.png', 'shared/secret-d.png', 'shared/secret-e.png']) {
     expect(deniedRule(report, asset)).toBe(RULES.ASSET_UNREACHABLE);
   }
 });

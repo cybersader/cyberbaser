@@ -1,0 +1,195 @@
+{
+  "note": "Conformance vectors for @cyberbaser/signed-intent admin intents, format v1. Deterministic: Ed25519 signatures over the exact bytes.",
+  "admin": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "device": {
+    "keyId": "5cb3630ef9a9e46fdd535a519407e4e2c3d0b5c4f5066c54ffa11e7becd2db91",
+    "type": "ed25519",
+    "publicKey": "_RckOFqgx1tk-3jNYC-h2ZH96_drE8WO1wLqyDXp9hg"
+  },
+  "intents": {
+    "site-add": {
+      "intent": {
+        "v": 1,
+        "admin": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "keyId": "5cb3630ef9a9e46fdd535a519407e4e2c3d0b5c4f5066c54ffa11e7becd2db91",
+        "nonce": "AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI",
+        "issuedAt": 1800000000000,
+        "expiresAt": 1800000120000,
+        "kind": "site-add",
+        "subject": {
+          "label": "Cyberchief",
+          "repository": "example/cyberchief",
+          "owner": "Dad"
+        }
+      },
+      "bytesUtf8": "cyberbaser.admin-intent.v1\n{\"admin\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"expiresAt\":1800000120000,\"issuedAt\":1800000000000,\"keyId\":\"5cb3630ef9a9e46fdd535a519407e4e2c3d0b5c4f5066c54ffa11e7becd2db91\",\"kind\":\"site-add\",\"nonce\":\"AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI\",\"subject\":{\"label\":\"Cyberchief\",\"owner\":\"Dad\",\"repository\":\"example/cyberchief\"},\"v\":1}",
+      "digestHex": "4cfae6a4b9226d16fcf26a92070ea9a94ef77d94f1c84f51971024fb1b88c651",
+      "signature": "i5HmGrMJy-V7hYCi5wFs9wc0pCH6aqwRMS3balLgUtJTVCcLbnnigpCIXi-o8iE0tcm2915AEbRKUQpXFppMCg"
+    },
+    "site-pause": {
+      "intent": {
+        "v": 1,
+        "admin": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "keyId": "5cb3630ef9a9e46fdd535a519407e4e2c3d0b5c4f5066c54ffa11e7becd2db91",
+        "nonce": "AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI",
+        "issuedAt": 1800000000000,
+        "expiresAt": 1800000120000,
+        "kind": "site-pause",
+        "subject": {
+          "site": "cyberchief"
+        }
+      },
+      "bytesUtf8": "cyberbaser.admin-intent.v1\n{\"admin\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"expiresAt\":1800000120000,\"issuedAt\":1800000000000,\"keyId\":\"5cb3630ef9a9e46fdd535a519407e4e2c3d0b5c4f5066c54ffa11e7becd2db91\",\"kind\":\"site-pause\",\"nonce\":\"AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI\",\"subject\":{\"site\":\"cyberchief\"},\"v\":1}",
+      "digestHex": "e4ae0062806942120f49b71dd8da4a346a2d6a1f3da7fe30742419026ec91a9a",
+      "signature": "zy1TB63nvWhNifDcWngp7xeM-BDn-DiFkVudyjDOqKrpoQSFcZp8JnZ7dnPgeZ3zCxfr3VrAfuMJgWbFm5UpBg"
+    },
+    "site-resume": {
+      "intent": {
+        "v": 1,
+        "admin": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "keyId": "5cb3630ef9a9e46fdd535a519407e4e2c3d0b5c4f5066c54ffa11e7becd2db91",
+        "nonce": "AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI",
+        "issuedAt": 1800000000000,
+        "expiresAt": 1800000120000,
+        "kind": "site-resume",
+        "subject": {
+          "site": "cyberchief"
+        }
+      },
+      "bytesUtf8": "cyberbaser.admin-intent.v1\n{\"admin\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"expiresAt\":1800000120000,\"issuedAt\":1800000000000,\"keyId\":\"5cb3630ef9a9e46fdd535a519407e4e2c3d0b5c4f5066c54ffa11e7becd2db91\",\"kind\":\"site-resume\",\"nonce\":\"AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI\",\"subject\":{\"site\":\"cyberchief\"},\"v\":1}",
+      "digestHex": "7ee4cdfc228085cdf9992be675ca04380d272942d9be70b6716424bce88076ea",
+      "signature": "YOXroAnRYW0rnpGUGVZfq5wxGDadt8z8b7RM4HipPo8qXmB0rLCRh3_tPvvRMw8_tu0tEutdLyP4ehDmNPpaCw"
+    },
+    "owner-invite": {
+      "intent": {
+        "v": 1,
+        "admin": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "keyId": "5cb3630ef9a9e46fdd535a519407e4e2c3d0b5c4f5066c54ffa11e7becd2db91",
+        "nonce": "AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI",
+        "issuedAt": 1800000000000,
+        "expiresAt": 1800000120000,
+        "kind": "owner-invite",
+        "subject": {
+          "site": "cyberchief",
+          "sealTo": "BGsX0fLhLEJH-Lzm5WOkQPJ3A32BLeszoPShOUXYmMKWT-NC4v4af5uO5-tKfA-eFivOM1drMV7Oy7ZAaDe_UfU"
+        }
+      },
+      "bytesUtf8": "cyberbaser.admin-intent.v1\n{\"admin\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"expiresAt\":1800000120000,\"issuedAt\":1800000000000,\"keyId\":\"5cb3630ef9a9e46fdd535a519407e4e2c3d0b5c4f5066c54ffa11e7becd2db91\",\"kind\":\"owner-invite\",\"nonce\":\"AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI\",\"subject\":{\"sealTo\":\"BGsX0fLhLEJH-Lzm5WOkQPJ3A32BLeszoPShOUXYmMKWT-NC4v4af5uO5-tKfA-eFivOM1drMV7Oy7ZAaDe_UfU\",\"site\":\"cyberchief\"},\"v\":1}",
+      "digestHex": "c8fd579bf196c4e7261f802a059bf396147f0ccf996189273b3806e9f8abe817",
+      "signature": "GWKT1a16AWmr_jkce9V7Y_9J6sUt6Mm7Vr0iMKQnT_VjMWhFC92buy73_ebVViW3MQ0TrWz0x7AE83sKjQDACg"
+    },
+    "owner-invite-revoke": {
+      "intent": {
+        "v": 1,
+        "admin": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "keyId": "5cb3630ef9a9e46fdd535a519407e4e2c3d0b5c4f5066c54ffa11e7becd2db91",
+        "nonce": "AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI",
+        "issuedAt": 1800000000000,
+        "expiresAt": 1800000120000,
+        "kind": "owner-invite-revoke",
+        "subject": {
+          "site": "cyberchief"
+        }
+      },
+      "bytesUtf8": "cyberbaser.admin-intent.v1\n{\"admin\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"expiresAt\":1800000120000,\"issuedAt\":1800000000000,\"keyId\":\"5cb3630ef9a9e46fdd535a519407e4e2c3d0b5c4f5066c54ffa11e7becd2db91\",\"kind\":\"owner-invite-revoke\",\"nonce\":\"AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI\",\"subject\":{\"site\":\"cyberchief\"},\"v\":1}",
+      "digestHex": "281483c197ff2030e803a8f214adfee0628e60051bd9699f5055c08ef05e542d",
+      "signature": "I4sNOgGfXOt9sMRzcgY8CiQsmMSilB8dKnZmPvtRj7LnptXjT4IPLyFlXybQyKFYektMbvJXPMKDDkC5rgiiCQ"
+    }
+  },
+  "invalid": [
+    {
+      "name": "unknown member",
+      "intent": {
+        "v": 1,
+        "admin": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "keyId": "5cb3630ef9a9e46fdd535a519407e4e2c3d0b5c4f5066c54ffa11e7becd2db91",
+        "nonce": "AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI",
+        "issuedAt": 1800000000000,
+        "expiresAt": 1800000120000,
+        "kind": "site-pause",
+        "subject": {
+          "site": "cyberchief"
+        },
+        "note": "x"
+      }
+    },
+    {
+      "name": "publish kind",
+      "intent": {
+        "v": 1,
+        "admin": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "keyId": "5cb3630ef9a9e46fdd535a519407e4e2c3d0b5c4f5066c54ffa11e7becd2db91",
+        "nonce": "AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI",
+        "issuedAt": 1800000000000,
+        "expiresAt": 1800000120000,
+        "kind": "publish",
+        "subject": {
+          "site": "cyberchief"
+        }
+      }
+    },
+    {
+      "name": "lifetime over 5 minutes",
+      "intent": {
+        "v": 1,
+        "admin": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "keyId": "5cb3630ef9a9e46fdd535a519407e4e2c3d0b5c4f5066c54ffa11e7becd2db91",
+        "nonce": "AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI",
+        "issuedAt": 1800000000000,
+        "expiresAt": 1800000300001,
+        "kind": "site-pause",
+        "subject": {
+          "site": "cyberchief"
+        }
+      }
+    },
+    {
+      "name": "bad slug",
+      "intent": {
+        "v": 1,
+        "admin": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "keyId": "5cb3630ef9a9e46fdd535a519407e4e2c3d0b5c4f5066c54ffa11e7becd2db91",
+        "nonce": "AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI",
+        "issuedAt": 1800000000000,
+        "expiresAt": 1800000120000,
+        "kind": "site-pause",
+        "subject": {
+          "site": "../site-1"
+        }
+      }
+    },
+    {
+      "name": "seal key not a point",
+      "intent": {
+        "v": 1,
+        "admin": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "keyId": "5cb3630ef9a9e46fdd535a519407e4e2c3d0b5c4f5066c54ffa11e7becd2db91",
+        "nonce": "AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI",
+        "issuedAt": 1800000000000,
+        "expiresAt": 1800000120000,
+        "kind": "owner-invite",
+        "subject": {
+          "site": "cyberchief",
+          "sealTo": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE"
+        }
+      }
+    },
+    {
+      "name": "label with markup",
+      "intent": {
+        "v": 1,
+        "admin": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "keyId": "5cb3630ef9a9e46fdd535a519407e4e2c3d0b5c4f5066c54ffa11e7becd2db91",
+        "nonce": "AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI",
+        "issuedAt": 1800000000000,
+        "expiresAt": 1800000120000,
+        "kind": "site-add",
+        "subject": {
+          "label": "<b>x</b>",
+          "repository": "a/b",
+          "owner": null
+        }
+      }
+    }
+  ]
+}

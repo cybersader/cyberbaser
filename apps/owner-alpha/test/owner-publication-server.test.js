@@ -13,6 +13,7 @@ import { createEditSession, defaultGitRunner } from '../src/source.js';
 import { documentProjection } from '@cyberbaser/review-projection';
 import { EDITED, MAPPING, PRIVATE_ID, PRIVATE_PATH, cleanup, command, publicationFixture } from './publication-fixture.js';
 import { cleanupPublicationReviewFixture, publicationReviewCase } from './publication-readonly-checkpoints.js';
+import { expectRejectedToThrow } from './async-assert.js';
 
 const ORIGIN = 'http://127.0.0.1:4317';
 const CSRF = 'b'.repeat(43);
@@ -188,7 +189,7 @@ test('read-only changed review omits Publish and router denies before body consu
   const readonly = createOwnerPublicationRuntime({ config: data.config, context: data.context, readNote: data.readNote });
   for (const missingLoader of [undefined, null]) {
     const incomplete = { ...readonly, loadCurrent: missingLoader };
-    await expect(handler(data, { service: incomplete })).rejects.toThrow('loadCurrent');
+    await expectRejectedToThrow(handler(data, { service: incomplete }), 'loadCurrent');
   }
   let unavailableLoads = 0;
   const unavailable = await handler(data, { service: { ...readonly, loadCurrent() {
@@ -243,9 +244,10 @@ test('Publish returns actual durable acceptance and normal job progress, with tr
   const data = await publicationFixture(); const app = await handler(data); const { draft } = await data.prepare();
   const accepted = await app.post('/api/publication/publish', { draftId: draft.draftId, csrf: CSRF }); expect(accepted.status).toBe(202);
   const text = await accepted.text(); privateAbsent(text); const receipt = JSON.parse(text);
+  await data.renderEntered.promise;
   const job = await app.fetch(request(receipt.statusUrl, { cookie: app.cookie })); const html = await job.text(); privateAbsent(html); expect(html).toContain('class="publication-shell publication-job"'); expect(html).toContain('<h1>Page</h1>');
   const json = await app.fetch(request(`/api/jobs/${draft.jobId}`, { cookie: app.cookie })); const safe = await json.text(); privateAbsent(safe); expect(JSON.parse(safe).origin).toEqual({ type: 'owner-publication', relativePath: MAPPING.relativePath });
-  data.setSource(); data.renderGate.resolve({ ok: true }); await data.completion;
+  data.setSource(EDITED.replace('new', 'next'), 7); data.renderGate.resolve({ ok: true }); await data.completion;
   const review = await app.fetch(request(`/owner/publication/${draft.draftId}`, { cookie: app.cookie }));
   const terminal = await review.text(); privateAbsent(terminal); expect(terminal).toContain('will not start again'); expect(terminal).not.toContain('id="publication-form"');
   data.setUnavailable(); const replay = await app.post('/api/publication/publish', { draftId: draft.draftId, csrf: CSRF }); expect(replay.status).toBe(202); privateAbsent(await replay.text());
@@ -274,8 +276,8 @@ test('inline review marks words without changing literal notation or inventing r
   const details = html.slice(html.indexOf('<section id="publication-review-details">'));
   expect(details).toContain('<details id="publication-previous-version"><summary>Pinned repository version</summary>');
   expect(details).toContain('<summary>Exact source and review details</summary>');
-  expect(details).toContain('<h3>Pinned repository version · exact source</h3><pre># Synthetic page\n\nThe old value.\n</pre>');
-  expect(details).toContain('<h3>Entire proposed version · exact source</h3><pre># Synthetic page\n\nThe new `{++literal++}` value.\n</pre>');
+  expect(details).toContain('<h3>Pinned repository version: exact source</h3><pre># Synthetic page\n\nThe old value.\n</pre>');
+  expect(details).toContain('<h3>Entire proposed version: exact source</h3><pre># Synthetic page\n\nThe new `{++literal++}` value.\n</pre>');
   expect(details).toContain('Authoritative exact operation');
   expect(html).not.toContain('Accept change'); expect(html).not.toContain('Reject change');
   expect(html).not.toContain('compares derived endpoint projections, not source-span mapping or authoring history');

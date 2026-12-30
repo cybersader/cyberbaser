@@ -1,0 +1,24 @@
+---
+title: TrueNAS owner key ring rehearsal
+slug: agent-context/zz-log/2026-11-29-truenas-owner-ring
+description: A local one-app rehearsal proved ring pinning, checkpoint recovery and one exact approved publish without changing an appliance.
+---
+
+New one-app containers default to ring authority through the root-owned `ownerRing` install-record field. Explicit `false` and older records without the field keep legacy enrollment and owner lists. There is no legacy-to-ring migration. The new TrueNAS layout gives the publisher alone a durable `publisher/checkpoint` bind (`65533:65530`, `0700`), separate from the ring history under `publisher/state`. Neither the node nor the config reconciler mounts the checkpoint. Setup explains the private admin handoff instead of offering a publishing code. The publisher does not serve an enrollment listener in ring mode.
+
+## Evidence
+
+The rootful Docker rehearsal used the three TrueNAS roles with fixed names, bounded CPU and memory, disposable paths, no external network, a synthetic forge and a locally compiled candidate layered on the checked offline runtime. It was not a release build. The final ring run verified:
+
+- The baked default refused a missing checkpoint mount. Before pinning, an approval challenge was refused. Missing and wrong pins, admin access from the node account, and legacy code issuance were also refused. The verified publisher account accepted only the correct public genesis and fingerprint over its private admin handoff.
+- The gatekeeper set a pending recovery request's observation within the measured local import window and used the default 72-hour wait. Both roles restarted and later had new container IDs while retaining the publisher identity, ring head, and exact observation and deadline. No secret or legacy enrollment material appeared in publisher logs.
+- The pending exact job did not push unsigned. A fresh approval from a removed device and a current device approval with an older restored checkpoint both returned `owner-approval-invalid`; the synthetic forge had no push and its branch stayed unchanged. Current signed history remained intact during the checkpoint restore. Re-importing that newer history restored challenges without reviving the removed device. When both checkpoint and history are rolled back together, their agreement does not prove freshness; that case remains outside the trust boundary.
+- A new approval under the default device policy produced exactly one one-path commit and one authenticated forge push. The authenticated stock Quartz reader served the new note after both roles were recreated again. The largest observed node peak was 1,320,300,544 bytes, below the 1.5 GiB limit, with no OOM events. This is a synthetic note, not a real-vault budget measurement.
+
+A separate local run with an older record shape (field absent) exercised private legacy code enrollment, preservation of the list across recreation, and one legacy-signed fixture push. Both runs removed their containers, network, scratch and candidate image. The focused shell syntax and Bun checks passed: **68 tests, 771 assertions**. An earlier run hit the old smoke's setup-ready polling; the current test fetches the ready page and verifies the signed-in handoff on a fresh connection. The refusal cases now use the same pending job before its one authorized push, rather than starting a second job while the first job waits for post-push deployment discovery on the synthetic forge.
+
+```sh
+heavy-run --express --unit-slice heavy-builds.slice --max-runtime 115 -- bash deploy/owner-alpha/one-app/test/truenas-ring-rehearse.sh
+```
+
+Run the same command with `--legacy` appended for the retained-record check. Before an authorized real test-site activation, verify actual appliance and backup boundaries, prove unlock from the intended installed approval device, and agree whether to start fresh or design a separate migration. No live TrueNAS app, repository, credentials or ring changed.

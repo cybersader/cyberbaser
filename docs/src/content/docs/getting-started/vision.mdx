@@ -687,12 +687,18 @@ One former non-goal has been promoted to an open question rather than a "no": **
 }
 .sl-markdown-content details.cbv-more > summary::-webkit-details-marker { display: none; }
 .sl-markdown-content details.cbv-more > summary::before {
-  content: '▸';
+  content: '';
   flex: 0 0 auto;
-  color: var(--sl-color-accent);
+  align-self: center;
+  width: 0.4em;
+  height: 0.4em;
+  margin: 0 0.1em 0.2em;
+  border-right: 2px solid var(--sl-color-accent);
+  border-bottom: 2px solid var(--sl-color-accent);
+  transform: rotate(45deg);
   transition: transform 0.15s ease;
 }
-.sl-markdown-content details.cbv-more[open] > summary::before { transform: rotate(90deg); }
+.sl-markdown-content details.cbv-more[open] > summary::before { transform: translateY(0.18em) rotate(-135deg); }
 .sl-markdown-content details.cbv-more[open] { padding-bottom: 1rem; }
 .sl-markdown-content details.cbv-more > summary + * { margin-top: 0; }
 .sl-markdown-content details.cbv-more > :not(summary) { font-size: 0.94rem; }

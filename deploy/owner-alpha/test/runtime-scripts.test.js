@@ -222,9 +222,21 @@ describe('readiness health check', () => {
     await mkdir(run, { mode: 0o700 });
 
     let seenHost;
+    let mode = 'ok';
     const server = createHttpServer((request, response) => {
       seenHost = request.headers.host;
-      response.writeHead(request.url === '/cyberbase/' ? 200 : 404);
+      if (request.url !== '/cyberbase/') { response.writeHead(404); response.end(); return; }
+      if (mode === 'session-required') {
+        response.writeHead(403, { 'Content-Type': 'application/json' });
+        response.end(JSON.stringify({ error: { code: 'owner-session-required' } }));
+        return;
+      }
+      if (mode === 'other-403') {
+        response.writeHead(403, { 'Content-Type': 'application/json' });
+        response.end(JSON.stringify({ error: { code: 'forbidden' } }));
+        return;
+      }
+      response.writeHead(200);
       response.end('ok');
     });
     await new Promise((resolve, reject) => server.listen(0, '127.0.0.1', resolve).once('error', reject));
@@ -240,6 +252,10 @@ describe('readiness health check', () => {
     expect((await lstat(readyFile)).mode & 0o777).toBe(0o600);
     await checkOwnerAlphaHealth({ configFile, readyFile });
     expect(seenHost).toBe(`127.0.0.1:${readerPort}`);
+    mode = 'session-required';
+    await checkOwnerAlphaHealth({ configFile, readyFile });
+    mode = 'other-403';
+    await expect(checkOwnerAlphaHealth({ configFile, readyFile })).rejects.toThrow();
     await new Promise((resolve) => server.close(resolve));
   });
 });

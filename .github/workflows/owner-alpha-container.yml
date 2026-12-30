@@ -5,6 +5,7 @@ on:
     branches: [main]
     paths:
       - 'apps/account-free-intake/**'
+      - 'apps/obsidian-cyberbaser/**'
       - 'apps/owner-alpha/**'
       - 'packages/account-free-intake/**'
       - 'packages/correction/**'
@@ -23,6 +24,7 @@ on:
   pull_request:
     paths:
       - 'apps/account-free-intake/**'
+      - 'apps/obsidian-cyberbaser/**'
       - 'apps/owner-alpha/**'
       - 'packages/account-free-intake/**'
       - 'packages/correction/**'
@@ -74,6 +76,7 @@ jobs:
           bun install --cwd packages/proposal-review --frozen-lockfile
           bun install --cwd packages/account-free-intake --frozen-lockfile
           bun install --cwd apps/account-free-intake --frozen-lockfile
+          bun install --cwd apps/obsidian-cyberbaser --frozen-lockfile
           bun install --cwd apps/owner-alpha --frozen-lockfile
 
       - name: Install the locked browser fixture dependencies
@@ -81,6 +84,18 @@ jobs:
         run: |
           bun install --frozen-lockfile
           bunx playwright install --with-deps chromium
+
+      - name: Allow unshare to create user namespaces for native renderer tests
+        run: |
+          sudo tee /etc/apparmor.d/unshare >/dev/null <<'PROFILE'
+          abi <abi/4.0>,
+          include <tunables/global>
+          profile unshare /usr/bin/unshare flags=(unconfined) {
+            userns,
+          }
+          PROFILE
+          sudo apparmor_parser -r /etc/apparmor.d/unshare
+          /usr/bin/unshare --user --map-root-user --net true
 
       - name: Run owner-alpha application tests
         run: bun test apps/owner-alpha/test

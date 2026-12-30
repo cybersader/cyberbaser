@@ -1,0 +1,24 @@
+---
+title: Native installed setup handover
+description: The installed Linux node took over from its wizard and the desktop setup session disconnected on signed readiness.
+---
+
+The native Linux setup session now has installed-runtime evidence, not just a simulated handover. In a disposable Fedora systemd container, Cyberbaser moved from setup through switching to normal operation on the **same signed instance and service generation**, without restarting the node. The helper closed its Chromium window, SSH processes, bridges and private profile after it verified normal readiness. The normal owner endpoint still required a session. An explicit fixture-only restart then produced a fresh generation for the same pinned instance.
+
+## What changed
+
+- The installer initially failed its renderer preflight. The kernel advertised Landlock ABI 9; a diagnostic-only probe identified `RestrictSUIDSGID=yes` as the setting that made `openat2` unavailable. The launcher now handles that specific `ENOSYS` case by opening each directory relative to its pinned parent without following symlinks. Systemd hardening and Landlock requirements are unchanged. The regression requires the genuine directory to work and an intermediate symlink to be refused under that setting.
+- The installed node then failed on Quartz setup when the managed renderer used its intentionally isolated home. Quartz now declares only the fixed, installer-verified seed as Git-safe, without exposing the node's Git config or trusting arbitrary directories.
+- Chromium's platform config now lives inside its disposable profile. It does not need to create Crashpad state in the desktop user's read-only config directory.
+
+## Acceptance and limits
+
+The opt-in `packaging/test/installed-setup-helper.test.js` built the exact native package, installed it with `--managed-setup` and the verified Quartz seed, and ran both real systemd services. A disposable pinned OpenSSH connection carried the actual installed `hold`, `stream` and `admin` commands. The production helper session loaded a fixture pairing record and opened the real Chromium wizard using the **compiled private browser worker** on an Xvfb display. The browser drove Start, GitHub connection, repository selection, notes, private website, and skipped optional device pairing. Networkless fake GitHub completed the supported device-code OAuth poll and saw zero pushes. No test called `markNormal` or added an egress exception. Two consecutive runs passed, 16 assertions each; focused setup, service and renderer suites passed 25 tests and 186 assertions.
+
+Run from the checkout with the pinned seed archive, the cached `localhost/cyberbaser-install-test:fedora44` image from `packaging/test/container/Containerfile`, the project's installed Playwright Chromium, and the Linux SSH/Xvfb fixture tools:
+
+```sh
+heavy-run --express --unit-slice heavy-builds.slice --max-runtime 115 -- env CYBERBASER_INSTALLED_SETUP_TEST=1 CYBERBASER_QUARTZ_SEED_ARCHIVE=/path/to/quartz-seed-v4.5.2.tar.zst bun test packaging/test/installed-setup-helper.test.js
+```
+
+The fixture uses the production session and compiled worker directly because this host has cached Chromium, not a browser at the app-menu launcher's supported system path. The one-click launcher and its completion dialog were not accepted end to end here. TrueNAS adoption, real Tailscale authorization, live GitHub consent and the OS passkey round trip remain unverified. No existing desktop, live server, real account or publication was touched.

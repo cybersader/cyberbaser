@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Name=Cyberbaser
+Comment=Open or set up a paired Cyberbaser server
+Exec=/opt/cyberbaser/bin/cyberbaser server setup
+TryExec=/opt/cyberbaser/bin/cyberbaser
+Terminal=false
+Categories=Utility;
+StartupNotify=false
+Actions=AddServer;
+
+[Desktop Action AddServer]
+Name=Add server…
+Exec=/opt/cyberbaser/bin/cyberbaser server add

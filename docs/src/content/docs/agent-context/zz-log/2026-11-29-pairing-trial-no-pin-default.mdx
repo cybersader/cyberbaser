@@ -1,0 +1,13 @@
+---
+title: Pairing trial findings and the no-PIN default
+description: The owner's first real pairing attempt exposed a cross-window click bug, a vault picker problem and PIN friction; fixes, the mount-safe cleanup rule in code, and the owner's no-PIN alpha default.
+---
+
+The owner opened the console from the desktop helper and reached the Obsidian setup sheet. Four problems surfaced, each now addressed:
+
+- **Every cleanup deleted through mounts.** All recursive deletes in the desktop helper, installer and owner app now go through `removeTree`, which refuses when a mount sits at or below the tree and never crosses devices during the walk. Tested with a real tmpfs mount in a user namespace.
+- **"Tap the button yourself" refused real clicks.** Obsidian opened the sheet in its Settings window, a separate realm, and the tap check used `instanceof` against the main window's `MouseEvent`. It now uses captured brand-checked getters (`isTrusted`, `type`, `button`), which work across same-origin windows and still reject scripted and forged events. Covered by a real-Chromium harness with a second window.
+- **The vault picker.** It said "TrueNAS test site", showed raw paths with a private vault first and hid "Choose another folder" below the fold, and an unregistered folder could not be chosen at all. The local record was renamed "Home server" and the test vault registered in Obsidian, so it now matches automatically. A host-neutral picker that can register a folder itself is still to build.
+- **PIN friction.** Owner: "If you have access to the vault with it already authenticated, that's just the threat model there ... availability is more important right now in alpha", and the UI should not explain key protection. New devices now wrap the ring device key under a non-extractable WebCrypto key kept in Obsidian's IndexedDB: no PIN, still a real tap per approval. PIN and Touch ID remain switchable settings without re-pairing. A later publish-time login (passkey or password) will remember a device for 30 days by default.
+
+The headless console check also showed that the helper's browser can attach to the real Wayland display even on a virtual X display, which is how a test window reached the owner's screen. Future checks run in a disposable session.

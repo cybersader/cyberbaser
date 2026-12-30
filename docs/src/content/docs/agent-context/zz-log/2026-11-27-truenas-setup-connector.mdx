@@ -1,0 +1,26 @@
+---
+title: TrueNAS setup connector rehearsal
+description: Bind the desktop setup helper to one enrolled TrueNAS node without exposing a management port.
+---
+
+The connector is for a **new, explicitly managed fixture install**. It is not an adoption path for an already running app. Existing installs and the ordinary one-app recipe do not opt in.
+
+The trusted fixture provisions the node's existing setup identity as the node account. Its desktop record binds the SSH route, exact Compose project, fixed `node` service, inspected immutable image and full container ID, and the instance's setup public key. The connector rechecks that exactly one matching container exists before each typed operation, then uses only that immutable ID as UID:GID `65532:65530`. A matching label, name, or image alone does not grant access; the helper still verifies the signed challenge on the actual private service stream. A label collision, image mismatch, or replacement must not reach the browser.
+
+This uses an already authorized administrator's host engine access, not a new permission or a claim that the SSH account is confined by client code. There is no host helper installation, engine socket mount, reader or publisher forward, or log-based invitation. Managed setup and its cold-normal branch do not print setup or owner bootstrap links.
+
+## Evidence
+
+A local rootful Docker run started the three TrueNAS Compose roles with the release path and UID layout. The lab used isolated network namespaces and one synthetic repository, a local cached image plus the freshly compiled package and its allowlisted resources, and a bounded stand-in for the publisher's expected config reload. No registry, live appliance, live account, or personal content was contacted. The SSH fixture used existing engine access on this host and allowed only the generated management commands for its disposable targets; the appliance's existing `sudo -n` route was not exercised by this rehearsal.
+
+- Missing labels, a wrong image or role, and a second matching (stopped) container all failed before browser launch. Adding the duplicate after authentication also blocked the service and admin operations. The same SSH route and container with a different instance ID failed the signed proof. The reader and publisher service requests were refused, and the publisher did not have the node's private socket.
+- Pinned OpenSSH and the production setup helper opened the real wizard with the compiled Chromium worker in its private namespace on Xvfb. The browser deliberately spent one invitation, ran the synthetic device-code flow, selected the repository, rendered the private site, and skipped optional pairing. The helper observed switching, then verified normal readiness for the **same instance and generation**. The node container and PID remained the same. The helper closed Chromium and SSH and removed its runtime directory. The fake forge recorded zero pushes.
+- A newly created container with the same app/service labels, image, and persisted instance key signed a fresh proof directly. The old pairing record still refused it at container selection, before browser launch. This proves replacement refusal, not a full cold-start recovery gate against a preserved forge session. The lab removed its containers, network, candidate image, and scratch files.
+
+Final run: **29 passing tests, 336 assertions** for the appliance-layout fixture, native helper, service modes, recipe, config, and setup client. The opt-in fixture is `packaging/test/truenas-setup-helper.test.js`; it requires the pinned local base cached under `cyberbaser:1dee514`, local Docker/Compose, OpenSSH, Xvfb, xdotool, bubblewrap, and cached project Chromium.
+
+```sh
+heavy-run --express --unit-slice heavy-builds.slice --max-runtime 115 -- env CYBERBASER_TRUENAS_SETUP_TEST=1 bun test packaging/test/truenas-setup-helper.test.js
+```
+
+This is not a release or live adoption. Separate gates remain for trusted identity enrollment of an installed appliance app with its real management permissions, a real Tailscale browser authorization check, live GitHub consent, and OS passkeys.

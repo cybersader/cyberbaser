@@ -1,0 +1,15 @@
+---
+title: Owner identity I0
+slug: agent-context/zz-log/2026-11-29-owner-identity-i0
+description: Shared owner key ring format and conformance fixtures, without server wiring.
+---
+
+I0 adds a WebCrypto-only owner key ring under `@cyberbaser/signed-intent/ring`. A verifier folds signed device, policy and recovery entries from genesis against its own checkpoint. A candidate does not get to choose its own starting clock or checkpoint. Recovery snapshots the wait when the request is first observed; a device can cancel, and completion rotates the kit and devices without weakening policy. Per-device site scope is reserved and refused in v1.
+
+The Obsidian plugin imports the shared signed-intent domain, digests and enrollment helpers. The existing server-facing wire format is unchanged; no plugin ring adoption or service behavior was added. See [owner identity](/cyberbaser/design/owner-identity/) for the product boundary and the package README for the exact format.
+
+**Evidence:** the deterministic generator reproduced the JSON fixture byte-for-byte: 42 canonical byte/hash vectors and 54 fold vectors. Syntax and whitespace checks passed. Neither test attempt launched: `heavy-run --express` reported that admission was paused by `game-calm`. Runtime parity still needs the Node, Bun and browser-target runs.
+
+**Next:** verify conformance, then enforce the ring at one gatekeeper and protect its head and recovery observations. Add a proven-unlock provider and client recovery ceremonies in later slices. Keep `report` mode out of installed config and the console before relying on the gatekeeper. No installation, migration, deployment or live-site work occurred.
+
+**Verified later the same day:** after game mode released admission, `.workspace/identity/verify-i0.sh` passed under `heavy-run --express`: signed-intent 140/140 in Bun, ring conformance 100/100 in Node, the Obsidian plugin 81/81, and browser-target parity in Chromium. Two fixes came first. A correctly signed v1 policy with `allowBrowserApproval` is now a refused vector without a canonical form. The plugin's real-publisher test was stale since the 2026-11-26 hardening that stopped logging enrolment codes; it now uses the administrator's code issuer and asserts that the log has no enrolment link.

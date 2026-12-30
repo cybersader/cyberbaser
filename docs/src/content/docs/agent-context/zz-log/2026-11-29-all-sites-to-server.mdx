@@ -1,0 +1,14 @@
+---
+title: All sites move to the owner's server, identity first
+description: Owner direction to host Cyberchief, Cyberbase and the test repo on one always-on server, the Cyberchief-first order, and the decision to design owner identity from its foundations.
+---
+
+The owner chose to run every site on their always-on TrueNAS rather than finishing Cyberchief on the desktop first. Asked which real site moves first after the test site, they picked Cyberchief (privately, no public domain change), then Cyberbase.
+
+A design pass proposed one isolated app and publisher per site behind one owner sign-in, with each device paired once and granted per site. It also listed what remains before real content lives on the server: separating three installs on one host (today's template assumes fixed ports), renderer write and read limits, cleanup of interrupted builds, aggregate memory against the 1,888 MiB app limit, and adopting the running test app without redoing setup.
+
+The owner rejected the narrower question of whether a computer alone may publish and asked for the identity backbone first: possession, inherence and knowledge factors, modeled on how Tailscale, Bitwarden and Signal anchor identity. That design is in progress. The setup-helper work from 2026-11-27 is committed locally (57d37a8), not pushed. No live install changed.
+
+## Identity proposal and configured policy
+
+The identity design proposes an owner key ring (each device's own key, added only by a device already on the ring) as the root that every site's publishing process trusts, with embedded Better Auth limited to browser sessions and passkeys. The owner answered that the sign-in name and the approval strength should both follow what the deployment is configured for, so they become per-deployment policy. The owner asked for an independent review focused on UX, developer experience and simple, malleable, extensible foundations before anything is built.
