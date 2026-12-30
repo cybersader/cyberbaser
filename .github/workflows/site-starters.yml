@@ -7,6 +7,7 @@ on:
       - 'packages/publish/**'
       - 'packages/projection/**'
       - 'docs/**'
+      - 'apps/owner-alpha/test/fault-*.test.js'
       - '.github/workflows/site-starters.yml'
   push:
     branches: [main]
@@ -40,6 +41,15 @@ jobs:
           bun test packages/publish/test packages/projection/test
           bash renderers/quartz-cyberbase/tests/run.sh
           bun run --cwd starters/solid test
+      - name: Check that built sites reveal no private names, comments or title code
+        env:
+          QUARTZ_SEED_DIR: ${{ runner.temp }}/quartz-seed
+          CYBERBASER_SITE_EDIT_BROWSER: '1'
+        run: |
+          QUARTZ_BOOTSTRAP_ONLY=1 QUARTZ_OFFLINE=0 bash renderers/quartz-cyberbase/setup.sh "$QUARTZ_SEED_DIR"
+          bun test --timeout 180000 apps/owner-alpha/test/fault-private-folder-leak.test.js \
+            apps/owner-alpha/test/fault-obsidian-comments-leak.test.js \
+            apps/owner-alpha/test/fault-search-title-xss.test.js
       - name: Build both sites and exercise their pages
         run: bash starters/tests/check.sh
       - name: Build documentation

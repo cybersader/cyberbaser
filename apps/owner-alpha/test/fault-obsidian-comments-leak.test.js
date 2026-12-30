@@ -1,5 +1,6 @@
 import { afterEach, expect, test } from 'bun:test';
 import { execFile } from 'node:child_process';
+import { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -11,13 +12,16 @@ const PROJECT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), 
 const RENDERER_DIR = path.join(PROJECT_ROOT, 'renderers/quartz-cyberbase');
 const SEED_DIR = process.env.QUARTZ_SEED_DIR
   || path.join(PROJECT_ROOT, '.workspace/suggestions-rehearsal-renderer');
+// These build a real site. Without a renderer copy they skip; the site starter
+// workflow provides one, and a QUARTZ_SEED_DIR that is wrong fails instead.
+const rendererTest = test.skipIf(!process.env.QUARTZ_SEED_DIR && !existsSync(SEED_DIR));
 
 const cleanup = [];
 afterEach(async () => {
   for (const fn of cleanup.splice(0).reverse()) await fn();
 });
 
-test('Obsidian comments after code containing %% and unclosed comments at EOF do not leak into public output', async () => {
+rendererTest('Obsidian comments after code containing %% and unclosed comments at EOF do not leak into public output', async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'cb-fault-obsidian-comments-'));
   cleanup.push(() => rm(root, { recursive: true, force: true }));
 
@@ -73,7 +77,7 @@ test('Obsidian comments after code containing %% and unclosed comments at EOF do
   });
 }, 120_000);
 
-test('fenced code, block comments, descriptions, and transcluded blocks preserve code %% and hide all Obsidian comments', async () => {
+rendererTest('fenced code, block comments, descriptions, and transcluded blocks preserve code %% and hide all Obsidian comments', async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'cb-fault-comments-full-'));
   cleanup.push(() => rm(root, { recursive: true, force: true }));
 
@@ -169,7 +173,7 @@ test('fenced code, block comments, descriptions, and transcluded blocks preserve
   }
 }, 120_000);
 
-test('seeded random Markdown fuzzing agrees with Quartz real remark-parse/remark-gfm parser on code vs comments', async () => {
+rendererTest('seeded random Markdown fuzzing agrees with Quartz real remark-parse/remark-gfm parser on code vs comments', async () => {
   const { unified } = await import(path.join(SEED_DIR, 'node_modules/unified/index.js'));
   const { default: remarkParse } = await import(path.join(SEED_DIR, 'node_modules/remark-parse/index.js'));
   const { default: remarkFrontmatter } = await import(path.join(SEED_DIR, 'node_modules/remark-frontmatter/index.js'));

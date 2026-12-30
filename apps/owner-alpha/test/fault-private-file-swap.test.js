@@ -2,6 +2,7 @@ import { expect, test } from 'bun:test';
 import { chmod, link, mkdir, mkdtemp, rename, rm, symlink, unlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { readPrivateFile } from '../src/proposal-decisions.js';
 import { createForgeStateFile } from '../src/publisher/forge-access.js';
 import { readPrivate } from '../src/publisher/owner-keys.js';
 import { openSiteRegistry } from '../src/sites/registry.js';
@@ -166,3 +167,30 @@ test('forge-access state file read succeeds across mid-read replacements and sti
     await rm(root, { recursive: true, force: true });
   }
 }, 30_000);
+
+test('a job status read while it is replaced is the new status, and a second name is still refused', async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), 'cb-job-swap-'));
+  try {
+    const file = path.join(directory, 'state.json');
+    const swap = async (n) => {
+      await writeFile(`${file}.next`, JSON.stringify({ n }), { mode: 0o600 });
+      await rename(`${file}.next`, file);
+    };
+    await swap(0);
+    let writing = true;
+    const writer = (async () => {
+      try { for (let n = 1; n <= 3000; n += 1) await swap(n); } finally { writing = false; }
+    })();
+    let last = 0;
+    while (writing) {
+      const { n } = JSON.parse((await readPrivateFile(file, 'job status', 1024)).toString('utf8'));
+      expect(n).toBeGreaterThanOrEqual(last);
+      last = n;
+    }
+    await writer;
+    await link(file, `${file}.second`);
+    await expectRejected(readPrivateFile(file, 'job status', 1024), { code: 'unsafe-decision-artifact' });
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});

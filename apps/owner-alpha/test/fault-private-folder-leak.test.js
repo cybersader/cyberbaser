@@ -1,5 +1,6 @@
 import { afterEach, expect, test } from 'bun:test';
 import { execFile } from 'node:child_process';
+import { existsSync } from 'node:fs';
 import { lstat, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -12,6 +13,9 @@ const PROJECT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), 
 const RENDERER_DIR = path.join(PROJECT_ROOT, 'renderers/quartz-cyberbase');
 const SEED_DIR = process.env.QUARTZ_SEED_DIR
   || path.join(PROJECT_ROOT, '.workspace/suggestions-rehearsal-renderer');
+// These build a real site. Without a renderer copy they skip; the site starter
+// workflow provides one, and a QUARTZ_SEED_DIR that is wrong fails instead.
+const rendererTest = test.skipIf(!process.env.QUARTZ_SEED_DIR && !existsSync(SEED_DIR));
 
 const cleanup = [];
 afterEach(async () => {
@@ -28,7 +32,7 @@ async function exists(filePath) {
   }
 }
 
-test('opt-in note from a private folder with an explicit slug does not leak the private folder path in aliases or contentIndex.json', async () => {
+rendererTest('opt-in note from a private folder with an explicit slug does not leak the private folder path in aliases or contentIndex.json', async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'cb-fault-private-folder-'));
   cleanup.push(() => rm(root, { recursive: true, force: true }));
 
@@ -93,7 +97,7 @@ async function walkRelFiles(root, prefix = '') {
   return out.sort();
 }
 
-test('private-origin note and exclusive asset leak nothing across full public output while allowlisted notes keep redirects and source links', async () => {
+rendererTest('private-origin note and exclusive asset leak nothing across full public output while allowlisted notes keep redirects and source links', async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'cb-fault-private-full-'));
   cleanup.push(() => rm(root, { recursive: true, force: true }));
 
