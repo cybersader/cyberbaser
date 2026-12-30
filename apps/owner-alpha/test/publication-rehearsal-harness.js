@@ -58,11 +58,13 @@ export const INLINE_CHECKPOINT_IDS = Object.freeze([
 export const CHECKPOINT_FAILURE_CLASSES = Object.freeze([
   'execution-context-destroyed', 'target-closed', 'handle-disposed', 'assertion', 'other',
 ]);
+const ANSI_ESCAPE_RE = /\u001b(?:\[[0-9;?]*[ -/]*[@-~]|\][^\u0007\u001b]*(?:\u0007|\u001b\\))/gu;
+
 // Read only in memory and emit ONE fixed label, never exception text or stack.
 export function checkpointFailureClass(error) {
   try {
     if (error === null || typeof error !== 'object') return 'other';
-    const message = typeof error.message === 'string' ? error.message : '';
+    const message = typeof error.message === 'string' ? error.message.replace(ANSI_ESCAPE_RE, '') : '';
     if (/Execution context was destroyed|Cannot find context with specified id/u.test(message)) return 'execution-context-destroyed';
     if (/Target page, context or browser has been closed|Target closed/u.test(message)) return 'target-closed';
     if (/JSHandle is disposed|handle (?:has been |is )disposed/iu.test(message)) return 'handle-disposed';

@@ -50,10 +50,34 @@ export function instructions(fixture) {
   ].join('\n');
 }
 
+// Optional wrapper command (for example a resource-limiting helper) prefixed to
+// `bash suggestions-rehearsal-prepare.sh` when --prepare runs. Off by default;
+// split on spaces into argv and executed directly without a shell.
+export const PREPARE_WRAPPER_ENV = 'CYBERBASER_PREPARE_WRAPPER';
+const UNSAFE_WRAPPER_RE = /[\x00-\x1f\x7f'"`\\;|&$<>()*?[\]{}~]/u;
+
+export function prepareCommand({
+  env = process.env,
+  script = path.join(import.meta.dir, 'suggestions-rehearsal-prepare.sh'),
+} = {}) {
+  const base = ['bash', script];
+  const raw = env?.[PREPARE_WRAPPER_ENV];
+  if (raw === undefined || raw === null) return base;
+  if (typeof raw !== 'string') {
+    throw new Error(`${PREPARE_WRAPPER_ENV} must be a string naming a wrapper command and plain arguments.`);
+  }
+  const trimmed = raw.trim();
+  if (trimmed === '') return base;
+  if (UNSAFE_WRAPPER_RE.test(trimmed)) {
+    throw new Error(`${PREPARE_WRAPPER_ENV} is split on spaces and executed directly without a shell; provide a wrapper command and plain arguments only.`);
+  }
+  return [...trimmed.split(/\s+/u), ...base];
+}
+
 export async function runSuggestionsLauncher(args = process.argv.slice(2)) {
   const options = optionsFromArgs(args);
   if (options.prepare) {
-    const child = Bun.spawn(['build-contained', '--', 'bash', path.join(import.meta.dir, 'suggestions-rehearsal-prepare.sh')],
+    const child = Bun.spawn(prepareCommand(),
       { cwd: PROJECT_ROOT, stdin: 'inherit', stdout: 'inherit', stderr: 'inherit' });
     process.exitCode = await child.exited;
     return;
