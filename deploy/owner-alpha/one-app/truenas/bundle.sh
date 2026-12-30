@@ -11,8 +11,16 @@ render_compose() {
     better-auth) compose+=(-f "$here/compose.better-auth.yaml") ;;
     *) printf 'Unknown bootstrap option.\n' >&2; exit 2 ;;
   esac
-  CYBERBASER_IMAGE=$1 CYBERBASER_DATA="${CYBERBASER_DATA:-/mnt/personal/cyberbaser}" CYBERBASER_REACH="${CYBERBASER_REACH:-relay-only}" \
-    docker compose -p cyberbaser "${compose[@]}" config --no-path-resolution
+  local rendered
+  rendered=$(CYBERBASER_IMAGE=$1 CYBERBASER_DATA="${CYBERBASER_DATA:-/mnt/personal/cyberbaser}" CYBERBASER_REACH="${CYBERBASER_REACH:-relay-only}" \
+    docker compose -p cyberbaser "${compose[@]}" config --no-path-resolution) || return 1
+  # Older Compose (seen in 2.38.2) drops `create_host_path: false`. Without it a
+  # missing folder could be created empty instead of stopping the app.
+  if [[ $(grep -c 'type: bind$' <<< "$rendered") != "$(grep -c 'create_host_path: false$' <<< "$rendered")" ]]; then
+    printf 'This Docker Compose drops the missing-folder protection. Use version 5.5 or later.\n' >&2
+    return 1
+  fi
+  printf '%s\n' "$rendered"
 }
 # Lab only: emit the identical resolved YAML without creating a release tag,
 # archive or handoff directory. The release path below still requires clean HEAD.

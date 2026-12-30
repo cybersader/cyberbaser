@@ -1,6 +1,8 @@
 import { expect, test } from 'bun:test';
 import { LAYOUT } from '../../../../packaging/src/platform/linux-systemd.js';
 import { CONTAINER_CONFIG } from '../../../../packaging/src/platform/container-config.js';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -94,5 +96,30 @@ test.skipIf(!compose)('Compose resolves off, oidc-device and better-auth without
   expect(passkey.auth.user).toBe('65531:65531');
   expect(passkey.auth.volumes.map((v) => v.source).sort()).toEqual(['auth/ingress', 'auth/policy.json', 'auth/secrets', 'auth/state',
     'shared/auth-socket'].map((name) => `/mnt/synthetic/${name}`));
-  expect(passkey.auth.volumes.every((v) => v.type === 'bind' && v.bind.create_host_path === false)).toBe(true);
+  // Some Compose versions leave the setting out here; the next tests cover it.
+  expect(passkey.auth.volumes.every((v) => v.type === 'bind' && v.bind.create_host_path !== true)).toBe(true);
+});
+
+test('every folder in our own Compose files must already exist on the host', async () => {
+  for (const name of ['compose.yaml', 'compose.oidc-device.yaml', 'compose.better-auth.yaml']) {
+    const { services } = Bun.YAML.parse(await readFile(new URL(name, root), 'utf8'));
+    const volumes = Object.values(services).flatMap((role) => role.volumes ?? []);
+    expect(volumes.length).toBeGreaterThan(0);
+    for (const volume of volumes) expect({ name, ...volume }).toMatchObject({ type: 'bind', bind: { create_host_path: false } });
+  }
+});
+
+test('a release is refused when Compose drops the missing-folder protection', async () => {
+  const bin = await mkdtemp(path.join(os.tmpdir(), 'cb-fake-docker-'));
+  try {
+    const render = async (bind) => {
+      const yaml = `services:\n  node:\n    volumes:\n      - type: bind\n        source: /mnt/a\n        target: /a\n        ${bind}\n`;
+      await writeFile(path.join(bin, 'docker'), `#!/bin/sh\ncat <<'EOF'\n${yaml}EOF\n`, { mode: 0o755 });
+      const run = Bun.spawnSync(['bash', fileURLToPath(new URL('bundle.sh', root)), '--render-compose', `sha256:${'a'.repeat(64)}`],
+        { env: { PATH: `${bin}:${process.env.PATH}` } });
+      return { code: run.exitCode, printed: run.stdout.toString() === yaml, warned: run.stderr.toString().includes('missing-folder protection') };
+    };
+    expect(await render('bind: {}')).toEqual({ code: 1, printed: false, warned: true });
+    expect(await render('bind:\n          create_host_path: false')).toEqual({ code: 0, printed: true, warned: false });
+  } finally { await rm(bin, { recursive: true }); }
 });
