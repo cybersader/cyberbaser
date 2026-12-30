@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Run locally what the pull-request workflows in .github/workflows run.
 #
-#   bun run check            installs, then every unit and fixture suite CI runs
-#   bun run check -- --full  also the Rust tests, browser acceptance fixtures and
-#                            container builds (needs cargo, Chromium deps, Docker)
+#   bun run check            installs, then every unit and fixture suite CI runs (needs cargo)
+#   bun run check -- --full  also the Rust unit tests, browser acceptance fixtures and
+#                            container builds (needs Chromium deps and Docker)
 #
 # Nothing here reads the maintainer's machine: no secrets, no network services
 # beyond package registries, no paths outside this checkout and the OS temp dir.
@@ -22,6 +22,11 @@ want="$(tr -d '[:space:]' < .bun-version)"
 have="$(bun --version)"
 if [ "$have" != "$want" ]; then
   echo "warning: Bun $have is installed; CI uses $want (.bun-version)" >&2
+fi
+
+if ! command -v cargo >/dev/null 2>&1; then
+  echo "error: Rust and cargo are required for the iroh proposal transfer verification step; install Rust with cargo (for example via https://rustup.rs) and rerun bun run check." >&2
+  exit 1
 fi
 
 step() { printf '\n==> %s\n' "$1"; }
@@ -59,12 +64,12 @@ step "owner app"
 bun test apps/owner-alpha/test
 bun test deploy/owner-alpha/test
 
-step "iroh proposal transfer (JavaScript side)"
+step "iroh proposal transfer (JavaScript and Rust verification, needs cargo)"
 bun test spikes/iroh-proposal-transfer/test
 bun test packages/proposal-queue/test/ci-structure.test.js
 
 if [ "$FULL" = 1 ]; then
-  step "iroh proposal transfer (Rust, needs cargo)"
+  step "iroh proposal transfer (Rust unit tests, needs cargo)"
   cargo test --locked --manifest-path spikes/iroh-proposal-transfer/Cargo.toml
   bun run spikes/iroh-proposal-transfer/bin/verify.js
 

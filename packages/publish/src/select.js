@@ -141,10 +141,19 @@ export function resolveConfig(config, audience = 'public') {
 // ---------------------------------------------------------------- frontmatter
 
 const FRONTMATTER = /^\uFEFF?---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/;
+const FRONTMATTER_OPEN = /^\uFEFF?---[ \t]*\r?\n/;
+const EMPTY_FRONTMATTER = /^\uFEFF?---[ \t]*\r?\n---[ \t]*(?:\r?\n|$)/;
+const UNCLOSED_FRONTMATTER_ERROR =
+  'the settings block at the top is not closed with `---`; close it with a `---` line, or move any leading horizontal rule below the first line';
 
 export function parseFrontmatter(content) {
-  const m = typeof content === 'string' ? content.match(FRONTMATTER) : null;
-  if (!m) return { data: {} };
+  if (typeof content !== 'string') return { data: {} };
+  const m = content.match(FRONTMATTER);
+  if (!m) {
+    if (!FRONTMATTER_OPEN.test(content)) return { data: {} };
+    if (EMPTY_FRONTMATTER.test(content)) return { data: {} };
+    return { data: {}, error: UNCLOSED_FRONTMATTER_ERROR };
+  }
   try {
     const data = yaml.load(m[1]);
     if (data === null || data === undefined) return { data: {} };
