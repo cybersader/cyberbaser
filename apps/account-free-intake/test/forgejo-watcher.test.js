@@ -235,7 +235,8 @@ test('the runtime starts without a public listener when the form is off and stop
   expect(runtime.server).toBeNull();
   expect(started).toBe(0);
   expect(runtime.service.forgejo.state().running).toBe(true);
-  await new Promise((resolve) => setTimeout(resolve, 50));
+  // Wait for the first poll itself: a busy machine needs longer than any fixed pause.
+  for (let i = 0; i < 400 && runtime.service.forgejo.state().polls === 0; i += 1) await new Promise((resolve) => setTimeout(resolve, 10));
   expect(runtime.service.forgejo.state().polls).toBe(1);
   await runtime.close();
   cleanup.pop();
