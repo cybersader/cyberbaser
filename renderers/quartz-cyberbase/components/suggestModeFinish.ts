@@ -27,6 +27,11 @@ export function createFinishAction(form: HTMLFormElement, source: SourceIdentity
         const field = document.createElement("input"); field.name = "changeSet"
         field.value = JSON.stringify({ source, revision: form.dataset.sourceRevision, slug: form.dataset.pageSlug, operations: intent.operations })
         handoff.append(field); document.body.append(handoff)
+        // Reader pages are served with no-referrer, which makes a form send
+        // `Origin: null`. The owner server takes edits only from this site, so
+        // name this site's address, and nothing more, for this one navigation.
+        const origin = document.createElement("meta"); origin.name = "referrer"; origin.content = "strict-origin"
+        document.head.append(origin)
         // A top-level navigation, not credentialed cross-origin fetch. The
         // destination stages only, then authenticates and renders its own review.
         handoff.submit()

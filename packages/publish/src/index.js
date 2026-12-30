@@ -1,5 +1,5 @@
 export { noteAssetTargets, parseFrontmatter, select, selectFiles, selectTree } from './select.js';
-export { extractRefs } from './links.js';
+export { extractRefs, maskCode } from './links.js';
 export { sluggify, slugKey, caseKey, lintPath, lintVault } from './paths.js';
 export {
   DEFAULT_EXCLUDE_WHEN, RULES as PAGE_RULES, classifyPage, publicAddress, readPublishFlag, resolveConfig, resolveConfigText, slugPage,

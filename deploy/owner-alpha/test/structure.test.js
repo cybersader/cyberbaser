@@ -286,6 +286,17 @@ describe('owner-alpha container structure', () => {
     ]) expect(workflow).toContain(`bun install --cwd ${packagePath} --frozen-lockfile`);
     expect(workflow).toContain('bunx playwright install --with-deps chromium');
     expect(workflow).toContain('bun test apps/owner-alpha/test');
+    expect(workflow).toContain('bun test packages/signed-intent/test');
+    expect(workflow).toContain('bun test packages/media-check/test');
+    expect(workflow).toContain('bun test apps/obsidian-cyberbaser/test');
+    expect(workflow).toContain('bun test deploy/owner-alpha/one-app/test');
+    for (const packagingTest of [
+      'packaging/test/binary-smoke.test.js',
+      'packaging/test/multi-site.test.js',
+      'packaging/test/renderer-install.test.js',
+      'packaging/test/service-modes.test.js',
+      'packaging/test/setup-ready.test.js',
+    ]) expect(workflow).toContain(packagingTest);
     expect(workflow).toContain('OWNER_ALPHA_ACCEPTANCE=1 bun test');
     expect(workflow).toContain('apps/owner-alpha/test/acceptance.test.js');
     expect(workflow).toContain('apps/owner-alpha/test/proposal-review-acceptance.test.js');
@@ -293,11 +304,33 @@ describe('owner-alpha container structure', () => {
       'apps/account-free-intake/**',
       'apps/obsidian-cyberbaser/**',
       'packages/account-free-intake/**',
+      'packages/media-check/**',
       'packages/proposal/**',
       'packages/proposal-queue/**',
       'packages/proposal-review/**',
       'packages/review-projection/**',
+      'packages/signed-intent/**',
+      'packaging/**',
     ]) expect(workflow).toContain(`'${watchedPath}'`);
+    const checkScript = await text('scripts/check.sh');
+    for (const suite of [
+      'bun test packages/signed-intent/test',
+      'bun test packages/media-check/test',
+      'bun test apps/obsidian-cyberbaser/test',
+      'bun test deploy/owner-alpha/one-app/test',
+      'packaging/test/binary-smoke.test.js',
+      'packaging/test/multi-site.test.js',
+      'packaging/test/renderer-install.test.js',
+      'packaging/test/service-modes.test.js',
+      'packaging/test/setup-ready.test.js',
+    ]) expect(checkScript).toContain(suite);
+    for (const excluded of [
+      'packaging/test/setup-helper.test.js',
+      'packaging/test/container-install.test.js',
+      'packaging/test/container-setup.test.js',
+      'packaging/test/installed-setup-helper.test.js',
+      'packaging/test/truenas-setup-helper.test.js',
+    ]) expect(checkScript).not.toContain(excluded);
     expect(workflow).toContain('docker build --progress=plain --file deploy/owner-alpha/Containerfile');
     expect(workflow).toContain("image_id=\"$(docker image inspect --format '{{.Id}}' cyberbaser-owner-alpha:ci)\"");
     expect(workflow).toContain('bun test deploy/owner-alpha/test/runtime-acceptance.test.js');

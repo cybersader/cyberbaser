@@ -169,6 +169,7 @@ test('paired plugin reviews, approves, applies and publishes a public-site edit 
     get pin() { return vertical.pin; },
     listInbox: () => vertical.listInbox(),
     inspectProposal: (id) => vertical.inspectProposal(id),
+    issueChallenge: (input) => vertical.issueChallenge(input),
     recordOwnerDecision: (input) => vertical.recordOwnerDecision(input),
     applyApprovedProposal: (input) => vertical.applyApprovedProposal(input),
     preparePublication: (input) => vertical.preparePublication(input),
@@ -321,6 +322,8 @@ test('paired plugin reviews, approves, applies and publishes a public-site edit 
 
   // Propose-only device over the real Iroh carrier is refused on site-edit owner commands.
   await expectRejected(proposeClient.request(proposeRecord, 'listSiteEditInbox', { site: 'cyberchief' }));
+  const pendingQueueId = vertical.listInbox()[0];
+  await expectRejected(proposeClient.request(proposeRecord, 'readSiteEditChallenge', { queueId: pendingQueueId, act: 'decision' }));
 
   // Owner plugin talks over real Iroh CMD_ALPN to inspect, Approve, Apply, and Publish on three separate real taps.
   const inbox = await siteEditOwner.listInbox();

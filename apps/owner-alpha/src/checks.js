@@ -154,6 +154,7 @@ export function runImmediateChecks({
   trustPolicy,
   trustSubject,
   ownerReview = null,
+  allowOwnerProperties = false,
 }) {
   const base = exactBytes(baseBytes, 'baseBytes');
   const candidate = exactBytes(candidateBytes, 'candidateBytes');
@@ -217,7 +218,15 @@ export function runImmediateChecks({
   // review, with or without a trust file. Lighter routes still need the owner
   // policy to allow them, and `reject` is never satisfied.
   const reviewedByOwner = trust.route === 'full-review' && review !== null;
-  if (!reviewedByOwner && !allowedTrustRoutes.includes(trust.route)) {
+  const ownerPropertyOptIn = allowOwnerProperties === true
+    && config?.owner?.allowProperties === true
+    && trustSubject === undefined
+    && review === null
+    && trust.tier === 'trusted-human'
+    && trust.route === 'full-review'
+    && trust.reasons.some((reason) => reason.startsWith('frontmatter-key-not-allowlisted:'))
+    && trust.reasons.every((reason) => reason === 'trusted-contributor' || reason.startsWith('frontmatter-key-not-allowlisted:'));
+  if (!reviewedByOwner && !ownerPropertyOptIn && !allowedTrustRoutes.includes(trust.route)) {
     fail('trust-route-not-allowed', `trust route ${trust.route} is not allowed by owner policy`, {
       route: trust.route,
       allowed: [...allowedTrustRoutes],
@@ -833,6 +842,7 @@ export async function runPreApplyChecks({
       trustPolicy: effectiveTrustPolicy,
       trustSubject,
       ownerReview,
+      allowOwnerProperties: config?.owner?.allowProperties === true && session !== undefined && ownerPropertyEditsAllowed(session),
     });
 
     temporaryRoot = await createTemporaryRoot();

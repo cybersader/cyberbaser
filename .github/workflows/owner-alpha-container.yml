@@ -10,6 +10,7 @@ on:
       - 'packages/account-free-intake/**'
       - 'packages/correction/**'
       - 'packages/linkcheck/**'
+      - 'packages/media-check/**'
       - 'packages/ofm/**'
       - 'packages/projection/**'
       - 'packages/proposal/**'
@@ -17,7 +18,9 @@ on:
       - 'packages/proposal-review/**'
       - 'packages/review-projection/**'
       - 'packages/publish/**'
+      - 'packages/signed-intent/**'
       - 'packages/trust/**'
+      - 'packaging/**'
       - 'renderers/quartz-cyberbase/**'
       - 'deploy/owner-alpha/**'
       - '.github/workflows/owner-alpha-container.yml'
@@ -29,6 +32,7 @@ on:
       - 'packages/account-free-intake/**'
       - 'packages/correction/**'
       - 'packages/linkcheck/**'
+      - 'packages/media-check/**'
       - 'packages/ofm/**'
       - 'packages/projection/**'
       - 'packages/proposal/**'
@@ -36,7 +40,9 @@ on:
       - 'packages/proposal-review/**'
       - 'packages/review-projection/**'
       - 'packages/publish/**'
+      - 'packages/signed-intent/**'
       - 'packages/trust/**'
+      - 'packaging/**'
       - 'renderers/quartz-cyberbase/**'
       - 'deploy/owner-alpha/**'
       - '.github/workflows/owner-alpha-container.yml'
@@ -102,6 +108,17 @@ jobs:
 
       - name: Run structural and hermetic script tests
         run: bun test deploy/owner-alpha/test
+
+      - name: Run signed-intent, media-check and plugin tests
+        run: |
+          bun test packages/signed-intent/test
+          bun test packages/media-check/test
+          bun test apps/obsidian-cyberbaser/test
+
+      - name: Run one-app unit and non-container packaging tests
+        run: |
+          bun test deploy/owner-alpha/one-app/test
+          bun test packaging/test/binary-smoke.test.js packaging/test/multi-site.test.js packaging/test/renderer-install.test.js packaging/test/service-modes.test.js packaging/test/setup-ready.test.js
 
       - name: Run the hermetic owner acceptance fixtures
         run: |

@@ -199,7 +199,7 @@ export function createOwnerCommands({
     // Anonymous by design: staging only keeps a bounded, expiring draft; it
     // does not read source or authorize an effect.
     async stageOwnerDirect(input) {
-      return { stageId: handoffs.create(validateOwnerHandoff(input?.handoff)) };
+      return { stageId: handoffs.create(validateOwnerHandoff(input?.handoff), { authenticated: input?.authenticated === true }) };
     },
 
     inspectOwnerDirect: command('read', 'owner-handoff-unavailable', async (input, principal) => {
@@ -608,15 +608,22 @@ export function createOwnerCommands({
       if (site !== siteEdit.pin.site || typeof queueId !== 'string') fail('site-edit-refused', 'invalid public-site edit request');
       return siteEdit.inspectProposal(queueId);
     }),
+    readSiteEditChallenge: command(siteEditGrant, 'site-edit-refused', async (input) => {
+      const { queueId, act } = closedInput(input, 'queueId', ['act']);
+      if (typeof queueId !== 'string' || (act !== 'decision' && act !== 'apply')) {
+        fail('site-edit-refused', 'invalid public-site edit challenge request');
+      }
+      return siteEdit.issueChallenge({ queueId, act });
+    }),
     recordSiteEditDecision: command(siteEditGrant, 'site-edit-refused', async (input) => {
-      const { queueId, body, signature, expectedChallenge } = closedInput(input, 'queueId', ['body', 'signature', 'expectedChallenge']);
-      return siteEdit.recordOwnerDecision({ queueId, body, signature, expectedChallenge });
+      const { queueId, body, signature } = closedInput(input, 'queueId', ['body', 'signature']);
+      return siteEdit.recordOwnerDecision({ queueId, body, signature });
     }),
     applySiteEditProposal: command(siteEditGrant, 'site-edit-refused', async (input) => {
-      const { queueId, body, decisionBody, signature, expectedChallenge } = closedInput(
-        input, 'queueId', ['body', 'decisionBody', 'signature', 'expectedChallenge'],
+      const { queueId, body, decisionBody, signature } = closedInput(
+        input, 'queueId', ['body', 'decisionBody', 'signature'],
       );
-      return siteEdit.applyApprovedProposal({ queueId, body, decisionBody, signature, expectedChallenge });
+      return siteEdit.applyApprovedProposal({ queueId, body, decisionBody, signature });
     }),
     prepareSiteEditPublication: command(siteEditGrant, 'site-edit-refused', async (input) => {
       const { queueId, keyId } = closedInput(input, 'queueId', ['keyId']);

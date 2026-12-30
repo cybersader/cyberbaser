@@ -426,3 +426,135 @@ test('paired guards bind all three digests, site, ring, challenge and revision; 
   expect((await other.decide({ ...other.approval, action: 'reject' })).ok).toBe(true);
   expect((await other.authorize()).ok).toBe(false);
 });
+
+test('maxInFlight refuses concurrent excess requests and maxPeerAttempts caps attempts across distinct principals', async () => {
+  const started = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  let calls = 0;
+  const busy = await fixture(chief, {
+    limits: { maxInFlight: 1 },
+    consume: async () => {
+      if (++calls === 1) {
+        started.resolve();
+        await release.promise;
+      }
+      return true;
+    },
+  });
+  const firstFrame = await busy.frame('open', { pagePath });
+  const secondFrame = await busy.frame('open', { pagePath });
+  const first = busy.api.open(firstFrame);
+  await started.promise;
+  await denied(busy.api.open(secondFrame));
+  release.resolve();
+  expect((await first).blocks).toHaveLength(1);
+  // Capacity returns once the active request finishes.
+  expect((await busy.api.open(await busy.frame('open', { pagePath }))).blocks).toHaveLength(1);
+
+  const peerCapped = await fixture(chief, { limits: { maxPeerAttempts: 2, maxAttempts: 10 } });
+  const secondPrincipal = certificate(chief, { principal: token() });
+  const thirdPrincipal = certificate(chief, { principal: token() });
+  expect((await peerCapped.open()).blocks).toHaveLength(1);
+  expect((await peerCapped.open({ identity: secondPrincipal })).blocks).toHaveLength(1);
+  // Third distinct principal from the same peer exceeds maxPeerAttempts before its own per-principal cap.
+  await denied(peerCapped.open({ identity: thirdPrincipal }));
+  // After the rate window expires, the peer can make requests again.
+  expect((await peerCapped.open({ identity: thirdPrincipal, at: now + 60_001 })).blocks).toHaveLength(1);
+});
+
+test('fault reproduction: a declared ATX heading block opened by the client can be edited and submitted', async () => {
+  const before = '---\ntitle: Demo\n---\n# ';
+  const heading = 'Welcome';
+  const after = '\n\nBody.\n';
+  const p = page(heading, before, after);
+  p.blocks[0].kind = 'heading';
+  const a = await fixture(chief, { p });
+  const opened = await a.open();
+  expect(opened.blocks).toEqual([{ blockId: expect.any(String), kind: 'heading', text: 'Welcome', byteLength: 7 }]);
+  const result = await a.call('submit', {
+    handle: opened.handle,
+    requestId: token(),
+    operations: [operation(opened.blocks[0].blockId, 0, 'Welcome', 'Updated')],
+  });
+  expect(result.status).toBe('waiting-for-owner');
+  const [receipt] = a.inbox.values();
+  expect(applyChangeSetProposal(p.sourceBytes, receipt.proposal)).toEqual(Buffer.from(before + 'Updated' + after));
+});
+
+test('heading edits allow only the original heading marker and refuse creating, removing, re-leveling, tagging, markup or Setext underlines', () => {
+  // Valid ATX headings across levels 1-6, optional indentation, CRLF, and two edits on one heading line.
+  for (const marker of ['# ', '## ', '### ', '###### ', '   ##\t']) {
+    const p = page('Alpha Beta', `---\r\ntitle: Demo\r\n---\r\n${marker}`, '\r\n\r\nBody.\r\n');
+    p.blocks[0].kind = 'heading';
+    const m = mapping(p);
+    const ops = m.map(operation(m.id, 0, 'Alpha', 'First'), operation(m.id, 6, 'Beta', 'Second'));
+    expect(ops).toHaveLength(2);
+    expect(ops[0].start).toBe(Buffer.byteLength(`---\r\ntitle: Demo\r\n---\r\n${marker}`));
+  }
+
+  // Refusals on an ATX heading block: re-leveling, removing, tagging, closing hashes, markup (single and two ops).
+  const atxPage = page('Alpha Beta', '---\ntitle: Demo\n---\n## ', '\n\nBody.\n');
+  atxPage.blocks[0].kind = 'heading';
+  const atx = mapping(atxPage);
+  for (const badOps of [
+    [operation(atx.id, 0, 'Alpha Beta', '# Alpha Beta')],
+    [operation(atx.id, 0, 'Alpha Beta', '### Alpha Beta')],
+    [operation(atx.id, 0, 'Alpha', '#')],
+    [operation(atx.id, 0, 'Alpha Beta', '')],
+    [operation(atx.id, 0, 'Alpha Beta', '   \t  ')],
+    [operation(atx.id, 0, 'Alpha', ''), operation(atx.id, 5, ' Beta', '   ')],
+    [operation(atx.id, 0, 'Alpha ', ''), operation(atx.id, 6, 'Beta', '# Beta')],
+    [operation(atx.id, 0, 'Alpha Beta', 'Alpha #tag')],
+    [operation(atx.id, 0, 'Alpha', 'Alpha #'), operation(atx.id, 5, ' Beta', 'tag')],
+    [operation(atx.id, 0, 'Alpha Beta', 'Alpha ##')],
+    [operation(atx.id, 0, 'Alpha', 'Alpha '), operation(atx.id, 5, ' Beta', '#')],
+    [operation(atx.id, 0, 'Alpha Beta', '<script>x</script>')],
+    [operation(atx.id, 0, 'Alpha', 'java'), operation(atx.id, 5, ' Beta', 'script:x')],
+    [operation(atx.id, 0, 'Alpha Beta', '![[secret]]')],
+    [operation(atx.id, 0, 'Alpha Beta', 'https://evil.test')],
+    [operation(atx.id, 0, 'Alpha Beta', '===')],
+    [operation(atx.id, 0, 'Alpha Beta', '---')],
+  ]) {
+    expect(() => atx.map(...badOps)).toThrow();
+  }
+
+  // A paragraph block or a malformed heading prefix cannot get the ATX heading exemption.
+  const paraOnHashLine = mapping(page('Alpha', '---\ntitle: Demo\n---\n# ', '\n'));
+  expect(() => paraOnHashLine.map(operation(paraOnHashLine.id, 0, 'Alpha', 'Beta'))).toThrow();
+  for (const badMarker of ['#', '####### ', '    # ']) {
+    const bad = page('Alpha', `---\ntitle: Demo\n---\n${badMarker}`, '\n');
+    bad.blocks[0].kind = 'heading';
+    const m = mapping(bad);
+    expect(() => m.map(operation(m.id, 0, 'Alpha', 'Beta'))).toThrow();
+  }
+
+  // Turning a paragraph into a heading (ATX or Setext) is refused, including across two edits on the same line.
+  const para = mapping(page('First line\nSecond line', '---\ntitle: Demo\n---\n', '\n'));
+  for (const badOps of [
+    [operation(para.id, 0, 'First', '# First')],
+    [operation(para.id, 0, 'F', '#'), operation(para.id, 1, 'irst', ' heading')],
+    [operation(para.id, 11, 'Second line', '===')],
+    [operation(para.id, 11, 'Second line', '---')],
+    [operation(para.id, 11, 'Second line', '=')],
+    [operation(para.id, 11, 'Second line', '-')],
+    [operation(para.id, 11, 'Second line', '  ===  ')],
+    [operation(para.id, 11, 'Second', '=='), operation(para.id, 17, ' line', '=')],
+    [operation(para.id, 11, 'Second', '--'), operation(para.id, 17, ' line', '-')],
+  ]) {
+    expect(() => para.map(...badOps)).toThrow();
+  }
+  const crlfPara = mapping(page('First\r\nSecond', '---\r\ntitle: Demo\r\n---\r\n', '\r\n'));
+  expect(() => crlfPara.map(operation(crlfPara.id, 7, 'Second', '==='))).toThrow();
+  expect(() => crlfPara.map(operation(crlfPara.id, 7, 'Second', '---'))).toThrow();
+
+  // Setext headings: text edits succeed, while removing, re-leveling to ATX, tagging or turning into an underline fail.
+  for (const underline of ['=======', '-------']) {
+    const setextPage = page('Welcome', '---\ntitle: Demo\n---\n', `\n${underline}\n\nBody.\n`);
+    setextPage.blocks[0].kind = 'heading';
+    const setext = mapping(setextPage);
+    expect(setext.map(operation(setext.id, 0, 'Welcome', 'Updated'))).toHaveLength(1);
+    for (const bad of ['', '   ', '# Updated', '## Updated', 'Updated #tag', '===', '---', '<b>x</b>']) {
+      expect(() => setext.map(operation(setext.id, 0, 'Welcome', bad))).toThrow();
+    }
+  }
+});

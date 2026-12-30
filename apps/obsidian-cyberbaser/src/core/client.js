@@ -17,10 +17,11 @@ export const CONFIRM_TIMEOUT_MS = 7 * 60_000;
 export const MAX_NOTE_BYTES = 400 * 1024;
 
 export class NodeError extends Error {
-  constructor(kind, reason = null) {
+  constructor(kind, reason = null, path = null) {
     super(kind);
     this.kind = kind; // 'unreachable' | 'refused' | 'invalid-code' | 'words-mismatch' | 'too-large'
     this.reason = reason;
+    this.path = path;
   }
 }
 

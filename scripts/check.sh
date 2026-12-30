@@ -55,9 +55,25 @@ bash renderers/quartz-cyberbase/tests/run.sh
 step "federation fixture"
 ( cd spikes/federation-fixture && bun test && bun run verify )
 
+step "signed-intent and media-check"
+bun test packages/signed-intent/test
+bun test packages/media-check/test
+
+step "Obsidian plugin"
+bun test apps/obsidian-cyberbaser/test
+
 step "owner app"
 bun test apps/owner-alpha/test
 bun test deploy/owner-alpha/test
+bun test deploy/owner-alpha/one-app/test
+
+step "packaging (non-container)"
+bun test \
+  packaging/test/binary-smoke.test.js \
+  packaging/test/multi-site.test.js \
+  packaging/test/renderer-install.test.js \
+  packaging/test/service-modes.test.js \
+  packaging/test/setup-ready.test.js
 
 step "iroh proposal transfer (JavaScript side)"
 bun test spikes/iroh-proposal-transfer/test

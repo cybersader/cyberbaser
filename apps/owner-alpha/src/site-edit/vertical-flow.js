@@ -17,6 +17,8 @@ import { verifySiteEditOwnerApply, verifySiteEditOwnerDecision } from './dispatc
 import { invalidateSiteEditIndex } from './index-store.js';
 
 export const SAVED_NOT_PUBLISHED = 'Saved, public site not updated';
+export const OWNER_CHALLENGE_TTL_MS = 60_000;
+export const MAX_APPROVAL_CHALLENGES = 16;
 const COMMIT_PREFIX = 'Edit page:';
 const TREE_ENTRY = /^(100644|100755) blob ([0-9a-f]{40})\t([\s\S]+)$/u;
 
@@ -61,10 +63,11 @@ async function readCommit(git, commit) {
  */
 export async function createSiteEditVertical({ pin, target, repoDir, remoteDir, ring, dispatcher, confirmedDeployment,
   deploySnapshot, fetchLive, renderPublicSnapshot, buildIndex, publicEditEnabled = false,
-  applyOperation = applyAcceptedOperation, now: clock = Date.now }) {
+  applyOperation = applyAcceptedOperation, maxApprovalChallenges = MAX_APPROVAL_CHALLENGES, now: clock = Date.now }) {
   pin = validateSiteEditPin(pin);
   check([dispatcher, deploySnapshot, fetchLive, renderPublicSnapshot, buildIndex, applyOperation, clock, ring?.view]
     .every((fn) => typeof fn === 'function'));
+  check(Number.isSafeInteger(maxApprovalChallenges) && maxApprovalChallenges > 0 && maxApprovalChallenges <= 64);
   const { remote, branch } = target;
   const publicBaseUrl = pin.publicBaseUrl.replace(/\/?$/u, '/');
   const localGit = gitIn(repoDir);
@@ -73,10 +76,31 @@ export async function createSiteEditVertical({ pin, target, repoDir, remoteDir, 
   const gitOverrides = { mutateGit: (checkout, args) => gitIn(checkout)(args) };
   const inbox = new Map();
   const queueByReceipt = new Map();
+  const decisions = new Map(); // queueId -> { body, signature }
   const progress = new Map(); // queueId -> what happened after the approval
   const nonces = createNonceBook({ random: randomBytes });
+  const approvalNonces = createNonceBook({ random: randomBytes, ttlMs: OWNER_CHALLENGE_TTL_MS, max: maxApprovalChallenges });
+  const approvalChallenges = new Map(); // `${queueId}\0${act}` -> { challenge, issuedAt, expiresAt }
   const ringView = () => ring.view(pin);
   const statusOf = (receipt) => progress.get(receipt.queueId)?.status ?? receipt.status;
+
+  function purgeExpiredApprovalChallenges(now) {
+    for (const [key, entry] of approvalChallenges) {
+      if (entry.expiresAt <= now) {
+        approvalChallenges.delete(key);
+        approvalNonces.consume(entry.challenge, now);
+      }
+    }
+  }
+
+  function takeApprovalChallenge(queueId, act, now) {
+    if (!Number.isSafeInteger(now) || now <= 0) return null;
+    const key = `${queueId}\0${act}`;
+    const entry = approvalChallenges.get(key);
+    if (!entry) return null;
+    approvalChallenges.delete(key);
+    return approvalNonces.consume(entry.challenge, now) ? entry.challenge : null;
+  }
 
   // One owner act at a time, so two approvals can never interleave Git writes.
   let tail = Promise.resolve();
@@ -167,23 +191,57 @@ export async function createSiteEditVertical({ pin, target, repoDir, remoteDir, 
           changes: Object.freeze(file.operations.map((op) => Object.freeze({ startByte: op.start, endByte: op.end,
             before: op.expected, after: op.replacement }))) }),
         authAttested, scopedPrincipal, certificateDigest, revokedAfterSubmission: receipt.revokedAfterSubmission,
-        proposalDigest: receipt.proposalDigest, evidenceDigest: receipt.evidenceDigest, status: statusOf(receipt), commit, message });
+        proposalDigest: receipt.proposalDigest, evidenceDigest: receipt.evidenceDigest, status: statusOf(receipt),
+        decision: decisions.get(queueId) ?? null, commit, message });
     } catch { return refuse('unavailable'); }
   }
 
-  /** Records approve or reject for this exact revision, and touches nothing else. */
-  const recordOwnerDecision = exclusive(async ({ queueId, body, signature, expectedChallenge, now = clock() }) => {
+  /** Issues one server-generated, one-use challenge bound to a single proposal
+   * and owner act (decision or apply). Asking again for the same pair retires
+   * the earlier challenge so repeated requests never lock out other proposals.
+   * This grants nothing by itself and lives only in memory. */
+  const issueChallenge = exclusive(async ({ queueId, act, now = clock() }) => {
+    check(Number.isSafeInteger(now) && now > 0 && (act === 'decision' || act === 'apply'), 'challenge-refused');
     const { receipt } = lookup(queueId);
+    check(act === 'decision' ? statusOf(receipt) === 'waiting-for-owner' : statusOf(receipt) === 'approved', 'challenge-refused');
+    purgeExpiredApprovalChallenges(now);
+    const key = `${queueId}\0${act}`;
+    const previous = approvalChallenges.get(key);
+    if (previous) {
+      approvalChallenges.delete(key);
+      approvalNonces.consume(previous.challenge, now);
+    }
+    const issued = approvalNonces.issue(now);
+    check(issued, 'challenge-refused');
+    const entry = Object.freeze({ challenge: issued.nonce, issuedAt: issued.issuedAt, expiresAt: issued.expiresAt });
+    approvalChallenges.set(key, entry);
+    return done({ queueId, act, ...entry });
+  });
+
+  /** Records approve or reject for this exact revision, and touches nothing else. */
+  const recordOwnerDecision = exclusive(async (input) => {
+    check(input && typeof input === 'object' && !Object.hasOwn(input, 'expectedChallenge'), 'decision-refused');
+    const { queueId, body, signature, now = clock() } = input;
+    const { receipt } = lookup(queueId);
+    const expectedChallenge = takeApprovalChallenge(queueId, 'decision', now);
+    check(expectedChallenge !== null, 'decision-refused');
     const proof = await verifySiteEditOwnerDecision({ pin, ringView: await ringView(), body, signature, expectedChallenge, receipt, now });
     check(proof.ok, 'decision-refused');
+    decisions.set(queueId, Object.freeze({ body: proof.body, signature }));
     return done({ queueId, action: proof.body.action, decisionDigest: proof.digest, status: statusOf(receipt) });
   });
 
   /** Creates one local commit from the approved bytes. It never pushes. */
-  const applyApprovedProposal = exclusive(async ({ queueId, body, signature, expectedChallenge, decisionBody, now = clock() }) => {
+  const applyApprovedProposal = exclusive(async (input) => {
+    check(input && typeof input === 'object' && !Object.hasOwn(input, 'expectedChallenge'), 'apply-refused');
+    const { queueId, body, signature, decisionBody, now = clock() } = input;
     const { receipt, base, file } = lookup(queueId);
     check(statusOf(receipt) === 'approved', 'apply-refused');
-    // Refuse before the one-use Apply is spent when the checkout cannot take it.
+    const expectedChallenge = takeApprovalChallenge(queueId, 'apply', now);
+    check(expectedChallenge !== null, 'apply-refused');
+    // Refuse before the proposal's one-use Apply state is spent when the
+    // checkout cannot take it. The challenge itself was spent above, so
+    // retrying after cleanup still requires a fresh owner challenge.
     check(await currentCommit() === base, 'moved-base');
     check((await localGit(['status', '--porcelain=v1', '-z', '--untracked-files=all'])).length === 0, 'worktree-not-clean');
     check(utf8(await localGit(['symbolic-ref', '--short', 'HEAD'])).trim() === branch, 'wrong-branch');
@@ -292,6 +350,6 @@ export async function createSiteEditVertical({ pin, target, repoDir, remoteDir, 
     // The only part an ingress may hold. It carries no owner method.
     dispatcher: Object.freeze({ pin, dispatch, registerRevocation: receiver.registerRevocation }),
     listInbox: () => [...inbox.keys()],
-    inspectProposal, recordOwnerDecision, applyApprovedProposal, preparePublication, publishAppliedCommit,
+    inspectProposal, issueChallenge, recordOwnerDecision, applyApprovedProposal, preparePublication, publishAppliedCommit,
   });
 }

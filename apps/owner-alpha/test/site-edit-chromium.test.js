@@ -129,6 +129,7 @@ test.skipIf(process.env.CYBERBASER_SITE_EDIT_BROWSER !== '1')(
       }
       if (command === 'listSiteEditInbox') return vertical.listInbox();
       if (command === 'inspectSiteEditProposal') return vertical.inspectProposal(input.queueId);
+      if (command === 'readSiteEditChallenge') return vertical.issueChallenge({ ...input, now: now() });
       if (command === 'recordSiteEditDecision') return vertical.recordOwnerDecision({ ...input, now: now() });
       if (command === 'applySiteEditProposal') return vertical.applyApprovedProposal({ ...input, now: now() });
       if (command === 'prepareSiteEditPublication') return vertical.preparePublication({ ...input, now: now() });

@@ -6,6 +6,7 @@ import * as wire from '../../../packages/signed-intent/src/admin-enrollment.js';
 import { publisherEnrollmentCommand } from '../../../packaging/src/cli.js';
 import { runHostAdminSetup } from '../../../packaging/src/approve-registration.js';
 import { createAuthSocket } from '../src/publisher/auth-socket.js';
+import { enrollmentSession } from '../src/iroh-enrollment.js';
 import { startHostApproval } from '../src/publisher/enrollment-host.js';
 import { ownerRequest, startOwnerControl } from '../src/publisher/owner-control.js';
 import { publisherCall } from '../src/publisher/socket-client.js';
@@ -248,4 +249,42 @@ test('plugin setup code import, dual-proof submission, host confirmation and Sit
   }, device.cryptoKey, f.options.now);
   expect(head.ringId).toBe(review.fingerprint);
   expect(pairing.grants).toEqual(wire.SITE1_OWNER_GRANTS);
+});
+
+test('iroh enrollmentSession refuses out-of-order steps, mismatched peer context, wrong submit binding and reuse after error', async () => {
+  const f = await fixture({ provider: passkey });
+  const socketPath = `${f.root}/enroll-session.sock`;
+  const control = await startOwnerControl({ socketPath, ownerKeys: f.ring });
+  clean.push(() => control.close());
+  const policy = { nodeId, publisher: f.ring.publisher, installationId: f.policy.installationId, site: 'site-1' };
+  const makeSession = () => enrollmentSession(
+    { policy, store: {}, socketPath, now: f.options.now },
+    { nodeId, clientEndpointId, audience: `cyberbaser.owner.iroh.v1:${nodeId}` },
+  );
+
+  // Out-of-order steps on a fresh session fail closed and burn the session.
+  for (const bad of [
+    { op: 'submit', proofs: { B: '0'.repeat(64) } },
+    { op: 'status', B: '0'.repeat(64), signature: 'a'.repeat(86) },
+    { op: 'site1-pair-submit', P: {}, signature: 'a'.repeat(86), possession: 'a'.repeat(86) },
+    { op: 'device-start', C: { nodeId, clientEndpointId: 'f'.repeat(64) }, B: '0'.repeat(64) },
+    { op: 'device-poll', C: { nodeId: 'f'.repeat(64), clientEndpointId }, B: '0'.repeat(64), flow: token(11) },
+  ]) {
+    const session = makeSession();
+    await expectRejected(session(bad));
+    // Once a step fails, the session cannot be reused even with a valid initial operation.
+    await expectRejected(session({ op: 'status-challenge' }));
+  }
+
+  // A valid begin followed by a submit carrying a different B is refused and burns the session.
+  const session = makeSession();
+  const reply = await session({
+    op: 'begin',
+    genesis: f.tuple.genesis,
+    candidatePairingPublicKey: f.tuple.candidatePairingPublicKey,
+    deviceLabel: f.tuple.deviceLabel,
+  });
+  expect(reply.body.kind).toBe('admin-enrollment-challenge');
+  await expectRejected(session({ op: 'submit', proofs: { B: '0'.repeat(64), ringSignature: 'a'.repeat(86), pairingSignature: 'a'.repeat(86) } }));
+  await expectRejected(session({ op: 'status-challenge' }));
 });

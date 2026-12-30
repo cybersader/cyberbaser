@@ -12,6 +12,7 @@ import { lstat, mkdir, mkdtemp, open, readdir, readlink, realpath, rm } from 'no
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { OwnerAlphaError, fail } from './errors.js';
+import { isValidPublicEditBasePath, isValidPublicEditorOrigin } from './publisher/public-deploy/leak-check.js';
 import { containerRendererIsolation, rendererLauncher, withIsolatedRenderer } from './renderer-isolation.js';
 import { validatePrivateNetworkHttpOrigin } from './network.js';
 import {
@@ -191,16 +192,16 @@ export function renderModeEnvironment(mode, ownerOrigin, publicEdit = null) {
     const env = { CYBERBASER_SOURCE_PROVENANCE: 'disabled', CYBERBASER_EDIT_LINK_MODE: 'public' };
     if (publicEdit !== null && publicEdit !== undefined) {
       if (typeof publicEdit !== 'object' || Array.isArray(publicEdit)
-        || typeof publicEdit.editorOrigin !== 'string' || !publicEdit.editorOrigin.startsWith('https://')
+        || !isValidPublicEditorOrigin(publicEdit.editorOrigin)
         || typeof publicEdit.site !== 'string' || publicEdit.site === 'site-1'
         || !/^[a-z](?:[a-z0-9-]{0,30}[a-z0-9])?$/u.test(publicEdit.site)) {
-        fail('invalid-render-input', 'publicEdit requires an exact HTTPS editorOrigin and public site slug');
+        fail('invalid-render-input', 'publicEdit requires an exact public HTTPS editorOrigin without a port and a public site slug');
       }
       env.CYBERBASER_PUBLIC_EDIT_ORIGIN = publicEdit.editorOrigin;
       env.CYBERBASER_PUBLIC_EDIT_SITE = publicEdit.site;
       if (publicEdit.basePath !== undefined && publicEdit.basePath !== '') {
-        if (typeof publicEdit.basePath !== 'string' || !publicEdit.basePath.startsWith('/')) {
-          fail('invalid-render-input', 'publicEdit.basePath must start with /');
+        if (!isValidPublicEditBasePath(publicEdit.basePath)) {
+          fail('invalid-render-input', 'publicEdit.basePath must be a canonical rooted path');
         }
         env.CYBERBASER_PUBLIC_EDIT_BASE_PATH = publicEdit.basePath;
       }

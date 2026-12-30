@@ -2,6 +2,9 @@ import { expect, test } from 'bun:test';
 import {
   DOCUMENT_UNAVAILABLE_REASONS,
   documentProjection,
+  exposeInvisibleText,
+  findHiddenCharacters,
+  hasHiddenCharacters,
   inlineTokens,
   markdownBlocks,
   segmentsWithinSpan,
@@ -194,4 +197,21 @@ test('an appended change belongs to the final block and context never crosses a 
     expect(inside || outside).toBe(true);
   }
   expect(unified.segments.some((item) => item.text.includes('⟦U+200B ZERO WIDTH SPACE⟧'))).toBe(true);
+});
+
+test('exposeInvisibleText covers Unicode default-ignorable and format classes without crying wolf on valid emoji or script joiners', () => {
+  expect(exposeInvisibleText('a\u00ADb\u2060c\u{E0061}d\uFE0Fe\u2066f')).toBe(
+    'a⟦U+00AD SOFT HYPHEN⟧b⟦U+2060 WORD JOINER⟧c⟦U+E0061 TAG CHARACTER⟧d⟦U+FE0F VARIATION SELECTOR⟧e⟦U+2066 LEFT-TO-RIGHT ISOLATE⟧f',
+  );
+  // Valid RGI emoji sequences and joining-script joiners stay intact.
+  for (const ok of ['\u{1F468}\u200D\u{1F469}\u200D\u{1F467}\u200D\u{1F466}', '\u2764\uFE0F', '1\uFE0F\u20E3', '\u{1F3F4}\u{E0067}\u{E0062}\u{E0073}\u{E0063}\u{E0074}\u{E007F}', '\u0645\u06CC\u200C\u062E\u0648\u0627\u0647\u0645', '\u0915\u094D\u200D\u0937', '\u0D28\u0D4D\u200D']) {
+    expect(hasHiddenCharacters(ok), ok).toBe(false);
+    expect(exposeInvisibleText(ok), ok).toBe(ok);
+  }
+  // Strict mode (used for addresses) exposes joiners and variation selectors unconditionally.
+  expect(findHiddenCharacters('\u0645\u06CC\u200C\u062E\u0648\u0627\u0647\u0645', { strict: true })).toHaveLength(1);
+  // Doubled or cross-script joiners are still caught.
+  expect(hasHiddenCharacters('\u0645\u06CC\u200C\u200C\u062E\u0648\u0627\u0647\u0645')).toBe(true);
+  expect(hasHiddenCharacters('a\u200C\u0628')).toBe(true);
+  expect(hasHiddenCharacters('\u0645\u06CC\u200C')).toBe(true);
 });

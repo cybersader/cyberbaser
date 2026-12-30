@@ -3,6 +3,9 @@
 // Cyberbaser's private panel beside or below it. Pure presentation: nothing
 // here reads files, records decisions, or changes what a decision does.
 import { Buffer } from 'node:buffer';
+import { domainToASCII } from 'node:url';
+import { maskCode } from '@cyberbaser/publish';
+import { exposeInvisibleText, findHiddenCharacters } from '@cyberbaser/review-projection';
 import { hasHiddenProposalSource } from './publication-display.js';
 
 export const REWRITE_THRESHOLD = Object.freeze({ minimumWords: 12, changedShare: 0.6 });
@@ -35,8 +38,8 @@ export function reviewIcon(name) {
 // Model: what each exact operation means to the owner.
 
 const visibleOnly = (value) => String(value)
-  .replace(/⟦U\+[0-9A-F]{4,6} [A-Z -]+⟧/gu, '')
-  .replace(/\p{Cf}/gu, '')
+  .replace(/⟦U\+[0-9A-F]{4,6} [A-Z0-9 -]+⟧/gu, '')
+  .replace(/[\p{Default_Ignorable_Code_Point}\p{Cf}\p{Bidi_Control}\p{Variation_Selector}]/gu, '')
   .replace(/\s+/gu, ' ')
   .trim();
 
@@ -56,21 +59,134 @@ function readerView(block) {
     .map((token) => `${token.type}:${visibleOnly(token.text)}`).join('|')).join('/')}`;
 }
 
-function linkTargets(text) {
-  const spans = [];
-  for (const match of text.matchAll(/\[[^\]\n]*\]\(([^)\s]*)\)/gu)) {
-    const start = match.index + match[0].indexOf('](') + 2;
-    spans.push({ start, end: start + match[1].length, target: match[1] });
+const HTML_ENTITIES = Object.freeze({ amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" });
+const decodeHtmlAttr = (v) => v.replace(/&(#x[0-9a-f]+|#[0-9]+|[a-z]+);/giu, (w, n) => {
+  if (n[0] !== '#') return HTML_ENTITIES[n.toLowerCase()] ?? w;
+  try { return String.fromCodePoint(Number.parseInt(n.slice(/^[xX]/u.test(n.slice(1)) ? 2 : 1), /^[xX]/u.test(n.slice(1)) ? 16 : 10)); } catch { return w; }
+});
+const normRef = (label) => label.trim().replace(/\s+/gu, ' ').toLowerCase();
+const isEscaped = (t, i) => { let n = 0; while (i - 1 - n >= 0 && t[i - 1 - n] === '\\') n += 1; return n % 2 === 1; };
+const maskNonRendered = (t) => maskCode(t).replace(/<!--[\s\S]*?(?:-->|$)|%%[\s\S]*?(?:%%|$)/gu, (m) => m.replace(/[^\n]/gu, ' '));
+
+function readInlineDest(text, from) {
+  let c = from + (/^[ \t]*(?:\r?\n[ \t]*)?/u.exec(text.slice(from))?.[0].length ?? 0);
+  let target;
+  if (text[c] === '<') {
+    const m = /^<([^>\n]*)>/u.exec(text.slice(c));
+    if (!m) return null;
+    target = m[1]; c += m[0].length;
+  } else {
+    const start = c;
+    for (let p = 0; c < text.length && !/\s/u.test(text[c]); c += 1) {
+      if (text[c] === '\\' && c + 1 < text.length) c += 1;
+      else if (text[c] === '(') p += 1;
+      else if (text[c] === ')' && p-- === 0) break;
+    }
+    target = text.slice(start, c);
   }
-  for (const match of text.matchAll(/\[\[([^\]|\n]+)\|[^\]\n]*\]\]/gu)) {
-    spans.push({ start: match.index + 2, end: match.index + 2 + match[1].length, target: match[1] });
-  }
-  return spans;
+  const tail = /^[ \t]*(?:(?:"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|\((?:\\.|[^)\\\n])*\))[ \t]*)?\)/u.exec(text.slice(c));
+  return tail ? { target, end: c + tail[0].length } : null;
 }
 
-const inside = (span, outer) => span && outer && outer.start <= span.start && span.end <= outer.end;
+// Every destination Markdown, GFM, Obsidian or raw HTML could turn into a link or media address.
+// What counts as code or a comment is only a guess here: the site's own parser can
+// read uneven backticks or a stray %% differently. So an address that looks masked is
+// still listed, under its own kind, and moving one in or out of code counts as a change.
+export function extractDestinations(markdown) {
+  const text = typeof markdown === 'string' ? markdown : '';
+  const shown = scanDestinations(maskNonRendered(text));
+  const key = (item) => `${item.start}\0${item.target}`;
+  const known = new Set(shown.items.map(key));
+  const doubtful = scanDestinations(text).items.filter((item) => !known.has(key(item)))
+    .map((item) => ({ ...item, kind: `masked-${item.kind}` }));
+  return { defs: shown.defs, items: [...shown.items, ...doubtful].sort((a, b) => a.start - b.start || a.end - b.end) };
+}
+
+function scanDestinations(masked) {
+  const defs = new Map(); const items = []; const claimed = []; const bareExcluded = [];
+  const hit = (ranges, s, e) => ranges.some(([a, b]) => s < b && e > a);
+  const add = (kind, target, start, end, media, claim = [start, end]) => { items.push({ kind, target, start, end, media }); if (claim) claimed.push(claim); };
+  for (const m of masked.matchAll(/^[ \t]{0,3}\[([^\]]+)\]:[ \t]*(?:\r?\n[ \t]*)?(?:<([^>\n]*)>|(\S+))/gmu)) {
+    const key = normRef(m[1]); const target = m[2] ?? m[3] ?? '';
+    if (key && !defs.has(key)) defs.set(key, target);
+    add('ref-def', target, m.index, m.index + m[0].length, false);
+  }
+  for (const m of masked.matchAll(/(!?)\[\[([^[\]\n]+)\]\]/gu)) {
+    if (!hit(claimed, m.index, m.index + m[0].length)) add(m[1] ? 'embed' : 'wikilink', m[2].split('|', 1)[0].trim(), m.index, m.index + m[0].length, Boolean(m[1]));
+  }
+  for (let i = 0; i < masked.length; i += 1) {
+    if (masked[i] !== '[' || masked[i + 1] === '[' || isEscaped(masked, i) || hit(claimed, i, i + 1)) continue;
+    const img = i > 0 && masked[i - 1] === '!' && !isEscaped(masked, i - 1);
+    const open = img ? i - 1 : i; let close = -1;
+    for (let j = i + 1, d = 0; j < masked.length && !(masked[j] === '\n' && masked[j + 1] === '\n'); j += 1) {
+      if (masked[j] === '\\') j += 1;
+      else if (masked[j] === '[') d += 1;
+      else if (masked[j] === ']' && d-- === 0) { close = j; break; }
+    }
+    if (close < 0) continue;
+    const after = close + 1;
+    const parsed = masked[after] === '(' ? readInlineDest(masked, after + 1) : null;
+    if (parsed) { add(img ? 'image' : 'link', parsed.target, open, parsed.end, img, [after, parsed.end]); bareExcluded.push([open, parsed.end]); continue; }
+    const refClose = masked[after] === '[' ? masked.indexOf(']', after + 1) : -1;
+    const key = refClose > after && !masked.slice(after + 1, refClose).includes('\n')
+      ? normRef(refClose === after + 1 ? masked.slice(i + 1, close) : masked.slice(after + 1, refClose))
+      : (masked[after] !== ':' ? normRef(masked.slice(i + 1, close)) : '');
+    if (defs.has(key)) {
+      const end = refClose > after ? refClose + 1 : close + 1;
+      add(img ? 'ref-image' : 'ref-link', defs.get(key), open, end, img, refClose > after ? [after, end] : null);
+      bareExcluded.push([open, end]);
+    }
+  }
+  for (const m of masked.matchAll(/<([A-Za-z][A-Za-z0-9+.-]{1,31}:[^\s<>]+|[^\s<>@]+@[^\s<>@]+\.[^\s<>@]+)>/gu)) {
+    if (!hit(claimed, m.index, m.index + m[0].length)) add('autolink', m[1], m.index, m.index + m[0].length, false);
+  }
+  for (const m of masked.matchAll(/<[A-Za-z][A-Za-z0-9:-]*\b((?:[^>"']|"[^"]*"|'[^']*')*)>/gu)) {
+    const end = m.index + m[0].length;
+    if (hit(claimed, m.index, end)) continue;
+    for (const a of m[1].matchAll(/(?:^|[\s/])(href|src|xlink:href|action|formaction|poster|data)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/giu)) {
+      const media = ['src', 'poster', 'data'].includes(a[1].toLowerCase());
+      add(media ? 'html-src' : 'html-href', decodeHtmlAttr(a[2] ?? a[3] ?? a[4] ?? '').trim(), m.index, end, media, null);
+    }
+    claimed.push([m.index, end]);
+  }
+  for (const m of masked.matchAll(/(?:https?:\/\/[^\s<>[\]"']+|(?<![\w/.-])www\.[^\s<>[\]"']+|(?<![\w.-])[\w.%+-]+@[\p{L}\p{N}.-]+\.[\p{L}]{2,}(?![\p{L}\p{N}]))/giu)) {
+    let url = m[0].replace(/[.,;:!?'"’”]+$/u, '');
+    while (url.endsWith(')') && (url.match(/\(/gu)?.length ?? 0) < (url.match(/\)/gu)?.length ?? 0)) url = url.slice(0, -1);
+    if (url && !hit(claimed, m.index, m.index + url.length) && !hit(bareExcluded, m.index, m.index + url.length)) add('bare-url', url, m.index, m.index + url.length, false, null);
+  }
+  return { defs, items };
+}
+
+function diffDestinations(before, after) {
+  const a = before.map((it) => `${it.kind}\0${it.target}`); const b = after.map((it) => `${it.kind}\0${it.target}`);
+  let removed = before; let added = after;
+  if ((a.length + 1) * (b.length + 1) <= 40_000) {
+    removed = []; added = [];
+    const w = b.length + 1; const g = new Uint32Array((a.length + 1) * w);
+    for (let i = a.length - 1; i >= 0; i -= 1) for (let j = b.length - 1; j >= 0; j -= 1) g[i * w + j] = a[i] === b[j] ? g[(i + 1) * w + j + 1] + 1 : Math.max(g[(i + 1) * w + j], g[i * w + j + 1]);
+    for (let i = 0, j = 0; i < a.length || j < b.length;) {
+      if (i < a.length && j < b.length && a[i] === b[j]) { i += 1; j += 1; }
+      else if (i < a.length && (j === b.length || g[(i + 1) * w + j] >= g[i * w + j + 1])) removed.push(before[i++]);
+      else added.push(after[j++]);
+    }
+  }
+  return Array.from({ length: Math.max(removed.length, added.length) }, (_, i) => ({
+    before: removed[i]?.target ?? '', after: added[i]?.target ?? '', media: Boolean(added[i]?.media ?? removed[i]?.media),
+  }));
+}
+
+export function displayAddress(target) {
+  const exposed = exposeInvisibleText(target, { strict: true });
+  const rawHost = (/^(?:[a-z][a-z0-9+.-]*:\/\/|\/\/)(?:[^/?#@]*@)?([^/?#:[\]]+)/iu.exec(target)
+    ?? (/^www\./iu.test(target) ? /^([^/?#:[\]]+)/u.exec(target) : null)
+    ?? /^(?:mailto:)?[^@/?#]+@([^/?#]+)/iu.exec(target))?.[1] ?? null;
+  const ascii = rawHost && /[^\x00-\x7F]/u.test(rawHost) ? domainToASCII(rawHost) : null;
+  return ascii && ascii !== rawHost.toLowerCase() ? `${exposed} (punycode host: ${ascii})` : exposed;
+}
+
 const touches = (span, block) => span && block && (span.start < block.end && span.end > block.start
   || (span.start === span.end && block.start <= span.start && span.start <= block.end));
+const touchesBlock = (start, end, block) => (end > start ? start < block.end && end > block.start : block.start <= start && start < block.end);
 
 function wordCount(text) {
   return (String(text).match(/\S+/gu) ?? []).length;
@@ -135,12 +251,79 @@ export function wholeWordChange(before, old, next, after) {
 }
 
 function showSpaces(value) {
-  return String(value).replace(/ /gu, '·').replace(/\t/gu, '→').replace(/\n/gu, '↵\n');
+  return String(value).replace(/ /gu, '␣').replace(/\t/gu, '→').replace(/\n/gu, '↵\n');
 }
 
 function compact(value, maximum = 48) {
   const text = String(value).replace(/\s+/gu, ' ').trim();
   return text.length <= maximum ? text : `${text.slice(0, maximum - 1).trimEnd()}…`;
+}
+
+function addedHiddenInEdit(oldText, newText, oldPart, nextPart, nextHidden, baseHiddenStarts) {
+  let p = 0; let s = 0;
+  while (p < oldText.length && p < newText.length && oldText[p] === newText[p]) p += 1;
+  if (p > 0 && oldText.charCodeAt(p - 1) >= 0xd800 && oldText.charCodeAt(p - 1) <= 0xdbff) p -= 1;
+  while (s < oldText.length - p && s < newText.length - p && oldText[oldText.length - 1 - s] === newText[newText.length - 1 - s]) s += 1;
+  if (s > 0 && oldText.charCodeAt(oldText.length - s) >= 0xdc00 && oldText.charCodeAt(oldText.length - s) <= 0xdfff) s -= 1;
+  if (!nextPart || !oldPart || !nextHidden) return findHiddenCharacters(newText).filter((it) => it.start < newText.length - s && it.end > p);
+  const coreStart = nextPart.start + p; const coreEnd = nextPart.end - s;
+  return nextHidden.filter((it) => (it.start < coreEnd && it.end > coreStart)
+    || (it.end >= coreStart - 2 && it.start <= coreEnd + 2
+      && !baseHiddenStarts.has(it.end <= coreStart ? oldPart.start + (it.start - nextPart.start) : oldPart.end - (nextPart.end - it.start))));
+}
+
+function mapOffset(opParts, pos, edge, toNext) {
+  let shift = 0;
+  for (const { oldPart, nextPart } of opParts) {
+    const from = toNext ? oldPart : nextPart; const to = toNext ? nextPart : oldPart;
+    if (from.end <= pos) shift = to.end - from.end;
+    else if (from.start < pos) return edge === 'start' ? to.start : to.end;
+    else break;
+  }
+  return pos + shift;
+}
+
+function destinationChangesByOperation({ opMeta, display, baseDests, nextDests }) {
+  const byOp = new Map();
+  // A change with a hidden comment names only what it adds, so prefer another change to carry a shared block.
+  const active = opMeta.filter((m) => !m.isProperty).sort((a, b) => Number(a.hidden) - Number(b.hidden));
+  if (!display?.available || !baseDests || !nextDests) {
+    if (baseDests && nextDests && active.length > 0) {
+      const diffs = diffDestinations(baseDests.items, nextDests.items);
+      if (diffs.length > 0) byOp.set(active[0].number, diffs);
+    } else for (const m of active) {
+      const diffs = diffDestinations(extractDestinations(m.oldText).items, extractDestinations(m.newText).items);
+      if (diffs.length > 0) byOp.set(m.number, diffs);
+    }
+    return byOp;
+  }
+  const opParts = opMeta.filter((m) => m.oldPart && m.nextPart);
+  const expand = (blocks, s, e) => { for (const b of blocks) if (b.kind !== 'gap' && touchesBlock(s, e, b)) { s = Math.min(s, b.start); e = Math.max(e, b.end); } return [s, e]; };
+  const merged = [];
+  for (const { number, oldPart, nextPart } of opParts) {
+    let bS = oldPart.start; let bE = oldPart.end; let nS = nextPart.start; let nE = nextPart.end;
+    for (let pass = 0; pass < 2; pass += 1) {
+      [bS, bE] = expand(display.file.current.blocks, bS, bE);
+      [nS, nE] = expand(display.file.proposed.blocks, nS, nE);
+      bS = Math.min(bS, mapOffset(opParts, nS, 'start', false)); bE = Math.max(bE, mapOffset(opParts, nE, 'end', false));
+      nS = Math.min(nS, mapOffset(opParts, bS, 'start', true)); nE = Math.max(nE, mapOffset(opParts, bE, 'end', true));
+    }
+    const prev = merged.at(-1);
+    if (prev && (bS < prev.bE || nS < prev.nE)) { prev.ops.push(number); prev.bE = Math.max(prev.bE, bE); prev.nE = Math.max(prev.nE, nE); }
+    else merged.push({ ops: [number], bS, bE, nS, nE });
+  }
+  for (const r of merged) {
+    const first = active.find((m) => r.ops.includes(m.number))?.number;
+    const diffs = first ? diffDestinations(baseDests.items.filter((d) => d.start < r.bE && d.end > r.bS), nextDests.items.filter((d) => d.start < r.nE && d.end > r.nS)) : [];
+    if (diffs.length > 0) byOp.set(first, diffs);
+  }
+  if (baseDests.defs.size !== nextDests.defs.size || [...baseDests.defs].some(([k, v]) => nextDests.defs.get(k) !== v)) {
+    const out = (items, s) => items.filter((d) => (d.kind === 'ref-link' || d.kind === 'ref-image') && !merged.some((r) => d.start < (s ? r.bE : r.nE) && d.end > (s ? r.bS : r.nS)));
+    const extra = diffDestinations(out(baseDests.items, true), out(nextDests.items, false));
+    const targetOp = [...byOp.keys()][0] ?? active[0]?.number;
+    if (extra.length > 0 && targetOp) byOp.set(targetOp, [...(byOp.get(targetOp) ?? []), ...extra]);
+  }
+  return byOp;
 }
 
 /**
@@ -149,37 +332,46 @@ function compact(value, maximum = 48) {
  */
 export function reviewModel({ operations, display, document, hiddenUnavailable = false }) {
   const pageAvailable = Boolean(display?.available) && !display.exactOnly;
-  const rows = pageAvailable ? display.tracked.rows : [];
   const opRow = new Map();
   if (pageAvailable) for (const [row, numbers] of display.anchors) for (const number of numbers) opRow.set(number, row);
-  const baseText = document?.baseText ?? '';
-  const candidateText = document?.candidateText ?? '';
-  const baseLinks = pageAvailable ? linkTargets(baseText) : [];
-  const nextLinks = pageAvailable ? linkTargets(candidateText) : [];
+  const baseText = typeof document?.baseText === 'string' ? document.baseText : null;
+  const candidateText = typeof document?.candidateText === 'string' ? document.candidateText : null;
   const baseFront = pageAvailable ? display.file.current.blocks.find((block) => block.kind === 'frontmatter') : null;
   const nextFront = pageAvailable ? display.file.proposed.blocks.find((block) => block.kind === 'frontmatter') : null;
-  const changes = operations.map((operation, index) => {
+  const opMeta = operations.map((operation, index) => {
     const number = index + 1;
     const oldText = operation.oldText ?? operation.expected ?? '';
     const newText = operation.replacementText ?? operation.replacement ?? '';
-    const hidden = hiddenUnavailable || Boolean(display?.hiddenOperations?.has(number))
-      || hasHiddenProposalSource(oldText + newText);
+    const hidden = hiddenUnavailable || Boolean(display?.hiddenOperations?.has(number)) || hasHiddenProposalSource(oldText + newText);
+    const oldPart = display?.available ? display.file.current.segments.find((part) => part.operation === number) : null;
+    const nextPart = display?.available ? display.file.proposed.segments.find((part) => part.operation === number) : null;
+    const isProperty = pageAvailable && ((baseFront && touches(oldPart, baseFront)) || (nextFront && touches(nextPart, nextFront)));
+    return { number, oldText, newText, hidden, oldPart, nextPart, isProperty };
+  });
+  const baseDests = baseText !== null && candidateText !== null ? extractDestinations(baseText) : null;
+  const nextDests = baseText !== null && candidateText !== null ? extractDestinations(candidateText) : null;
+  const baseHiddenStarts = new Set(baseText !== null ? findHiddenCharacters(baseText).map((item) => item.start) : []);
+  const nextHidden = candidateText !== null ? findHiddenCharacters(candidateText) : null;
+  const destChanges = destinationChangesByOperation({ opMeta, display, baseDests, nextDests });
+  const changes = opMeta.map(({ number, oldText, newText, hidden, oldPart, nextPart, isProperty }) => {
     const change = { number, oldText, newText, hidden, kind: 'visible', anchored: false };
-    if (!pageAvailable) return { ...change, kind: hidden ? 'hidden' : 'unshown' };
-    const oldPart = display.file.current.segments.find((part) => part.operation === number);
-    const nextPart = display.file.proposed.segments.find((part) => part.operation === number);
-    if ((baseFront && touches(oldPart, baseFront)) || (nextFront && touches(nextPart, nextFront))) {
-      return { ...change, kind: 'properties' };
+    if (isProperty) return { ...change, kind: 'properties' };
+    if (hidden) {
+      // The comment stays private, but an address this change adds never does: text
+      // that only looks like a comment can still become a link on the site.
+      const added = (destChanges.get(number) ?? []).filter((d) => d.after).map((d) => ({ ...d, before: '' }));
+      return { ...change, kind: 'hidden', anchored: pageAvailable && opRow.has(number), destinations: added };
     }
-    if (hidden) return { ...change, kind: 'hidden', anchored: opRow.has(number) };
-    const row = opRow.get(number) ?? null;
+    const row = pageAvailable ? (opRow.get(number) ?? null) : null;
     const anchored = row !== null;
-    const oldLink = baseLinks.find((span) => inside(oldPart, span));
-    const nextLink = nextLinks.find((span) => inside(nextPart, span));
-    if (oldLink && nextLink) return { ...change, kind: 'link', anchored, before: oldLink.target, after: nextLink.target };
+    const destinations = destChanges.get(number) ?? [];
+    const hiddenChars = addedHiddenInEdit(oldText, newText, oldPart, nextPart, nextHidden, baseHiddenStarts);
+    if (destinations.length > 0) return { ...change, kind: 'link', anchored, destinations, hiddenChars, before: destinations[0].before, after: destinations[0].after };
+    if (hiddenChars.length > 0) return { ...change, kind: 'invisible', anchored, destinations, hiddenChars };
+    if (!pageAvailable) return { ...change, kind: 'unshown', destinations, hiddenChars };
     const inCode = row?.block?.kind === 'code' || row?.baseBlock?.kind === 'code';
-    const unseenText = (value) => value.replace(/\p{Cf}/gu, '').replace(/[ \t]+/gu, ' ');
-    if (!inCode && unseenText(oldText) === unseenText(newText)) return { ...change, kind: 'spaces', anchored };
+    const collapseSpaces = (value) => value.replace(/[ \t]+/gu, ' ');
+    if (!inCode && collapseSpaces(oldText) === collapseSpaces(newText)) return { ...change, kind: 'spaces', anchored };
     // A broad rewrite has no per-change anchors; the whole page is the change.
     if (row === null && display.tracked.coarse && display.anchors.size === 0) return { ...change, kind: 'visible', anchored };
     if (!row?.block || row.tracked?.kind === 'source'
@@ -190,17 +382,15 @@ export function reviewModel({ operations, display, document, hiddenUnavailable =
   });
   const properties = changes.filter((change) => change.kind === 'properties');
   const body = changes.filter((change) => change.kind !== 'properties');
-  // When the page itself can't be shown, every change is listed as text in the
-  // panel instead; that listing is the review, so it needs no extra step.
-  const mustSee = body.filter((change) => change.kind !== 'visible' && change.kind !== 'unshown');
+  const mustSee = body.filter((change) => change.kind !== 'visible');
   const unshown = body.filter((change) => change.kind === 'unshown');
   const propertyRows = [];
   if (properties.length > 0) {
     const before = new Map((baseFront?.entries ?? []).map((entry) => [entry.name, entry.value]));
     const after = new Map((nextFront?.entries ?? []).map((entry) => [entry.name, entry.value]));
     const structured = (baseFront?.uninterpreted?.length ?? 0) + (nextFront?.uninterpreted?.length ?? 0) > 0;
-    if (!structured && !hasHiddenProposalSource(baseText.slice(baseFront?.start ?? 0, baseFront?.end ?? 0)
-      + candidateText.slice(nextFront?.start ?? 0, nextFront?.end ?? 0))) {
+    if (!structured && !hasHiddenProposalSource((baseText ?? '').slice(baseFront?.start ?? 0, baseFront?.end ?? 0)
+      + (candidateText ?? '').slice(nextFront?.start ?? 0, nextFront?.end ?? 0))) {
       for (const name of new Set([...before.keys(), ...after.keys()])) {
         if (before.get(name) !== after.get(name)) propertyRows.push({ name, before: before.get(name) ?? null, after: after.get(name) ?? null });
       }
@@ -212,9 +402,12 @@ export function reviewModel({ operations, display, document, hiddenUnavailable =
   if (properties.length > 0) title = 'This can’t be approved';
   else if (coarse) title = 'Rewritten throughout';
   else if (body.length === 1 && mustSee.length === 1) {
-    title = mustSee[0].kind === 'link' ? 'A link would point somewhere new'
-      : mustSee[0].kind === 'hidden' ? 'A hidden comment would change'
-        : 'A change you can’t see on the page';
+    const only = mustSee[0];
+    title = only.kind === 'link'
+      ? (only.before && only.after ? 'A link would point somewhere new' : only.after ? 'A link would be added' : 'A link would be removed')
+      : only.kind === 'invisible' ? 'Hidden characters would be added'
+        : only.kind === 'hidden' ? 'A hidden comment would change'
+          : 'A change you can’t see on the page';
   } else if (body.length > 0 && rewritten.length === body.length) {
     title = `${rewritten.length} ${rewritten.length === 1 ? 'change' : 'changes'}, rewritten`;
   } else title = `${changes.length} ${changes.length === 1 ? 'change' : 'changes'}`;
@@ -285,7 +478,7 @@ function plainBlock(block, text) {
 }
 
 function sourceBlock(block, text) {
-  return `<pre class="src" aria-label="Shown as written">${escapeHtml(text.slice(block.start, block.end).replace(/\n+$/u, ''))}</pre>`;
+  return `<pre class="src" aria-label="Shown as written">${escapeHtml(exposeInvisibleText(text.slice(block.start, block.end).replace(/\n+$/u, '')))}</pre>`;
 }
 
 function changeTag(label) {
@@ -358,7 +551,7 @@ function rowHtml(row, model, document, display) {
     if (html) return `<div class="row mk">${anchors}${html}</div>`;
   }
   const before = row.baseBlock ? plainBlock(row.baseBlock, base) : row.previous?.some((part) => part.length)
-    ? `<pre class="src">${escapeHtml(row.previous.join('\n'))}</pre>` : '';
+    ? `<pre class="src">${escapeHtml(exposeInvisibleText(row.previous.join('\n')))}</pre>` : '';
   const label = kind === 'inline' || kind === 'block' ? 'Rewritten' : 'Changed';
   return `<div class="chg rw">${anchors}${changeTag(label)}${plainBlock(row.block, next)}${before
     ? `<details class="old"><summary>Show what it said before</summary><div class="was">${before}</div></details>` : ''}</div>`;
@@ -462,15 +655,15 @@ export function frameDocument({ model, display, document, title, sourcePath, col
 // task marker at the start of the line is structure, not words, so it goes.
 function excerptSide(text, side, maximum = 80) {
   const line = side === 'before' ? text.split('\n').at(-1).replace(/^\s*(?:[-+*]|\d+[.)])\s+(?:\[[ xX]\]\s+)?/u, '') : text.split('\n')[0];
-  if (line.length <= maximum) return escapeHtml(line);
+  if (line.length <= maximum) return escapeHtml(exposeInvisibleText(line));
   return side === 'before'
-    ? `…${escapeHtml(line.slice(-maximum).replace(/^\S*\s/u, ''))}`
-    : `${escapeHtml(line.slice(0, maximum).replace(/\s\S*$/u, ''))}…`;
+    ? `…${escapeHtml(exposeInvisibleText(line.slice(-maximum).replace(/^\S*\s/u, '')))}`
+    : `${escapeHtml(exposeInvisibleText(line.slice(0, maximum).replace(/\s\S*$/u, '')))}…`;
 }
 
 function excerptMark(tag, text) {
   const [, lead, words, trail] = /^(\s*)([\s\S]*?)(\s*)$/u.exec(text);
-  return words === '' ? escapeHtml(text) : `${escapeHtml(lead)}<${tag}>${escapeHtml(words)}</${tag}>${escapeHtml(trail)}`;
+  return words === '' ? escapeHtml(exposeInvisibleText(text)) : `${escapeHtml(lead)}<${tag}>${escapeHtml(exposeInvisibleText(words))}</${tag}>${escapeHtml(trail)}`;
 }
 
 // Punctuation that sits against the word before it.
@@ -487,7 +680,7 @@ export function replacementHtml(oldText, newText, mark) {
   if (newText === '') return mark('del', oldText);
   if (HUGS_PREVIOUS.test(newText)) {
     const [, words, trail] = /^([\s\S]*?)(\s*)$/u.exec(oldText);
-    const removed = words.trim() === '' ? escapeHtml(oldText) : `<del>${escapeHtml(words)}</del>${escapeHtml(trail)}`;
+    const removed = words.trim() === '' ? escapeHtml(exposeInvisibleText(oldText)) : `<del>${escapeHtml(exposeInvisibleText(words))}</del>${escapeHtml(trail)}`;
     return `${removed}${mark('ins', newText)}`;
   }
   const gap = !/\s$/u.test(oldText) && !/^\s/u.test(newText) ? ' ' : '';
@@ -507,8 +700,8 @@ function excerptItem(operation, number, baseBytes) {
   }
   if (change === null) {
     // No page text: only the exact characters, said plainly.
-    const removed = operation.expected ? `<del>${escapeHtml(operation.expected)}</del>` : '';
-    const added = operation.replacement ? `<ins>${escapeHtml(operation.replacement)}</ins>` : '';
+    const removed = operation.expected ? `<del>${escapeHtml(exposeInvisibleText(operation.expected))}</del>` : '';
+    const added = operation.replacement ? `<ins>${escapeHtml(exposeInvisibleText(operation.replacement))}</ins>` : '';
     return { html: `<div class="row mk">${anchor}<p><code>${removed}</code>${removed && added ? ' → ' : ''}<code>${added}</code></p></div>` };
   }
   const before = change.lead.slice(-400).join('');
@@ -560,26 +753,50 @@ export function excerptDocument({ operations, title, sourcePath, colorScheme = '
 
 function changeLabel(change) {
   if (change.hidden) return 'Hidden comment';
-  if (change.kind === 'link') return `Link: ${compact(change.before, 22)} → ${compact(change.after, 22)}`;
+  if (change.destinations?.length > 0) {
+    const first = change.destinations[0];
+    const more = change.destinations.length > 1 ? ` (${change.destinations.length} addresses)` : '';
+    if (first.before && first.after) return `Link: ${displayAddress(first.before)} → ${displayAddress(first.after)}${more}`;
+    if (first.after) return `Added link: ${displayAddress(first.after)}${more}`;
+    return `Removed link: ${displayAddress(first.before)}${more}`;
+  }
+  if (change.hiddenChars?.length > 0) return 'Hidden or direction-changing characters';
   if (change.kind === 'spaces') return 'Spacing only';
-  if (change.oldText === '') return `Added “${compact(change.newText, 40)}”`;
-  if (change.newText === '') return `Removed “${compact(change.oldText, 40)}”`;
-  return `${compact(change.oldText, 24)} → ${compact(change.newText, 24)}`;
+  const oldShown = exposeInvisibleText(change.oldText);
+  const newShown = exposeInvisibleText(change.newText);
+  if (change.oldText === '') return `Added “${compact(newShown, 40)}”`;
+  if (change.newText === '') return `Removed “${compact(oldShown, 40)}”`;
+  return `${compact(oldShown, 24)} → ${compact(newShown, 24)}`;
 }
 
 function mustSeeHtml(change) {
   const pair = (before, after, mode = 'text') => {
-    const show = (value) => (value === '' ? '<span class="rv-empty">nothing</span>' : escapeHtml(mode === 'spaces' ? showSpaces(value) : value));
+    const show = (value) => {
+      if (value === '') return '<span class="rv-empty">nothing</span>';
+      if (mode === 'address') return escapeHtml(displayAddress(value));
+      const exposed = exposeInvisibleText(value);
+      return escapeHtml(mode === 'spaces' ? showSpaces(exposed) : exposed);
+    };
     return `<dl class="rv-kv"><dt>Now</dt><dd><code class="rv-o">${show(before)}</code></dd><dt>Proposed</dt><dd><code class="rv-n">${show(after)}</code></dd></dl>`;
   };
+  if (change.kind === 'hidden' && !change.destinations?.length) {
+    return '<li><p class="rv-note">A hidden comment in the page source would change. Readers never see it, and Cyberbaser doesn’t show hidden comments.</p></li>';
+  }
+  const parts = (change.destinations ?? []).map((d) => {
+    const note = d.before && d.after
+      ? (d.media ? 'This image or embed would load from a different address.' : 'This link would go to a different address.')
+      : `This change ${d.after ? 'adds' : 'removes'} ${d.media ? 'an image or embed' : 'a link to an'} address.`;
+    return `<li><p class="rv-note">${note}</p>${pair(d.before, d.after, 'address')}</li>`;
+  });
+  if (change.hiddenChars?.length > 0) {
+    parts.push(`<li><p class="rv-note">This change adds hidden or direction-changing characters. Their names are shown in brackets.</p>${pair(change.oldText, change.newText)}</li>`);
+  }
   if (change.kind === 'hidden') {
-    return `<li><p class="rv-note">A hidden comment in the page source would change. Readers never see it, and Cyberbaser doesn’t show hidden comments.</p></li>`;
+    parts.unshift('<li><p class="rv-note">This change touches text marked as a hidden comment, which Cyberbaser doesn’t show. Readers could still get this address.</p></li>');
   }
-  if (change.kind === 'link') {
-    return `<li><p class="rv-note">The page would look exactly the same. Only where the link goes would change.</p>${pair(change.before, change.after)}</li>`;
-  }
+  if (parts.length > 0) return parts.join('');
   if (change.kind === 'spaces') {
-    return `<li><p class="rv-note">Only spacing changes. Spaces show as ·, tabs as →, line breaks as ↵.</p>${pair(change.oldText, change.newText, 'spaces')}</li>`;
+    return `<li><p class="rv-note">Only spacing changes. Spaces show as ␣, tabs as →, line breaks as ↵.</p>${pair(change.oldText, change.newText, 'spaces')}</li>`;
   }
   const lead = change.kind === 'unshown' ? 'The page can’t be shown here, so this is the exact change.' : 'Readers wouldn’t see this on the page.';
   return `<li><p class="rv-note">${lead}</p>${pair(change.oldText, change.newText, 'spaces')}</li>`;
@@ -627,7 +844,6 @@ export function reviewShell({ model, entry, title, siteTitle, senderHtml, frameU
     : '<p class="rv-note">The settings at the top of the note change. See Details for the exact text.</p>'}</section>`;
   const blocked = model.blocked ? `<p class="rv-note rv-refusal">${escapeHtml(model.blocked)}</p>` : '';
   const mustSee = model.blocked || model.mustSee.length === 0 ? '' : `<ul class="rv-must" aria-label="Changes the page can’t show">${model.mustSee.map(mustSeeHtml).join('')}</ul>`;
-  const unshown = model.unshown.length === 0 ? '' : `<ul class="rv-must" aria-label="Changes listed here because the page can’t be shown">${model.unshown.map(mustSeeHtml).join('')}</ul>`;
   const listed = model.body.length > 1 ? `<button type="button" class="rv-link" id="rv-list-toggle" aria-expanded="false" aria-controls="rv-list">See all ${model.body.length} changes</button>
 <ol class="rv-list" id="rv-list" hidden>${model.body.map((change) => {
     const label = escapeHtml(changeLabel(change));
@@ -635,10 +851,11 @@ export function reviewShell({ model, entry, title, siteTitle, senderHtml, frameU
       ? `<li><a href="${escapeHtml(frameUrl)}#c${change.number}" target="rv-frame" data-change="${change.number}"><i>${change.number}</i><span>${label}</span></a></li>`
       : `<li><span class="rv-unanchored" data-change="${change.number}"><i>${change.number}</i><span>${label}</span></span></li>`;
   }).join('')}</ol>` : '';
+  const seenCount = model.mustSee.reduce((total, item) => total + Math.max(1, (item.destinations?.length ?? 0) + (item.hiddenChars?.length ? 1 : 0)), 0);
   const actions = model.blocked
     ? '<div class="rv-act"><button type="button" data-action="reject" class="rv-sec">Reject</button></div>'
     : model.mustSee.length > 0
-      ? `<div class="rv-act"><button type="button" data-action="reject" class="rv-sec">Reject</button><button type="button" id="rv-seen" class="rv-pri">I’ve seen ${model.mustSee.length === 1 ? 'this' : 'these'}</button><button type="button" data-action="approve" class="rv-pri" hidden>Approve</button></div>`
+      ? `<div class="rv-act"><button type="button" data-action="reject" class="rv-sec">Reject</button><button type="button" id="rv-seen" class="rv-pri">I’ve seen ${seenCount === 1 ? 'this' : 'these'}</button><button type="button" data-action="approve" class="rv-pri" hidden>Approve</button></div>`
       : '<div class="rv-act"><button type="button" data-action="reject" class="rv-sec">Reject</button><button type="button" data-action="approve" class="rv-pri">Approve</button></div>';
   // The frame opens at the first change, so a phone shows it above the panel.
   const firstChange = model.anchors.length > 0 ? `${frameUrl}#c${model.anchors[0]}` : frameUrl;
@@ -653,7 +870,7 @@ ${properties}
 <p class="rv-from">${senderHtml}</p>
 ${advisory}
 ${reasonHtml(reason)}
-${blocked}${mustSee}${unshown}${listed}
+${blocked}${mustSee}${listed}
 ${actions}
 <noscript><p class="rv-note">Recording a decision needs scripting enabled in this browser.</p></noscript>
 <details class="rv-details" id="publication-review-fallback"${detailsOpen ? ' open' : ''}><summary>Details</summary>${detailsHtml}</details>

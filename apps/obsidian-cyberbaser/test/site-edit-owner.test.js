@@ -100,6 +100,7 @@ test('paired plugin enforces three separate real taps, verifies diff and intent 
   const proposalDigest = '1'.repeat(64);
   const evidenceDigest = '2'.repeat(64);
   const calls = [];
+  const issued = new Map();
 
   f.setHandler(async (command, input) => {
     calls.push(command);
@@ -113,18 +114,29 @@ test('paired plugin enforces three separate real taps, verifies diff and intent 
         diff: { before, after, beforeSha256, afterSha256, changes: [{ startByte: 3, endByte: 9, before: 'Friday', after: 'Saturday' }] },
       };
     }
+    if (command === 'readSiteEditChallenge') {
+      const challenge = rand32();
+      issued.set(`${input.queueId}:${input.act}`, challenge);
+      return { ok: true, queueId: input.queueId, act: input.act, challenge, issuedAt: f.now(), expiresAt: f.now() + 60_000 };
+    }
     if (command === 'recordSiteEditDecision') {
+      expect(Object.hasOwn(input, 'expectedChallenge')).toBe(false);
+      const expectedChallenge = issued.get(`${input.queueId}:decision`);
+      issued.delete(`${input.queueId}:decision`);
       const check = await verifySiteEditDecision({
         body: input.body, signature: input.signature, pin: f.sitePin, ringView: await f.ringView(),
-        expectedChallenge: input.expectedChallenge, now: f.now(),
+        expectedChallenge, now: f.now(),
       });
       expect(check.ok).toBe(true);
       return { ok: true, status: 'approved' };
     }
     if (command === 'applySiteEditProposal') {
+      expect(Object.hasOwn(input, 'expectedChallenge')).toBe(false);
+      const expectedChallenge = issued.get(`${input.queueId}:apply`);
+      issued.delete(`${input.queueId}:apply`);
       const check = await verifySiteEditApply({
         body: input.body, signature: input.signature, pin: f.sitePin, ringView: await f.ringView(),
-        expectedChallenge: input.expectedChallenge, now: f.now(),
+        expectedChallenge, now: f.now(),
       });
       expect(check.ok).toBe(true);
       return { ok: true, commit: 'b'.repeat(40), status: 'awaiting-publish-approval' };
@@ -172,8 +184,9 @@ test('paired plugin enforces three separate real taps, verifies diff and intent 
   const published = await f.owner.publish(pubTicket, f.tap());
   expect(published).toEqual({ ok: true, status: 'published' });
   expect(calls).toEqual([
-    'listSiteEditInbox', 'inspectSiteEditProposal', 'recordSiteEditDecision',
-    'applySiteEditProposal', 'prepareSiteEditPublication', 'publishSiteEditCommit',
+    'listSiteEditInbox', 'inspectSiteEditProposal', 'readSiteEditChallenge',
+    'readSiteEditChallenge', 'recordSiteEditDecision', 'readSiteEditChallenge',
+    'readSiteEditChallenge', 'applySiteEditProposal', 'prepareSiteEditPublication', 'publishSiteEditCommit',
   ]);
 });
 
@@ -251,6 +264,7 @@ test('paired plugin refuses tampered diffs, tampered publish intents, wrong site
 
   // Reject cannot proceed to Apply; tampered publishIntent refuses before signing; saved-not-published can retry Publish.
   let intentPatch = {};
+  let challengePatch = {};
   let failPublishOnce = true;
   f.setHandler(async (command, input) => {
     if (command === 'inspectSiteEditProposal') {
@@ -260,6 +274,12 @@ test('paired plugin refuses tampered diffs, tampered publish intents, wrong site
         certificateDigest: '3'.repeat(64), revokedAfterSubmission: false, status: 'waiting-for-owner',
         proposalDigest: '1'.repeat(64), evidenceDigest: '2'.repeat(64),
         diff: { before, after, beforeSha256, afterSha256, changes: [] },
+      };
+    }
+    if (command === 'readSiteEditChallenge') {
+      return {
+        ok: true, queueId: input.queueId, act: input.act, challenge: rand32(),
+        issuedAt: f.now(), expiresAt: f.now() + 60_000, ...challengePatch,
       };
     }
     if (command === 'recordSiteEditDecision') return { ok: true, status: input.body.action === 'reject' ? 'rejected' : 'approved' };
@@ -286,6 +306,19 @@ test('paired plugin refuses tampered diffs, tampered publish intents, wrong site
     throw new Error(`unexpected ${command}`);
   });
   const rejectedReview = await f.owner.inspect(Q1);
+  // Malformed, wrong-act, wrong-queueId or already-expired server challenges are refused before signing.
+  for (const badChallenge of [
+    { ok: false },
+    { challenge: 'not-base64url-32-bytes' },
+    { act: 'apply' },
+    { queueId: 'Q-22222222-2222-4333-8444-555555555555' },
+    { expiresAt: f.now() },
+    { expiresAt: f.now() + 6 * 60_000 },
+  ]) {
+    challengePatch = badChallenge;
+    await expectRejected(f.owner.decide(rejectedReview, 'reject', f.tap()), { reason: 'approval-invalid' });
+  }
+  challengePatch = {};
   const rejected = await f.owner.decide(rejectedReview, 'reject', f.tap());
   expect(rejected.status).toBe('rejected');
   await expectRejected(f.owner.apply(rejected, f.tap()), { reason: 'approval-review-required' });
