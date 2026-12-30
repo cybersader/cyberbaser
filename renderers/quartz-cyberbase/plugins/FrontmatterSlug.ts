@@ -51,6 +51,19 @@ export const FrontmatterSlug: QuartzTransformerPlugin = () => ({
             : undefined
         const isPrivateOrigin = privateSlug !== undefined
 
+        // Avoid leaking private folder names through cover/socialImage frontmatter.
+        if (typeof file.data.frontmatter?.socialImage === "string") {
+          const mapped = resolvePrivateAssetRef(
+            file.data.frontmatter.socialImage,
+            normalizedRel,
+            meta,
+            (fp) => slugifyFilePath(fp as FilePath),
+          )
+          if (mapped) {
+            file.data.frontmatter.socialImage = mapped.mappedPath
+          }
+        }
+
         const target = frontmatterSlugPath(privateSlug ?? file.data.frontmatter?.slug)
         if (!target) return
         const slug = slugifyFilePath(`${target}.md` as FilePath) as FullSlug
@@ -67,18 +80,6 @@ export const FrontmatterSlug: QuartzTransformerPlugin = () => ({
           ) {
             const fallback = slug.includes("/") ? slug.slice(slug.lastIndexOf("/") + 1) : slug
             file.data.frontmatter.title = fallback || "index"
-          }
-          // Avoid leaking private folder names through cover/socialImage frontmatter.
-          if (typeof file.data.frontmatter?.socialImage === "string") {
-            const mapped = resolvePrivateAssetRef(
-              file.data.frontmatter.socialImage,
-              normalizedRel,
-              meta,
-              (fp) => slugifyFilePath(fp as FilePath),
-            )
-            if (mapped) {
-              file.data.frontmatter.socialImage = mapped.mappedPath
-            }
           }
           if (slug !== current) {
             file.data.slug = slug

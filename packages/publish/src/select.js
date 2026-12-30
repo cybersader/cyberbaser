@@ -264,8 +264,11 @@ export function selectFiles(fileMap, config, opts = {}) {
 
   report.published.pages = [...publishedPages].sort();
   report.published.assets = [...publishedAssets].sort();
+  // The vault's own README.md or index.md has no folder or private file name to
+  // hide, so it keeps its source links. The assets only it uses can still sit in
+  // private folders, so they stay in the list above.
   report.privatePaths = {
-    pages: [...privatePages].sort(),
+    pages: [...privatePages].filter((p) => !/^(readme|index)\.md$/i.test(p)).sort(),
     assets: [...privateAssets].sort(),
   };
   report.strippedLinks.sort((a, b) => a.source.localeCompare(b.source) || a.line - b.line);
