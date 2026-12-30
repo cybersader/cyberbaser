@@ -6,6 +6,8 @@ export const GITHUB_API_MAX_PAGES = 20;
 export const GITHUB_API_MAX_ITEMS = 2_000;
 export const GITHUB_API_PER_PAGE = 100;
 export const GITHUB_API_TIMEOUT_MS = 15_000;
+export const GITHUB_API_MAX_REDIRECTS = 5;
+const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 
 function fail(code, message, details = {}) {
   throw new LedgerGithubError(code, message, details);
@@ -150,28 +152,67 @@ export function createGithubApi({
     accept = 'application/vnd.github+json',
     maxBytes = bodyLimit,
     redirect = 'error',
+    maxRedirects = GITHUB_API_MAX_REDIRECTS,
   } = {}) {
-    const url = endpointUrl(baseUrl, endpoint);
+    const initialUrl = endpointUrl(baseUrl, endpoint);
     const byteLimit = requirePositiveInteger(maxBytes, 'maxBytes');
     if (!['error', 'follow'].includes(redirect)) {
       fail('invalid-redirect-mode', 'redirect must be error or follow');
     }
+    const redirectLimit = requirePositiveInteger(maxRedirects, 'maxRedirects');
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), requestTimeout);
+    let currentUrl = initialUrl;
+    let sameOriginChain = true;
     try {
-      const response = await requestFetch(url, {
-        method: 'GET',
-        headers: {
-          Accept: accept,
-          Authorization: `Bearer ${githubToken}`,
-          'X-GitHub-Api-Version': GITHUB_API_VERSION,
-          'User-Agent': '@cyberbaser/ledger',
-        },
-        redirect,
-        signal: controller.signal,
-      });
-      if (!response || typeof response.ok !== 'boolean' || !response.headers) {
-        fail('invalid-fetch-response', 'injected fetch returned an invalid response');
+      let response;
+      for (let hops = 0; ; hops += 1) {
+        const headers = sameOriginChain && currentUrl.origin === baseUrl.origin
+          ? {
+              Accept: accept,
+              Authorization: `Bearer ${githubToken}`,
+              'X-GitHub-Api-Version': GITHUB_API_VERSION,
+              'User-Agent': '@cyberbaser/ledger',
+            }
+          : {
+              Accept: accept,
+              'User-Agent': '@cyberbaser/ledger',
+            };
+        response = await requestFetch(currentUrl, {
+          method: 'GET',
+          headers,
+          redirect: redirect === 'follow' ? 'manual' : 'error',
+          signal: controller.signal,
+        });
+        if (!response || typeof response.ok !== 'boolean' || !response.headers) {
+          fail('invalid-fetch-response', 'injected fetch returned an invalid response');
+        }
+        if (redirect === 'follow' && REDIRECT_STATUSES.has(response.status)) {
+          await response.body?.cancel?.().catch(() => {});
+          if (hops >= redirectLimit) {
+            fail('unsafe-github-redirect', `GitHub download exceeded ${redirectLimit} redirects`, { maxRedirects: redirectLimit });
+          }
+          const location = response.headers.get('location');
+          if (typeof location !== 'string' || location.length === 0) {
+            fail('unsafe-github-redirect', 'GitHub download redirect is missing a Location header');
+          }
+          let nextUrl;
+          try {
+            nextUrl = new URL(location, currentUrl);
+          } catch {
+            fail('unsafe-github-redirect', 'GitHub download redirect Location is not a valid URL');
+          }
+          if (nextUrl.protocol !== 'https:') {
+            fail('unsafe-github-redirect', 'GitHub download redirect must use HTTPS');
+          }
+          if (nextUrl.username !== '' || nextUrl.password !== '') {
+            fail('unsafe-github-redirect', 'GitHub download redirect must not contain credentials');
+          }
+          if (nextUrl.origin !== baseUrl.origin) sameOriginChain = false;
+          currentUrl = nextUrl;
+          continue;
+        }
+        break;
       }
       if (redirect === 'follow' && response.url !== '') {
         const finalUrl = new URL(response.url);
@@ -181,7 +222,7 @@ export function createGithubApi({
       }
       const bytes = await readBoundedBody(response, byteLimit);
       if (!response.ok) {
-        fail('github-api-error', `GitHub API returned HTTP ${response.status} for ${url.pathname}`, {
+        fail('github-api-error', `GitHub API returned HTTP ${response.status} for ${currentUrl.pathname}`, {
           status: response.status,
         });
       }
@@ -189,9 +230,9 @@ export function createGithubApi({
     } catch (error) {
       if (error instanceof LedgerGithubError) throw error;
       if (controller.signal.aborted) {
-        fail('github-request-timeout', `GitHub API request timed out for ${url.pathname}`);
+        fail('github-request-timeout', `GitHub API request timed out for ${currentUrl.pathname}`);
       }
-      fail('github-request-failed', `GitHub API request failed for ${url.pathname}`, {
+      fail('github-request-failed', `GitHub API request failed for ${currentUrl.pathname}`, {
         cause: error?.message ?? String(error),
       });
     } finally {
