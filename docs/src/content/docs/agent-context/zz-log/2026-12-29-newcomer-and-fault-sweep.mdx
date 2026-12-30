@@ -24,6 +24,7 @@ The fixes are in two places. PR #23 goes straight to `main`. The rest is on PR #
 - Each approval uses a one-time challenge issued by the server, and survives closing the page, a restart or a refused Apply.
 - The review page shows every changed link address and hidden character.
 - Many unfinished sign-ins can no longer lock out a signed-in owner.
+- A publish in progress no longer shows as unavailable when its status is read while being replaced.
 - A suggestion counts as received only with a valid receipt. Forgejo lists longer than one page are read in full.
 
 **PR #22: releases**
@@ -37,4 +38,4 @@ The fixes are in two places. PR #23 goes straight to `main`. The rest is on PR #
 - The Solid starter does not read `.cyberbaser/projection.json`, so its pages still show original folder names.
 - Image checks cover AVIF only by a text search, and do not cover video, audio or C2PA blocks.
 
-These limits need a decision before public-site editing is switched on. Nothing here was deployed, and no pull request was merged.
+These limits need a decision before public-site editing is switched on. On 2026-12-30 the owner approved merging PR #23 and moving the Cyberbase site to that version. The site's notes were first built with it locally: all 897 existing addresses were unchanged. PR #22 stays a draft and is not deployed.
