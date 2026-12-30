@@ -13,6 +13,7 @@ import {
 import { validateForgejoIntakeConfig } from './config.js';
 
 const VERSION_RE = /^(\d+)\.(\d+)\.(\d+)(?:[-+][0-9A-Za-z.-]+)?$/u;
+const VALID_LIST_SORTS = new Set(['oldest', 'recentupdate']);
 
 function requireFetch(value) {
   if (typeof value !== 'function') fail('invalid-fetch', 'fetch must be an injected function');
@@ -351,18 +352,31 @@ export function createForgejoApi({
 
   // One read-only page of open pull requests: the numbers, heads, and draft
   // flags a watcher needs to decide what to read in full. Bounded to one page
-  // of at most `limit` entries; anything beyond is left for the next poll.
-  async function listOpenPullRequests({ config: inputConfig, signal, limit = 50 } = {}) {
+  // of at most `limit` entries; callers paginate across pages and polls.
+  async function listOpenPullRequests({
+    config: inputConfig,
+    signal,
+    limit = 50,
+    page = 1,
+    sort = 'oldest',
+    skipVersionCheck = false,
+  } = {}) {
     const config = validateForgejoIntakeConfig(inputConfig);
     const pageSize = requirePositiveInteger(limit, 'limit');
     if (pageSize > 50) fail('invalid-list-limit', 'limit may not exceed 50 pull requests per page');
+    const pageNumber = requirePositiveInteger(page, 'page');
+    if (typeof sort !== 'string' || !VALID_LIST_SORTS.has(sort)) {
+      fail('invalid-list-sort', 'sort must be oldest or recentupdate');
+    }
     const deadline = createDeadline(totalTimeout, signal, dependencies);
     try {
       const owner = encodeURIComponent(config.repository.owner);
       const name = encodeURIComponent(config.repository.name);
-      const instanceVersion = normalizeVersion(await requestJson('/version', config, deadline));
+      const instanceVersion = skipVersionCheck
+        ? null
+        : normalizeVersion(await requestJson('/version', config, deadline));
       const value = await requestJson(
-        `/repos/${owner}/${name}/pulls?state=open&sort=oldest&page=1&limit=${pageSize}`,
+        `/repos/${owner}/${name}/pulls?state=open&sort=${sort}&page=${pageNumber}&limit=${pageSize}`,
         config,
         deadline,
       );
