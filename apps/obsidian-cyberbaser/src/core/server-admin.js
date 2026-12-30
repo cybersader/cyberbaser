@@ -7,11 +7,13 @@
 // site's gatekeeper returns its first-device claim sealed to a key made here
 // for this one request. The claim is opened only on this device and the link
 // is kept only in memory while it is shown; nothing is logged or saved.
+import { consoleHandoff, enrollmentHash, parseUniqueJson } from '../../../../packages/signed-intent/src/admin-enrollment.js';
 import { adminIntentDigest, createSealKey, openSealed, publicDeploySealContext, sealFor } from '../../../../packages/signed-intent/src/admin-intent.js';
 import { verifyPublisherStatement } from '../../../../packages/signed-intent/src/webcrypto.js';
 import { parsePairingCode } from './pairing-code.js';
 import { ApprovalProblem } from './signing.js';
 import { SETUP_ACTION } from './setup-link.js';
+import { canonicalJson, utf8 } from './wire.js';
 
 const HASH = /^[0-9a-f]{64}$/u;
 const SLUG = /^[a-z][a-z0-9-]{0,31}$/u;
@@ -70,14 +72,26 @@ export function memoryPins() {
 
 /**
  * request(command, input): one signed request to the paired node.
- * ring: { identity(), signAdmin(intent, tap) } from the owner-ring client.
+ * ring: { adminReady(), signAdmin(intent, tap) } from the owner-ring client.
  */
 // pins: { get(site), set(site, key) }, this device's record of each added
 // site's gatekeeper key, set the first time a certified key is used.
-export function createServerAdmin({ request, ring, pins = memoryPins() }) {
+export function createServerAdmin({ request, ring, pins = memoryPins(), now = Date.now }) {
+  async function ready(options) {
+    const identity = await ring?.adminReady?.(options);
+    if (!identity?.joined || identity.pendingClaim || identity.pendingEnrollment || !HASH.test(identity.publisher ?? '')) refuse('admin-not-ring');
+    return identity;
+  }
+  const handoffs = new WeakMap();
+  async function browserAdmin() {
+    const identity = await ready({ browser: true });
+    if (!identity.browser || identity.browser.publisher !== identity.publisher) refuse('admin-wrong-server');
+    const reply = await request('readServerAdmin', { sites: true });
+    if (!Array.isArray(reply?.sites) || !reply.sites.some(entry => entry?.first === true && entry.slug === 'site-1')) refuse('admin-wrong-server');
+    return identity;
+  }
   async function signed(kind, subject, tap) {
-    const identity = await ring.identity();
-    if (!identity?.joined || identity.pendingClaim) refuse('admin-not-ring');
+    const identity = await ready();
     const challenge = await request('readAdminChallenge', { admin: true });
     // The node's site 1 must be the site this device's ring was made for.
     if (challenge?.admin !== identity.publisher || typeof challenge.nonce !== 'string'
@@ -92,9 +106,30 @@ export function createServerAdmin({ request, ring, pins = memoryPins() }) {
   return Object.freeze({
     /** The server's sites, or null when this node is not a server's first site. */
     async sites() {
+      await ready();
       const reply = await request('readServerAdmin', { sites: true });
       if (!Array.isArray(reply?.sites) || reply.sites.length > 64) refuse('admin-unavailable');
       return reply.sites.map(site).filter((entry) => entry !== null);
+    },
+    async browserOrigin() { return (await browserAdmin()).browser.origin; },
+    async prepareBrowserSignIn(text) {
+      if (typeof text !== 'string' || text.length > 8192) refuse('admin-invalid');
+      const { browser, head, keyId } = await browserAdmin();
+      const input = parseUniqueJson(text);
+      const cert = consoleHandoff(input, keyId, now());
+      if (cert.publisher !== browser.publisher || cert.installationId !== browser.installationId || cert.origin !== browser.origin
+        || canonicalJson(cert.head) !== canonicalJson(head)) refuse('admin-wrong-server');
+      const comparison = shortFingerprint(await enrollmentHash(utf8(canonicalJson(input))));
+      const ticket = Object.freeze({ action: input.action, comparison, expiresAt: input.expiresAt, certificate: cert });
+      handoffs.set(ticket, input);
+      return ticket;
+    },
+    async confirmBrowserSignIn(ticket, tap) {
+      const input = handoffs.get(ticket);
+      if (!input || !handoffs.delete(ticket) || now() >= input.expiresAt) refuse('approval-expired');
+      const current = await browserAdmin();
+      if (current.keyId !== ticket.certificate.keyId) refuse('admin-wrong-server');
+      return ring.signBrowser(input, tap);
     },
     async addSite({ label, repository, owner = null }, tap) {
       const clean = (value) => (typeof value === 'string' ? value.trim() : '');
@@ -115,8 +150,7 @@ export function createServerAdmin({ request, ring, pins = memoryPins() }) {
       // Who may receive the token is decided here, not by the node: site 1's
       // gatekeeper (the key this device's ring was made for) must certify the
       // added site's gatekeeper key, and that key must sign the sealing key.
-      const identity = await ring.identity();
-      if (!identity?.joined || identity.pendingClaim || !HASH.test(identity.publisher ?? '')) refuse('admin-not-ring');
+      const identity = await ready();
       const reply = await request('readPublicSealKey', { site: slug });
       const certificate = reply?.certificate?.body;
       const body = reply?.statement?.body;
@@ -149,8 +183,7 @@ export function createServerAdmin({ request, ring, pins = memoryPins() }) {
      * device's pin. Returns what the confirmation shows; nothing is signed.
      */
     async prepareRedeploy(slug) {
-      const identity = await ring.identity();
-      if (!identity?.joined || identity.pendingClaim || !HASH.test(identity.publisher ?? '')) refuse('admin-not-ring');
+      const identity = await ready();
       const reply = await request('readPublicRedeployChallenge', { site: slug });
       const certificate = reply?.certificate?.body;
       if (certificate?.v !== 1 || certificate.kind !== 'site-gatekeeper' || certificate.admin !== identity.publisher || certificate.site !== slug

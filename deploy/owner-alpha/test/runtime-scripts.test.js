@@ -21,6 +21,7 @@ import {
   OWNER_ALPHA_READY_CONTENT,
   writeOwnerAlphaReadyMarker,
 } from '../../../apps/owner-alpha/src/server.js';
+import { expectRejected, expectRejectedToThrow } from '../../../apps/owner-alpha/test/async-assert.js';
 
 const ROOT = path.resolve(import.meta.dir, '../../..');
 const CONTAINER_CONFIG = path.join(ROOT, 'deploy', 'owner-alpha', 'owner-alpha.container.example.json');
@@ -79,7 +80,7 @@ describe('private config staging', () => {
     expect(metadata.uid).toBe(process.getuid());
     expect(metadata.gid).toBe(process.getgid());
     expect(await readFile(destination)).toEqual(await readFile(source));
-    await expect(stageOwnerAlphaConfig({ source, destination })).rejects.toThrow('must be absent');
+    await expectRejectedToThrow(stageOwnerAlphaConfig({ source, destination }), 'must be absent');
   });
 
   test('rejects symlink, oversized, malformed, wrong checkout, and unassigned-address inputs without retaining an active copy', async () => {
@@ -91,19 +92,19 @@ describe('private config staging', () => {
     await privateConfig(regular);
     const linked = path.join(root, 'linked.json');
     await symlink(regular, linked);
-    await expect(stageOwnerAlphaConfig({
+    await expectRejectedToThrow(stageOwnerAlphaConfig({
       source: linked,
       destination: path.join(run, 'linked-active.json'),
       interfaces: { lo: [{ address: '127.0.0.1', family: 'IPv4' }] },
-    })).rejects.toThrow();
+    }));
 
     const oversized = path.join(root, 'oversized.json');
     await writeFile(oversized, Buffer.alloc(256 * 1024 + 1, 0x20), { mode: 0o600 });
-    await expect(stageOwnerAlphaConfig({
+    await expectRejectedToThrow(stageOwnerAlphaConfig({
       source: oversized,
       destination: path.join(run, 'oversized-active.json'),
       interfaces: {},
-    })).rejects.toThrow('source config must contain');
+    }), 'source config must contain');
 
     for (const [name, mutate, message] of [
       ['malformed', null, 'strict JSON'],
@@ -114,13 +115,13 @@ describe('private config staging', () => {
       const destination = path.join(run, `${name}-active.json`);
       if (name === 'malformed') await writeFile(source, '{\n', { mode: 0o600 });
       else await privateConfig(source, mutate);
-      await expect(stageOwnerAlphaConfig({
+      await expectRejectedToThrow(stageOwnerAlphaConfig({
         source,
         destination,
         interfaces: { lo: [{ address: '127.0.0.1', family: 'IPv4' }] },
         requireContainerContract: true,
-      })).rejects.toThrow(message);
-      await expect(lstat(destination)).rejects.toMatchObject({ code: 'ENOENT' });
+      }), message);
+      await expectRejected(lstat(destination), { code: 'ENOENT' });
     }
   });
 });
@@ -157,13 +158,13 @@ describe('credential socket helper', () => {
     expect(received).toBe(request);
     expect(collected.text()).toBe('username=fake-owner\npassword=fake-test-value\n\n');
 
-    await expect(runCredentialHelper({
+    await expectRejectedToThrow(runCredentialHelper({
       operation: 'get',
       input: Readable.from(['protocol=https\nhost=github.com\npath=other/repository.git\n\n']),
       output: outputCollector().output,
       configFile,
       socketPath,
-    })).rejects.toThrow('does not match');
+    }), 'does not match');
 
     const erased = outputCollector();
     await runCredentialHelper({
@@ -183,13 +184,13 @@ describe('credential socket helper', () => {
     const socketPath = path.join(root, 'helper.sock');
     await privateConfig(configFile);
 
-    await expect(runCredentialHelper({
+    await expectRejectedToThrow(runCredentialHelper({
       operation: 'get',
       input: Readable.from([`protocol=https\nhost=github.com\npath=${'x'.repeat(17 * 1024)}\n\n`]),
       output: outputCollector().output,
       configFile,
       socketPath,
-    })).rejects.toThrow('too large');
+    }), 'too large');
 
     const server = createNetServer((socket) => {
       let request = '';
@@ -202,13 +203,13 @@ describe('credential socket helper', () => {
     });
     await new Promise((resolve, reject) => server.listen(socketPath, resolve).once('error', reject));
     cleanup.push(socketPath);
-    await expect(runCredentialHelper({
+    await expectRejectedToThrow(runCredentialHelper({
       operation: 'get',
       input: Readable.from(['protocol=https\nhost=github.com\npath=cybersader/cyberbase.git\n\n']),
       output: outputCollector().output,
       configFile,
       socketPath,
-    })).rejects.toThrow('invalid response');
+    }), 'invalid response');
     await new Promise((resolve) => server.close(resolve));
   });
 });
@@ -246,7 +247,7 @@ describe('readiness health check', () => {
       delete value.listen.readerPort;
     });
 
-    await expect(checkOwnerAlphaHealth({ configFile, readyFile })).rejects.toThrow();
+    await expectRejectedToThrow(checkOwnerAlphaHealth({ configFile, readyFile }));
     await writeOwnerAlphaReadyMarker(readyFile);
     expect(await readFile(readyFile, 'utf8')).toBe(OWNER_ALPHA_READY_CONTENT);
     expect((await lstat(readyFile)).mode & 0o777).toBe(0o600);
@@ -255,7 +256,7 @@ describe('readiness health check', () => {
     mode = 'session-required';
     await checkOwnerAlphaHealth({ configFile, readyFile });
     mode = 'other-403';
-    await expect(checkOwnerAlphaHealth({ configFile, readyFile })).rejects.toThrow();
+    await expectRejectedToThrow(checkOwnerAlphaHealth({ configFile, readyFile }));
     await new Promise((resolve) => server.close(resolve));
   });
 });

@@ -2,6 +2,17 @@ import { fromB64url, hex } from '../../../../packages/signed-intent/src/webcrypt
 import { parsePairingCode } from './pairing-code.js';
 import { utf8 } from './wire.js';
 
+export const ENROLL_ACTION = 'cyberbaser-enroll';
+export function enrollmentRef(input) {
+  if (typeof input === 'string') {
+    const match = /^(?:obsidian:\/\/cyberbaser-enroll\?ref=|#cyberbaser-enroll=)?([\w-]{22})$/u.exec(input);
+    return match && fromB64url(match[1], 16) ? match[1] : null;
+  }
+  if (!input || !Object.hasOwn(input, 'ref') || Object.keys(input).some((key) => !['action', 'ref'].includes(key))
+    || ('action' in input && input.action !== ENROLL_ACTION)) return null;
+  return fromB64url(input.ref, 16) ? input.ref : null;
+}
+
 export const SETUP_ACTION = 'cyberbaser-setup';
 export const JOIN_ACTION = 'cyberbaser-join';
 export const ADD_PHONE_ACTION = 'cyberbaser-add-phone';

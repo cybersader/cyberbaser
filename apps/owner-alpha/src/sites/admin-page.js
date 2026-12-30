@@ -34,7 +34,8 @@ function siteRow(site, csrf) {
       ? `<button type="button" class="site-invite" data-site="${escape(site.slug)}" hidden>Invite owner</button>` : '',
     site.state === 'paused' ? form('resume', 'Resume') : form('pause', 'Pause'),
   ].join('');
-  const status = site.mode === 'failed' ? 'Could not start' : STATE_TEXT[site.state] ?? '';
+  const status = site.mode === 'failed'
+    ? `Could not start. ${site.reason} (${site.problem})` : STATE_TEXT[site.state] ?? '';
   return `<li class="site-row" data-site="${escape(site.slug)}"><div class="site-name"><strong>${escape(site.label)}</strong>
 <span class="site-detail">${escape(site.repository ?? '')}</span>
 ${needsAttention ? `<span class="site-status">${escape(status)}</span>` : ''}</div>

@@ -1,6 +1,5 @@
-import { spawn } from 'node:child_process';
-import { constants } from 'node:fs';
-import { lstat, open, realpath, unlink } from 'node:fs/promises';
+import { lstat, realpath } from 'node:fs/promises';
+import { acquireSocket, recordSocket, removeSocket } from './socket-ownership.js';
 import net from 'node:net';
 import path from 'node:path';
 import { computePolicyRevision, validateOwnerAlphaConfig } from '../config.js';
@@ -19,15 +18,6 @@ import { startDeployControl } from './public-deploy/deploy-control.js';
 import { createPublicJobDeployer } from './public-deploy/job.js';
 export { OWNER_FILES } from './owner-keys.js';
 
-async function socketStat(socketPath) {
-  try { return await lstat(socketPath, { bigint: true }); }
-  catch (error) { if (error?.code === 'ENOENT') return null; throw error; }
-}
-
-function unchanged(left, right) {
-  return right !== null && left.dev === right.dev && left.ino === right.ino && left.ctimeNs === right.ctimeNs;
-}
-
 // With a socket group (an installed setup where the node runs under another
 // account), the directory may let exactly that group reach the socket by name:
 // mode 0710, never listable, never writable by the group.
@@ -45,41 +35,6 @@ async function assertPrivateDirectory(directory, uid, socketGroup = null) {
   return metadata;
 }
 
-
-function refuseOccupied() {
-  fail('publisher-socket-in-use', 'existing publisher socket path was not proven stale');
-}
-
-async function lockSocketOwner(handle) {
-  // flock locks the inherited file description, so the lock stays with our
-  // open handle after the helper exits. The kernel releases it on process death.
-  const code = await new Promise((resolve, reject) => {
-    const child = spawn('flock', ['--exclusive', '--nonblock', '--conflict-exit-code', '75', '3'], {
-      stdio: ['ignore', 'ignore', 'ignore', handle.fd],
-    });
-    child.once('error', reject);
-    child.once('exit', resolve);
-  });
-  if (code === 75) refuseOccupied();
-  if (code !== 0) fail('publisher-start-failed', 'publisher could not acquire its socket ownership lock');
-}
-
-function fingerprint(metadata) {
-  return `${metadata.dev}:${metadata.ino}:${metadata.ctimeNs}\n`;
-}
-
-async function clearStaleSocket(address, uid, ownerFile) {
-  const present = await socketStat(address);
-  if (present === null) return;
-  const marker = Buffer.alloc(128);
-  const { bytesRead } = await ownerFile.read(marker, 0, marker.length, 0);
-  // Bun reports the same ENOENT for dead, busy and access-denied sockets.
-  // Recover only our recorded inode, and only while holding its lifetime lock.
-  if (!present.isSocket() || present.uid !== uid || present.nlink !== 1n
-    || marker.subarray(0, bytesRead).toString('utf8') !== fingerprint(present)
-    || !unchanged(present, await socketStat(address))) refuseOccupied();
-  await unlink(address);
-}
 
 function listen(server, address) {
   return new Promise((resolve, reject) => {
@@ -116,7 +71,7 @@ function rejectionCode(error) {
   return REJECTION_CODES.includes(error.code) ? error.code : 'publisher-failed';
 }
 
-// owners (signed publish, owner-services.js): { directory, mode, enrollPort, authorizedUids }.
+// owners: trusted launch options only, including optional Site 1 enrollment.
 // Its directory is the publisher's own state, given here and never read from config.
 // publicDeploy (design/public-deployment.mdx): { directory, buildDirectory?, site?,
 // http?, sleep?, now?, render? }, the publisher's own deploy state and build
@@ -126,6 +81,9 @@ export async function startPublisher({ config, context, socketPath, repository, 
   owners = null, log = undefined, publicDeploy = null } = {}) {
   if (!validSocketPath(socketPath) || typeof process.getuid !== 'function' || !validSocketGroup(socketGroup)) {
     fail('publisher-unsafe-socket', 'publisher needs a private local Unix socket');
+  }
+  if (owners?.enrollment && (owners.admin || !owners.checkpointDirectory)) {
+    fail('invalid-config', 'Administrator enrollment requires Site 1 ring authority.');
   }
   const uid = BigInt(process.getuid());
   const directory = path.dirname(socketPath);
@@ -180,21 +138,7 @@ export async function startPublisher({ config, context, socketPath, repository, 
   server.on('error', () => {});
   let ownerFile;
   try {
-    const parent = await assertPrivateDirectory(directory, uid, socketGroup);
-    const ownerPath = `${socketPath}.lock`;
-    ownerFile = await open(ownerPath, constants.O_CREAT | constants.O_RDWR | constants.O_NOFOLLOW | constants.O_NONBLOCK, 0o600);
-    const file = await ownerFile.stat({ bigint: true });
-    if (!file.isFile() || file.nlink !== 1n || file.uid !== uid || (file.mode & 0o7777n) !== 0o600n) {
-      fail('publisher-unsafe-socket', 'publisher socket ownership record must be a private regular file');
-    }
-    await lockSocketOwner(ownerFile);
-    const lockedParent = await assertPrivateDirectory(directory, uid, socketGroup);
-    const lockedFile = await socketStat(ownerPath);
-    if (parent.dev !== lockedParent.dev || parent.ino !== lockedParent.ino
-      || lockedFile === null || file.dev !== lockedFile.dev || file.ino !== lockedFile.ino) {
-      fail('publisher-unsafe-socket', 'publisher socket directory or ownership record changed during startup');
-    }
-    await clearStaleSocket(socketPath, uid, ownerFile);
+    ownerFile = await acquireSocket(socketPath, uid, () => assertPrivateDirectory(directory, uid, socketGroup));
     const checkout = config.repository.checkout;
     const publisherContext = await createPublisherStoreContext(context, checkout);
     // Undefined means "from config"; null means this publisher pushes with no forge credential.
@@ -223,9 +167,7 @@ export async function startPublisher({ config, context, socketPath, repository, 
       approvalGate: ownerServices?.gate ?? null, onPushed: authorizePush });
     await listen(server, socketPath);
     ownedSocket = await restrictSocket(socketPath, Number(uid), socketGroup);
-    await ownerFile.truncate(0);
-    await ownerFile.writeFile(fingerprint(ownedSocket));
-    await ownerFile.sync();
+    await recordSocket(ownerFile, ownedSocket);
     if (forgeAccess !== null) forgeControl = await startForgeControl({ socketPath, forgeAccess, uid: Number(uid), socketGroup, mirror });
     if (publicDeploy !== null && config.publicSite) {
       const listen = config.listen;
@@ -291,7 +233,7 @@ export async function startPublisher({ config, context, socketPath, repository, 
         await deployClosed;
         await ownersClosed;
         // net.Server normally removes the socket itself. Don't unlink a successor.
-        if (unchanged(ownedSocket, await socketStat(socketPath))) await unlink(socketPath);
+        await removeSocket(socketPath, ownedSocket);
       } finally {
         await ownerFile.close();
       }

@@ -7,7 +7,7 @@ import { createOwnerRingClient } from '../src/core/owner-ring.js';
 import { memoryBackend } from '../src/core/device-store.js';
 import { MIN_PIN_ITERATIONS } from '../src/core/pin-key.js';
 import { createPinUnlockProvider } from '../src/core/pin-unlock.js';
-import { checkKitWords, recoveryKitDocument, saveRecoveryKit } from '../src/core/recovery-kit.js';
+import { checkKitWords, recoveryKitClipboardText, recoveryKitDocument, saveRecoveryKit } from '../src/core/recovery-kit.js';
 import { outsideVaultDestination } from '../src/recovery-kit-save.js';
 import { joinMac, phoneLink, setupFromLink, verifyJoinMac } from '../src/core/setup-link.js';
 import { createTapGate } from '../src/core/tap.js';
@@ -109,6 +109,19 @@ test('altered signed view fails closed and a fresh valid view resumes without re
     const wrong = `cb-ring1.${f.publisher.publisher}.${'c'.repeat(64)}.${Buffer.alloc(32, 6).toString('base64url')}`;
     await expect(f.ring.addScanned(wrong, {})).rejects.toMatchObject({ reason: 'ring-code-wrong-ring' });
   }, { tamperView: () => damaged });
+});
+
+test('the offline kit and password manager copy preserve every key character and the same four ordered words', async () => {
+  const recoveryKit = '0123456789abcdefABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrst_-';
+  const kit = await recoveryKitDocument({ recoveryKit, siteName: SITE, date });
+  expect(kit.html).toContain(`<code>${recoveryKit.match(/.{16}/gu).join('\n')}</code>`);
+  expect(kit.html).toContain('<h2>Check words (you will enter these once)</h2>');
+  expect(kit.html).toContain(`<ol>${kit.words.map(word => `<li>${word}</li>`).join('')}</ol>`);
+  const text = recoveryKitClipboardText(kit);
+  expect(text).toContain(SITE);
+  expect(text.split('\n')).toContain(recoveryKit);
+  expect(checkKitWords(kit.words, text.split('\n').at(-1))).toBe(true);
+  expect(checkKitWords(kit.words, kit.words.join(', '))).toBe(true);
 });
 
 test('save path checks the current and other vaults, including aliases, and print checks the ordered words', async () => {

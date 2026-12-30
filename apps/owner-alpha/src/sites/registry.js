@@ -332,11 +332,16 @@ export function openSiteRegistry({ file = REGISTRY_FILE, clock = Date.now } = {}
       registry.sites.push(site);
       return structuredClone(site);
     }),
-    setState: (slug, state) => change((registry) => {
+    // Check the expected state inside the write queue: a slow build must not
+    // undo a pause, removal or other transition made while it was starting.
+    setState: (slug, state, { from } = {}) => serial(async () => {
       if (!SITE_STATES.includes(state)) refuse('invalid-site-state');
+      const registry = await current();
       const site = find(registry, slug);
       if (site.layout === 'legacy' && state === 'removed') refuse('legacy-site-kept');
+      if (from !== undefined && site.state !== from) return structuredClone(site);
       site.state = state;
+      await writeRegistryFile(file, registry);
       return structuredClone(site);
     }),
     site: async (slug) => structuredClone(find(await current(), slug)),

@@ -1,0 +1,11 @@
+---
+title: Both TrueNAS enrollment layouts passed local Docker rehearsal
+description: Disposable Site 1 services retained armed enrollment, enforced Linux peer identity and preserved the embedded account database.
+---
+
+`deploy/owner-alpha/one-app/test/truenas-enrollment-rehearse.sh` compiled the program from `ba728ab` with Bun 1.3.14 and layered it onto the pinned offline runtime. The local rootful Docker run used a synthetic configured Site 1, an offline Git mirror and a real Iroh key. `bundle.sh --render-compose` used the release renderer without tagging or exporting a release. The lab checked the rendered topology first, then disabled node and publisher networking and automatic restarts. It added a 90-second deadline per service. No host ports, registry, real appliance or issuer were used.
+
+- **OIDC Device Authorization:** Three roles. The publisher armed, opened a 15-minute window and returned only the expected public profile, launch fragment and fingerprint. The node could not see the policy. Both legacy commands, including import of a valid signed genesis, were refused. The armed state, window and monotonic clock survived recreation.
+- **Better Auth:** Four roles. The networkless auth process ran with a read-only root, a temporary `/tmp` filesystem and no capabilities. Its database and journals were `0600`, both sockets `0660`. UID 65531 received a signed review. UID 65532 with the same socket group connected but received EOF without sending a frame. The ingress returned a protected HTTP 200 for the pinned host and rejected each of `X-Real-IP`, `X-Forwarded-For` and `Tailscale-User-Login`. A SQLite marker and armed state survived an explicit restart and full recreation. The peer and HTTP checks passed again with no unexpected exits or restarts.
+
+The 11 deployment structure checks and 9 one-app checks passed. No overlay correction was needed. This proves local process and storage boundaries, not HTTPS proxy acceptance, an IdP exchange, a human passkey ceremony or a live installation.

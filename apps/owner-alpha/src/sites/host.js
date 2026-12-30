@@ -12,6 +12,7 @@ import { randomBytes } from 'node:crypto';
 import { chmod, lstat, mkdir, open, readdir, rename, unlink } from 'node:fs/promises';
 import path from 'node:path';
 import { openSiteRegistry, runnableSites, siteLayout, SITE_ROOTS } from './registry.js';
+import { startupFailure } from './startup-failure.js';
 
 export const MAX_CONSOLE_SITES = 8;
 
@@ -109,22 +110,47 @@ export async function startSiteHost({ firstPort, firstRepository = null, registr
   const running = new Map();
   const failed = new Map();
 
+  // A config file alone is not evidence that the site built. Use the same
+  // transition for a warm handover, an older registry and a later reload.
+  async function configured(site, handle) {
+    if (site.state !== 'setting-up' || handle.mode !== 'normal') return;
+    let pinned = false;
+    try { pinned = await handle.ownerRingState?.() === 'pinned'; } catch { /* no confirmed owner */ }
+    if (running.get(site.slug) !== handle) return;
+    try { await registry.setState(site.slug, pinned ? 'ready' : 'waiting-for-owner', { from: 'setting-up' }); }
+    catch { log(`site ${site.slug} is running but its setup state could not be saved`); }
+  }
+
   // Each added site starts on its own: any failure marks that site failed,
   // with a safe reason, and never reaches site 1 or the other sites.
   async function launch(site) {
-    if (site.layout === 'legacy' || running.has(site.slug)) return;
+    if (site.layout === 'legacy') return;
+    if (running.has(site.slug)) return configured(site, running.get(site.slug));
+    let handle;
+    const onFailed = (error, probe = null) => {
+      if (handle && running.get(site.slug) !== handle) return;
+      running.delete(site.slug);
+      const status = startupFailure(error);
+      // A second failed launch during reconciliation must not strand the
+      // browser that just completed setup. The probe has its own expiry.
+      failed.set(site.slug, { status, probe: probe ?? failed.get(site.slug)?.probe, host: `127.0.0.1:${site.ports.owner}` });
+      log(`site ${site.slug} could not start: ${status.problem}: ${status.reason}`);
+    };
     try {
       const layout = await prepareSiteDirectories(site, roots);
       await removeStaleTemporaries(layout.configDirectory);
       await removeStaleTemporaries(layout.nodeHome);
       const setupLayout = siteSetupLayout(site, { roots, ...network });
-      const onFailed = (error) => { running.delete(site.slug); failed.set(site.slug, safeCode(error)); log(`site ${site.slug} stopped: ${safeCode(error)}`); };
-      running.set(site.slug, await startSite({ site, layout, setupLayout, onConfigured: () => log(`site ${site.slug} is set up`), onFailed }));
+      const onConfigured = async () => {
+        if (!handle || running.get(site.slug) !== handle) return;
+        log(`site ${site.slug} is set up`);
+        await configured(site, handle);
+      };
+      handle = await startSite({ site, layout, setupLayout, onConfigured, onFailed });
+      running.set(site.slug, handle);
       failed.delete(site.slug);
-    } catch (error) {
-      failed.set(site.slug, safeCode(error));
-      log(`site ${site.slug} could not start: ${safeCode(error)}`);
-    }
+      await configured(site, handle);
+    } catch (error) { onFailed(error); }
   }
 
   async function reconcile() {
@@ -132,6 +158,7 @@ export async function startSiteHost({ firstPort, firstRepository = null, registr
     try { sites = runnableSites(await registry.read()); }
     catch (error) { log(`site list unreadable: ${safeCode(error)}`); return; }
     const wanted = new Set(sites.map((s) => s.slug));
+    for (const slug of failed.keys()) if (!wanted.has(slug)) failed.delete(slug);
     for (const [slug, site] of running) {
       if (!wanted.has(slug)) { running.delete(slug); await site.stop().catch(() => {}); }
     }
@@ -155,7 +182,7 @@ export async function startSiteHost({ firstPort, firstRepository = null, registr
         slug: s.slug, label: s.label, layout: s.layout, state: s.state, repository: s.repository,
         owners: s.owners.map((o) => o.name), port: s.ports.owner,
         mode: s.layout === 'legacy' ? 'normal' : running.get(s.slug)?.mode ?? (failed.has(s.slug) ? 'failed' : 'stopped'),
-        ...(failed.has(s.slug) && !running.has(s.slug) ? { problem: failed.get(s.slug) } : {}),
+        ...failed.get(s.slug)?.status,
       }));
     },
     async addSite({ label, repository, owner = null }) {
@@ -169,9 +196,13 @@ export async function startSiteHost({ firstPort, firstRepository = null, registr
       return site;
     },
     async setPaused(slug, paused) {
-      const site = await registry.setState(slug, paused ? 'paused' : 'ready');
+      if ((await registry.site(slug)).layout !== 'cell') throw Object.assign(new Error('legacy-site-kept'), { code: 'legacy-site-kept' });
+      // Resume is also how an administrator retries a failed first build.
+      // Let the running site establish readiness, not the button click.
+      if (paused) await registry.setState(slug, 'paused');
+      else await registry.setState(slug, 'setting-up', { from: 'paused' });
       await reconcile();
-      return site;
+      return registry.site(slug);
     },
     /**
      * The administrator's single-use, 30-minute owner pairing code for one
@@ -188,7 +219,7 @@ export async function startSiteHost({ firstPort, firstRepository = null, registr
       if (invitations.has(slug)) { target.cancelOwnerInvitation?.(invitations.get(slug)); invitations.delete(slug); }
       const invitation = await target.issueOwnerInvitation();
       if (typeof invitation.enrollmentId === 'string') invitations.set(slug, invitation.enrollmentId);
-      try { if (site.state === 'setting-up') await registry.setState(slug, 'waiting-for-owner'); }
+      try { if (site.state === 'setting-up') await registry.setState(slug, 'waiting-for-owner', { from: 'setting-up' }); }
       catch (error) { log(`site ${slug} state not updated: ${safeCode(error)}`); }
       return Object.freeze({ slug, label: site.label, code: invitation.code, expiresAt: invitation.expiresAt });
     },
@@ -251,10 +282,13 @@ export async function startSiteHost({ firstPort, firstRepository = null, registr
       if (site.mode !== 'setup' || typeof site.setupLink !== 'function') throw Object.assign(new Error('site-set-up'), { code: 'site-set-up' });
       return site.setupLink();
     },
-    /** Which running site answers an exact Host (owner or reader port), or null. */
+    /** Route by exact Host. A failed handover keeps only its owner-port probe. */
     siteForHost(host) {
       for (const site of running.values()) {
         if (host === new URL(site.origin).host || (site.readerOrigin && host === new URL(site.readerOrigin).host)) return site;
+      }
+      for (const failure of failed.values()) {
+        if (failure.probe && host === failure.host) return failure;
       }
       return null;
     },
@@ -262,6 +296,7 @@ export async function startSiteHost({ firstPort, firstRepository = null, registr
     async stop() {
       for (const site of running.values()) await site.stop();
       running.clear();
+      failed.clear();
     },
   });
 }
@@ -272,6 +307,10 @@ export async function startSiteHost({ firstPort, firstRepository = null, registr
  * the request reaches its listener unchanged.
  */
 export async function forwardToSite(site, request) {
+  if (site.probe) return site.probe(request, site.status.problem);
+  // No listener owns this port during the first build. Don't forward cookies
+  // to a vacant port or turn expected probes into connection errors.
+  if (site.switching) return new Response(null, { status: 503, headers: { 'Cache-Control': 'no-store' } });
   const url = new URL(request.url);
   const target = new URL(`${url.pathname}${url.search}`, url.host === new URL(site.origin).host ? site.origin : site.readerOrigin);
   const init = { method: request.method, headers: request.headers, redirect: 'manual' };
@@ -313,7 +352,7 @@ export async function startProductionSite({ site, layout, setupLayout, onConfigu
   }
   const { openDeviceStore } = await import('../core/device-store.js');
   const { createPairingManager, OWNER_INVITATION_TTL_MS } = await import('../core/pairing.js');
-  const { irohConfigFromLayout, ownerConfigFromSetup, runFirstRun } = await import('../first-run.js');
+  const { irohConfigFromLayout, ownerConfigFromSetup, runFirstRun, setupFailureProbe } = await import('../first-run.js');
   const { bindIrohNode, loadNodeSecret, PAIR_ALPN, startIrohCarrier } = await import('../iroh-carrier.js');
   await writePrivateJson(layout.layoutFile, setupLayout);
   const irohConfig = irohConfigFromLayout(setupLayout);
@@ -354,17 +393,27 @@ export async function startProductionSite({ site, layout, setupLayout, onConfigu
   // The setup session ends with setup: the finished site starts with no owner
   // session, so the administrator who connected the repository cannot act as
   // its owner. Its owner signs in from their own paired devices.
-  setup.completed.then(async ({ state }) => {
-    const { config } = ownerConfigFromSetup(state, { ...setupLayout, publisherSocket: layout.publisherSocket });
-    await writePrivateJson(layout.config, config);
-    await carrier?.close().catch(() => {});
-    await Promise.race([setup.readyPage, new Promise((resolve) => setTimeout(resolve, 5000).unref())]);
-    await setup.stopHttp(false);
-    if (stopped) return;
-    const { runOwnerAlphaServer } = await import('../server.js');
-    node = await runOwnerAlphaServer({ configFile: layout.config, pendingStarter: state.notes.starterCommit ?? null });
-    Object.assign(handle, normal(node));
-    onConfigured?.();
-  }).catch((error) => { onFailed(error); });
+  setup.completed.then(async ({ state, session }) => {
+    try {
+      try {
+        const { config } = ownerConfigFromSetup(state, { ...setupLayout, publisherSocket: layout.publisherSocket });
+        await writePrivateJson(layout.config, config);
+      } finally {
+        await carrier?.close().catch(() => {});
+        await Promise.race([setup.readyPage, new Promise((resolve) => setTimeout(resolve, 5000).unref())]);
+        handle.switching = true;
+        await setup.stopHttp(false);
+      }
+      if (stopped) return;
+      const { runOwnerAlphaServer } = await import('../server.js');
+      node = await runOwnerAlphaServer({ configFile: layout.config, pendingStarter: state.notes.starterCommit ?? null });
+      if (stopped) return await node.stop(true);
+      Object.assign(handle, normal(node), { switching: false });
+      await onConfigured?.();
+    } catch (error) {
+      if (!stopped) onFailed(error, setupFailureProbe({ origin: setup.origin, cookieName: setupLayout.setupCookieName,
+        sessionToken: session.sessionToken }));
+    }
+  });
   return handle;
 }

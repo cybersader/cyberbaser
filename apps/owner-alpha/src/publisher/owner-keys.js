@@ -14,6 +14,7 @@
 //                       and a short history of changes
 //   enrollment.json     the one-time first-device code, only while no owner
 //                       key exists; removed by the first enrollment
+import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { constants } from 'node:fs';
 import { link, lstat, mkdir, open, rename, rm } from 'node:fs/promises';
@@ -65,7 +66,26 @@ export async function ensureOwnerDirectory(directory, uid) {
   if (!entry.isDirectory() || entry.isSymbolicLink() || entry.uid !== uid || (entry.mode & 0o777) !== 0o700) unsafe();
 }
 
-export async function readPrivate(file, uid) {
+export async function lockOwnerFile(file, uid, task) {
+  // The inherited file description owns the lock after flock exits. Closing
+  // the handle (including on process death) releases it, with no stale lock.
+  const handle = await open(file, constants.O_CREAT | constants.O_RDWR | constants.O_NOFOLLOW | constants.O_NONBLOCK, 0o600);
+  try {
+    const info = await handle.stat();
+    if (!info.isFile() || info.nlink !== 1 || info.uid !== uid || (info.mode & 0o7777) !== 0o600) unsafe();
+    const status = await new Promise((resolve, reject) => {
+      const child = spawn('flock', ['--exclusive', '--timeout', '10', '--conflict-exit-code', '75', '3'], {
+        stdio: ['ignore', 'ignore', 'ignore', handle.fd],
+      });
+      child.once('error', reject);
+      child.once('exit', resolve);
+    });
+    if (status !== 0) throw refused('owner-busy', 'ring-lock');
+    return await task();
+  } finally { await handle.close(); }
+}
+
+export async function readPrivate(file, uid, parse = JSON.parse) {
   let handle;
   try {
     handle = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
@@ -77,7 +97,9 @@ export async function readPrivate(file, uid) {
     const metadata = await handle.stat();
     if (!metadata.isFile() || metadata.nlink !== 1 || metadata.uid !== uid || (metadata.mode & 0o077) !== 0
       || metadata.size > MAX_FILE_BYTES) unsafe();
-    return JSON.parse(await handle.readFile('utf8'));
+    const value = parse(await handle.readFile('utf8'));
+    if (value === null) unsafe(); // Only ENOENT means absent.
+    return value;
   } catch (error) {
     if (error instanceof OwnerAlphaError) throw error;
     return unsafe();
@@ -142,10 +164,30 @@ export async function openOwnerState({ directory, uid = process.getuid(), random
   const publisher = ed25519FromSeed(seed).publicKey.toString('hex');
   const ownersFile = path.join(directory, OWNER_FILES.owners);
   const enrollmentFile = path.join(directory, OWNER_FILES.enrollment);
+  // Even old CLI invocations know only the owner directory. Serialize their
+  // writes with activation on a common lock, and leave a downgrade guard
+  // beside the key as well as the authoritative marker in checkpoint storage.
+  const guard = path.join(directory, 'authenticated-only.json');
+  async function legacyOnly() {
+    if (await readPrivate(guard, uid) !== null) throw refused('owner-enrollment-closed', 'authenticated-only');
+  }
+  const writeLegacy = (task) => lockOwnerFile(path.join(directory, 'owner-mode.lock'), uid, async () => {
+    await legacyOnly();
+    return task();
+  });
   return Object.freeze({
     directory,
     publisher,
     seed,
+    guard,
+    legacyOnly,
+    async disableLegacy(marker, checkRoster) {
+      await writeLegacy(async () => {
+        await checkRoster();
+        await rm(enrollmentFile, { force: true });
+        await writePrivate(guard, marker, { durable: true });
+      });
+    },
     async owners() {
       const value = await readPrivate(ownersFile, uid);
       if (value === null) return emptyOwners(publisher);
@@ -154,9 +196,10 @@ export async function openOwnerState({ directory, uid = process.getuid(), random
     },
     async saveOwners(value) {
       value.history = value.history.slice(-MAX_HISTORY);
-      await writePrivate(ownersFile, value);
+      await writeLegacy(() => writePrivate(ownersFile, value));
     },
     async enrollment() {
+      await legacyOnly();
       const value = await readPrivate(enrollmentFile, uid);
       if (value === null) return null;
       const secret = fromB64url(value.secret, ENROLL_CODE_BYTES);
@@ -165,7 +208,7 @@ export async function openOwnerState({ directory, uid = process.getuid(), random
     },
     async saveEnrollment(value) {
       if (value === null) await rm(enrollmentFile, { force: true });
-      else await writePrivate(enrollmentFile, { v: 1, secret: b64url(value.secret), createdAt: value.createdAt, expiresAt: value.expiresAt });
+      else await writeLegacy(() => writePrivate(enrollmentFile, { v: 1, secret: b64url(value.secret), createdAt: value.createdAt, expiresAt: value.expiresAt }));
     },
   });
 }
@@ -239,6 +282,7 @@ function refused(code, reason) {
  */
 export async function createOwnerKeys({ directory, uid = process.getuid(), now = Date.now, random = randomBytes, log = () => {} }) {
   const state = await openOwnerState({ directory, uid, random });
+  await state.legacyOnly();
   const nonces = createNonceBook({ random });
   const exclusive = serial();
   const publisher = state.publisher;

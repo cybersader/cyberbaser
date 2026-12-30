@@ -13,6 +13,7 @@ import {
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
+import { expectRejected } from '../../../apps/owner-alpha/test/async-assert.js';
 
 const ROOT = path.resolve(import.meta.dir, '../../..');
 const IMAGE = process.env.OWNER_ALPHA_CONTAINER_IMAGE ?? '';
@@ -355,7 +356,7 @@ describe('WP2 container identity and state volume', () => {
       stdout: 'pipe', stderr: 'pipe',
     });
     expect(denied.exitCode).not.toBe(0);
-    await expect(lstat(path.join(vault, 'denied'))).rejects.toMatchObject({ code: 'ENOENT' });
+    await expectRejected(lstat(path.join(vault, 'denied')), { code: 'ENOENT' });
     const after = await stat(vault);
     expect({ uid: after.uid, gid: after.gid, mode: after.mode & 0o777 })
       .toEqual({ uid: before.uid, gid: before.gid, mode: before.mode & 0o777 });
@@ -391,7 +392,7 @@ describe('WP2 container identity and state volume', () => {
       stdout: 'pipe', stderr: 'pipe',
     });
     expect(denied.exitCode).not.toBe(0);
-    await expect(lstat(path.join(vault, 'denied'))).rejects.toMatchObject({ code: 'ENOENT' });
+    await expectRejected(lstat(path.join(vault, 'denied')), { code: 'ENOENT' });
     const after = await stat(vault);
     expect({ uid: after.uid, gid: after.gid, mode: after.mode & 0o777 })
       .toEqual({ uid: before.uid, gid: before.gid, mode: before.mode & 0o777 });

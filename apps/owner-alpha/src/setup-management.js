@@ -5,7 +5,7 @@ import { constants } from 'node:fs';
 import { lstat, mkdir, open, unlink } from 'node:fs/promises';
 import net from 'node:net';
 import path from 'node:path';
-import { dlopen, FFIType, ptr } from 'bun:ffi';
+import { linuxPeer } from './publisher/peer-uid.js';
 
 export const PROOF_PATH = '/setup/identity-v1';
 export const token = () => randomBytes(32).toString('base64url');
@@ -75,14 +75,9 @@ export function verifySetupProof(proof, record, nonce) {
   return proof;
 }
 
-let libc;
 function sameUid(socket) {
-  // Linux SO_PEERCRED supplies kernel credentials, never values from a frame.
-  libc ??= dlopen('libc.so.6', { getsockopt: { args: [FFIType.i32, FFIType.i32, FFIType.i32, FFIType.ptr, FFIType.ptr], returns: FFIType.i32 } });
-  const credentials = new Int32Array(3), len = new Uint32Array([credentials.byteLength]);
-  const fd = socket._handle?.fd;
-  return Number.isInteger(fd) && fd >= 0 && libc.symbols.getsockopt(fd, 1, 17, ptr(credentials), ptr(len)) === 0
-    && len[0] === credentials.byteLength && credentials[0] > 0 && credentials[1] === process.getuid();
+  const peer = linuxPeer(socket);
+  return peer !== null && peer.pid > 0 && peer.uid === process.getuid();
 }
 
 export async function connectManagementSocket(directory, service) {

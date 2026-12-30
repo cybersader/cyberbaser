@@ -687,7 +687,7 @@ ${paired && reachable ? '<details class="setup-more"><summary>Pair another</summ
     ['Agent', state.agent === 'paired' ? 'Paired' : 'None yet'],
     ...(state.notes.publishYml === 'awaiting-approval' ? [['publish.yml', ownerRing ? 'Waiting for your approval in Obsidian' : 'Waiting for your approval on your phone']] : []),
   ];
-  return `<h1>Cyberbaser is ready</h1>
+  return `<h1 id="setup-ready-heading">Setup saved</h1>
 <p class="setup-lede">Changes your agents and visitors suggest will appear in Proposals. Nothing is published until you approve it.</p>
 <dl class="setup-summary">${summary.map(([term, value]) => `<div><dt>${e(term)}</dt><dd>${e(value)}</dd></div>`).join('')}</dl>
 <p class="setup-aside" id="setup-starting" role="status">${managed ? 'The setup window will close once the server is running.' : 'Starting Cyberbaser…'}</p>
@@ -1131,6 +1131,20 @@ export function createFirstRunHandler({
     return errorResponse(404, 'not-found');
   };
   return handler;
+}
+
+// After the setup listener closes, only the private management stream can
+// answer the finishing browser. This is not a replacement setup or owner
+// handler: nothing but its exact readiness probe can get a failure code.
+export function setupFailureProbe({ origin, cookieName, sessionToken }) {
+  const { requestCookie, sameSecret, response } = ownerHttpTools();
+  const host = new URL(origin).host;
+  const until = Date.now() + 15 * 60_000;
+  return (request, problem) => {
+    if (request.method !== 'HEAD' || request.url !== `${origin}/` || request.headers.get('host') !== host
+      || Date.now() >= until || !sameSecret(requestCookie(request, cookieName), sessionToken)) return response(null, 421);
+    return response(null, 503, { 'X-Cyberbaser-Startup-Failure': problem });
+  };
 }
 
 /**

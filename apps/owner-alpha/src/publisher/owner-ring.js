@@ -1,7 +1,6 @@
 // I1: the publisher's ring authority. Candidate histories never supply a
 // trust anchor, a clock, or recovery observations. The checkpoint is kept out
 // of restores of the ordinary history directory.
-import { spawn } from 'node:child_process';
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { constants } from 'node:fs';
 import { open, realpath, unlink } from 'node:fs/promises';
@@ -10,8 +9,9 @@ import path from 'node:path';
 import { admitApproval, createNonceBook, signStatement } from '../../../../packages/signed-intent/src/index.js';
 import { ringEntryHash, verifyRing } from '../../../../packages/signed-intent/src/ring.js';
 import { admitAdminIntent, sealFor } from '../../../../packages/signed-intent/src/admin-intent.js';
+import { createAdminEnrollment } from './admin-enrollment.js';
 import { OwnerAlphaError } from '../errors.js';
-import { APPROVAL_PROBLEMS, ensureOwnerDirectory, openOwnerState, readPrivate, writePrivate } from './owner-keys.js';
+import { APPROVAL_PROBLEMS, ensureOwnerDirectory, lockOwnerFile, openOwnerState, readPrivate, writePrivate } from './owner-keys.js';
 
 export const RING_FILES = Object.freeze({ history: 'ring-history.json', checkpoint: 'ring-checkpoint.json' });
 const HASH = /^[0-9a-f]{64}$/u;
@@ -29,25 +29,6 @@ const sameHead = (a, b) => a.ringId === b.ringId && a.hash === b.hash && a.seq =
 
 function unsafe() {
   throw new OwnerAlphaError('publisher-unsafe-owner-state', 'the ring requires separate, private history and checkpoint directories');
-}
-
-async function lock(file, uid, task) {
-  // The inherited file description owns the lock after flock exits. Closing
-  // the handle (including on process death) releases it, with no stale lock.
-  const handle = await open(file, constants.O_CREAT | constants.O_RDWR | constants.O_NOFOLLOW | constants.O_NONBLOCK, 0o600);
-  try {
-    const info = await handle.stat();
-    if (!info.isFile() || info.nlink !== 1 || info.uid !== uid || (info.mode & 0o7777) !== 0o600) unsafe();
-    const status = await new Promise((resolve, reject) => {
-      const child = spawn('flock', ['--exclusive', '--timeout', '10', '--conflict-exit-code', '75', '3'], {
-        stdio: ['ignore', 'ignore', 'ignore', handle.fd],
-      });
-      child.once('error', reject);
-      child.once('exit', resolve);
-    });
-    if (status !== 0) throw approvalError('owner-busy', 'ring-lock');
-    return await task();
-  } finally { await handle.close(); }
 }
 
 function validHistory(entries) {
@@ -100,7 +81,8 @@ export async function readRingReadOnly({ directory, checkpointDirectory, uid = p
 // node. With it this gatekeeper certifies each added site's key, so the
 // administrator's device can trust it before sealing a deploy token to it.
 export async function createOwnerRing({ directory, checkpointDirectory, uid = process.getuid(), now = Date.now, random = randomBytes,
-  admin = null, siteGatekeepers = null }) {
+  admin = null, siteGatekeepers = null, enrollment = null }) {
+  if (admin !== null && enrollment !== null) unsafe();
   if (admin !== null && (typeof admin?.site !== 'string' || !/^[a-z][a-z0-9-]{0,31}$/u.test(admin.site)
     || typeof admin.ring?.directory !== 'string' || typeof admin.ring.checkpointDirectory !== 'string'
     || [admin.ring.directory, admin.ring.checkpointDirectory].some((dir) => encloses(dir, directory) || encloses(directory, dir)
@@ -110,8 +92,8 @@ export async function createOwnerRing({ directory, checkpointDirectory, uid = pr
   await ensureOwnerDirectory(directory, uid);
   await ensureOwnerDirectory(checkpointDirectory, uid);
   if (await realpath(directory) !== directory || await realpath(checkpointDirectory) !== checkpointDirectory) unsafe();
-  const exclusive = (task) => lock(path.join(checkpointDirectory, 'lock'), uid, task);
-  const owner = await exclusive(async () => {
+  const locked = (task) => lockOwnerFile(path.join(checkpointDirectory, 'lock'), uid, task);
+  const owner = await locked(async () => {
     const state = await openOwnerState({ directory, uid, random });
     // The publisher key must survive before we durably pin a ring to it.
     const parent = await open(directory, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
@@ -149,10 +131,18 @@ export async function createOwnerRing({ directory, checkpointDirectory, uid = pr
     try { await parent.sync(); } finally { await parent.close(); }
   }
 
+  const gate = createAdminEnrollment({ checkpointDirectory, owner, uid, now, locked, readCheckpoint,
+    readHistory: () => readPrivate(historyFile, uid), current, removeClaim, config: enrollment,
+    // This capability is held only by the durable decision recovery path.
+    install: (history, pin) => installHistory(history, pin, true) });
+  const { exclusive } = gate;
+  await gate.initialize();
+
   // `closeKey`: the SHA-256 of a one-use token that lets whoever asked for
   // the claim (the node, for the administrator) close exactly this claim.
   const openClaim = () => exclusive(() => openClaimLocked());
   async function openClaimLocked(closeKey = null) {
+    await gate.helperOnly();
     if (await readCheckpoint() !== null) throw ringRefusal('genesis-already-pinned');
     if (await readPrivate(historyFile, uid) !== null) throw ringRefusal('ring-checkpoint-missing');
     if ((await owner.owners()).keys.length !== 0) throw ringRefusal('legacy-keys-present');
@@ -170,6 +160,7 @@ export async function createOwnerRing({ directory, checkpointDirectory, uid = pr
 
   async function claimRing(history, mac) {
     return exclusive(async () => {
+      await gate.helperOnly();
       const checkpoint = await readCheckpoint();
       if (checkpoint !== null) throw ringRefusal('genesis-already-pinned');
       const claim = await readPrivate(claimFile, uid);
@@ -195,13 +186,14 @@ export async function createOwnerRing({ directory, checkpointDirectory, uid = pr
     });
   }
 
-  async function installHistory(history, pin) {
+  async function installHistory(history, pin, decided = false) {
     if (!validHistory(history)) throw ringRefusal('invalid-history');
     const source = JSON.stringify(history, null, 2);
     if (Buffer.byteLength(source) + 1 > MAX_HISTORY_BYTES) throw ringRefusal('history-too-large');
     const entries = JSON.parse(source);
     const checkpoint = await readCheckpoint();
     if (checkpoint === null) {
+      if (!decided) await gate.helperOnly();
       if (!isHash(pin) || entries.length !== 1 || await readPrivate(historyFile, uid) !== null) throw ringRefusal('genesis-pin-required');
       const legacy = await owner.owners();
       if (legacy.keys.length !== 0) throw ringRefusal('legacy-keys-present');
@@ -219,6 +211,7 @@ export async function createOwnerRing({ directory, checkpointDirectory, uid = pr
     // history pauses publishing; resubmitting the pinned history repairs it.
     if (checkpoint === null || !sameHead(checkpoint.head, head)) {
       await writePrivate(checkpointFile, { v: 1, publisher, head, observations: [...observations] }, { durable: true });
+      if (decided) enrollment.afterWrite?.('checkpoint');
     }
     await writePrivate(historyFile, entries, { durable: true });
     await removeClaim();
@@ -298,6 +291,7 @@ export async function createOwnerRing({ directory, checkpointDirectory, uid = pr
 
   return Object.freeze({
     publisher,
+    enrollment: gate.api,
     openClaim,
     claimRing,
     adminClaimOpen,

@@ -1,0 +1,23 @@
+# Optional overlay for a provisioned ring installation only. Merge with the
+# base recipe at packaging time. Neither file contains a credential.
+services:
+  node:
+    environment:
+      CYBERBASER_NODE_ENROLLMENT_PINS: /etc/cyberbaser/node-pins.json
+    volumes:
+      - type: bind
+        source: "${CYBERBASER_DATA:-/mnt/personal/cyberbaser}/node/enrollment-pins.json"
+        target: /etc/cyberbaser/node-pins.json
+        read_only: true
+        bind: {create_host_path: false}
+  publisher:
+    environment:
+      CYBERBASER_ENROLLMENT_POLICY: /etc/cyberbaser/enrollment/policy.json
+      CYBERBASER_ENROLLMENT_TICKET: "${CYBERBASER_ENROLLMENT_TICKET:?provide the verified public Iroh ticket}"
+      CYBERBASER_ENROLLMENT_RELAY: "${CYBERBASER_ENROLLMENT_RELAY:-}"
+    volumes:
+      - type: bind
+        source: "${CYBERBASER_DATA:-/mnt/personal/cyberbaser}/publisher/enrollment"
+        target: /etc/cyberbaser/enrollment
+        read_only: true
+        bind: {create_host_path: false}

@@ -1,0 +1,12 @@
+---
+title: Site 1 publisher admission and crash recovery
+description: Synthetic issuer and authenticator proofs, durable first-pin protection and subsequent ring-authorized pairing.
+---
+
+The [administrator enrollment](/cyberbaser/design/admin-enrollment/) gatekeeper now takes a closed operator policy, not a login verdict. It burns a flow before inspecting evidence, verifies both device proofs and either the signed ID token or the host grant and WebAuthn ceremonies, then journals one public candidate under the ring checkpoint lock. The journal does not contain the ID token, registration response or assertion. A durable clock watermark prevents a restart from extending the approval window.
+
+The activation marker closes the first-device helper, legacy code and manual first-pin paths. An interrupted decision can finish only its own genesis. Subsequent Site 1 pairing requires separate possession proofs for the current ring head and connection, without another bootstrap ceremony. Added-site invitations remain separate.
+
+On Bun 1.3.11 the frozen production install with scripts disabled passed. The gatekeeper, provider conformance, owner ring, server administration and container structure suites passed 52 tests. Signed publication and the signed-intent package passed another 186. Synthetic checks included real RS256 and ES256 signatures, CBOR registration and a signed ES256 assertion, an interrupted key fetch with a competing publisher, crash injection at the journal and checkpoint, and separate Unix socket traffic with an injected peer-credential reader.
+
+This did not enable enrollment or change a running installation. The production peer-credential adapter and mount isolation, host provisioning commands, actual HTTP providers, compiled CLI, private ingress, carrier, plugin and end-to-end browser checks still need their own verification.

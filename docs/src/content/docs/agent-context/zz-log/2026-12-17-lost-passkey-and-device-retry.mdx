@@ -1,0 +1,10 @@
+---
+title: Revoke a missing passkey and stop failed device sign-in attempts
+description: Site 1 can revoke a browser credential by fingerprint. Failed device authorization now gives the plugin a safe retry state.
+---
+
+[Browser sign-in](/cyberbaser/design/admin-enrollment/#after-genesis-certify-sign-in-not-another-ring-member) now supports a lost or stolen authenticator. A separate browser can select an unrevoked credential by its SHA-256 fingerprint and creation time without using the missing passkey. Selection does not authorize anything. The original pre-session must return a matching one-use response signed by an active Site 1 device under the revocation domain. The auth service rechecks the live ring and credential binding, marks the credential revoked and deletes its sessions in one transaction. A verified provisional credential has no account yet, so only its revoked hash needs to persist. Neither type can be renewed after restart.
+
+A failed OIDC device request or invalid ID token, including stale `auth_time`, returns only `failed`. The plugin stops polling even on reopen, explains that fresh sign-in may be needed and enables retry with the same keys when the publisher candidate expires. A status cannot grant authority or replace independent pairing.
+
+On Bun 1.3.11, 172 signed-intent tests, 123 plugin tests and 128 selected owner tests passed. The hermetic Chromium test exercised both revocation paths, including a trusted plugin tap with WebAuthn disabled for the missing device, and the retry sheet with a simulated terminal failure. Iroh tests covered a failing provider and a signed stale token. Two builds using the same cached carrier produced identical plugin bytes without embedding a checkout path. No live identity provider or appliance was changed.

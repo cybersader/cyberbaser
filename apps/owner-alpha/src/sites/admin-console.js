@@ -72,7 +72,8 @@ export function gatekeeperRing({ gatekeeper, now = Date.now, random = randomByte
 // use: until then, whoever opens the invitation link becomes the owner).
 function siteView(site, ownerFingerprint = null) {
   return { slug: site.slug, label: site.label, first: site.layout === 'legacy', state: site.state,
-    repository: site.repository ?? null, mode: site.mode, owners: [...site.owners], ownerFingerprint };
+    repository: site.repository ?? null, mode: site.mode, owners: [...site.owners], ownerFingerprint,
+    ...(site.mode === 'failed' ? { problem: site.problem, reason: site.reason } : {}) };
 }
 
 /**
@@ -148,8 +149,8 @@ export function createAdminConsole({ siteAdmin, readRing, now = Date.now, random
     },
     async 'site-resume'({ site: slug }) {
       await site(slug);
-      await host().setPaused(slug, false).catch(rethrow);
-      return { site: slug, state: 'ready' };
+      const resumed = await host().setPaused(slug, false).catch(rethrow);
+      return { site: slug, state: resumed.state };
     },
     async 'owner-invite'({ site: slug }, admitted) {
       const target = await site(slug);

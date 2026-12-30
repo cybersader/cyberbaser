@@ -1,0 +1,12 @@
+---
+title: Site 1 administrator enrollment from the plugin
+description: Synthetic end-to-end checks of Iroh enrollment, host approval and verified server administration.
+---
+
+The [administrator enrollment flow](/cyberbaser/design/admin-enrollment/) now reaches **Manage server** through the plugin's own client, not through an authentication callback. An operator-provided profile pins the installation, node, relay and publisher. A link contains only a launch reference. The plugin uses the existing offline recovery check and saves a sealed candidate before it submits either proof. A lost response leaves the device able to retry, not authorized to start a second ring.
+
+The optional Iroh handler keeps bootstrap, proof-bound status and ring-authorized pairing separate from commands and helper pairing. Before installing the fixed owner grants the node checks the publisher receipt, connection proof and a fresh signed head. It reserves a permanent slot for the signer before making the registry entry visible. A fresh request can reuse a live match, never a revoked, missing or expired entry. The plugin checks the receipt and then uses signed commands to obtain and fold the ring history. Even the site list requires a fresh membership check.
+
+Six synthetic end-to-end tests ran the plugin controller against loopback Iroh and a real publisher control socket. The authentication service used Unix HTTP, fixture peer credentials, a synthetic signed OIDC issuer or a virtual WebAuthn authenticator, and explicit confirmation. The passkey test exercised the independent approval socket and host verification with a synthetic key. Checks covered a competing launch, mismatched binding, dropped receipt, forged receipt and view, replay, an added signer after expiry, removal and revocation. Helper setup and added-site invitations still passed.
+
+Bun 1.3.11 passed 170 signed-intent tests, 200 affected owner-alpha tests, 118 plugin tests, nine deployment structure tests and five service-mode tests. The optional public relay and Devices browser checks were not run. Two plugin builds produced identical output and passed the local-path guard. No live server, private TLS, Windows, installed browser workspace, real passkey or container handoff was exercised. Enrollment remains off by default.

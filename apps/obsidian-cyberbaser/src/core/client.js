@@ -1,3 +1,4 @@
+import { parseEnrollmentJson } from '../../../../packages/signed-intent/src/admin-enrollment.js';
 import { parsePairingCode } from './pairing-code.js';
 import {
   channelBinding, CMD_ALPN, createDeviceKey, fromBase64, frame, PAIR_ALPN, pairingMac, pairingTranscript,
@@ -46,6 +47,22 @@ async function openSession(carrier, secret, ticket, alpn) {
 
 export function createNodeClient({ carrier, random = (n) => globalThis.crypto.getRandomValues(new Uint8Array(n)), now = Date.now }) {
   return Object.freeze({
+    async enrollment({ profile, irohSecret }, run) {
+      if (await carrier.ticketRelay(profile.ticket) !== profile.relay) throw new NodeError('refused');
+      const session = await openSession(carrier, irohSecret, profile.ticket, 'cyberbaser/admin-enroll/1');
+      try {
+        if (session.nodeId() !== profile.nodeId) throw new NodeError('refused');
+        const ask = async (message) => {
+          const bytes = await withTimeout(session.exchange(frame(message)), REQUEST_TIMEOUT_MS);
+          if (bytes.length > 65536 || bytes.at(-1) !== 10) throw new NodeError('refused');
+          const reply = parseEnrollmentJson(bytes.subarray(0, -1));
+          if (reply.ok !== true) throw new NodeError('refused');
+          return reply.result;
+        };
+        return await run(ask, session.endpointId());
+      } finally { await Promise.resolve(session.close()).catch(() => {}); }
+    },
+
     // Pair with a code from the node's Devices page. onWords(words) shows the
     // four words; the node enrols nothing until the owner confirms them there.
     async pair(code, { onWords = () => {}, requireInHand = false } = {}) {

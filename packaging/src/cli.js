@@ -28,6 +28,15 @@ Usage: cyberbaser <mode> [arguments]
                                      the forge key. Options: --socket-group <name>
   publisher save-token <config> <owner/name>
                                      Save a pasted token (read from standard input).
+  publisher enroll-arm               Activate the provisioned Site 1 enrollment policy once.
+  publisher enroll-window [minutes]  Open device starts for 15 minutes (maximum 30).
+  publisher enroll-link              Print public launch link and server profile.
+  publisher enroll-status            Show redacted Site 1 enrollment state.
+  publisher admin-setup <policy> <host-key> <socket|docker:id>
+                                     Confirm the first administrator from the trusted host.
+  publisher approve-registration <policy> <host-key> <socket|docker:id> <code>
+                                     Approve one passkey from the trusted host.
+  auth serve                         Run the private passkey backend.
   publisher enroll-code              Show a new code to set up the first device
                                      that approves publishing (administrator).
   publisher reset-owners             Remove every device that can publish and show
@@ -35,6 +44,13 @@ Usage: cyberbaser <mode> [arguments]
   intake --config <file>             Run the suggestion intake (the node starts it).
   pair <code or link> [--state <file>]
                                      Pair this machine's agent with an owner node.
+  server enrollment-profile <policy> <ticket>
+                                     Export a public server descriptor.
+  server enroll-link <ref>           Print only the two non-secret launch links.
+  server admin-setup <policy> <host-key> <socket>
+                                     Confirm the first administrator on the local host.
+  server approve-registration <policy> <host-key> <socket> <code>
+                                     Compare and approve one passkey on the host.
   server setup                       Open a paired Cyberbaser server (desktop).
   server add                         Open the trusted Add server dialog (desktop).
   install                            Install as a background service (asks for the
@@ -45,7 +61,8 @@ Usage: cyberbaser <mode> [arguments]
 
 Run "cyberbaser <mode> --help" for one mode.`,
   node: 'Usage: cyberbaser node <config-file>\nRuns the owner node from one owner-only JSON config. Installed: runs as the "cyberbaser" account.',
-  publisher: 'Usage: cyberbaser publisher <config-file> <socket-path> <bare-repository> [--socket-group <group>]\n       cyberbaser publisher save-token <config-file> <owner/name>   (token on standard input)\n       cyberbaser publisher enroll-code | reset-owners   (administrator; legacy installs only)\n       cyberbaser publisher ring-site | ring-import [<genesis fingerprint>]   (administrator; ring installs only, public history on standard input)\nThe only process that holds forge credentials. Installed: runs as the "cyberbaser-publisher" account.',
+  publisher: 'Usage: cyberbaser publisher <config-file> <socket-path> <bare-repository> [--socket-group <group>]\n       cyberbaser publisher save-token <config-file> <owner/name>   (token on standard input)\n       cyberbaser publisher enroll-arm | enroll-window [minutes] | enroll-link | enroll-status   (Site 1 ring only)\n       cyberbaser publisher admin-setup <policy> <host-key> <socket|docker:id>\n       cyberbaser publisher approve-registration <policy> <host-key> <socket|docker:id> <code>\n       cyberbaser publisher enroll-code | reset-owners   (administrator; legacy installs only)\n       cyberbaser publisher ring-site | ring-import [<genesis fingerprint>]   (administrator; ring installs only, public history on standard input)\nThe only process that holds forge credentials. Installed: runs as the "cyberbaser-publisher" account.',
+  auth: 'Usage: cyberbaser auth serve\nRequires the private passkey policy, secrets, state and Unix sockets.',
   intake: 'Usage: cyberbaser intake --config <absolute-config-file>\nThe suggestion intake. The node starts it beside itself; it runs as the node account.',
   pair: 'Usage: cyberbaser pair <code or obsidian:// link> [--state <absolute new file>]\nPairs an agent on this machine with an owner node; confirm the four words on the owner screen.',
   install: `Usage: cyberbaser install [--yes] [--dry-run] [--quartz-seed <archive>] [--port <n>] [--github-client-id <id>] [--github-origin <url>] [--iroh-relay none|n0|<https url>|http://127.0.0.1:<port>/]
@@ -60,11 +77,11 @@ Creates the accounts "cyberbaser" (node) and "cyberbaser-publisher" (publisher),
 --renderer: the site's own renderer, copied into the node's state and owned by the node account.`,
   uninstall: 'Usage: cyberbaser uninstall [--purge] [--yes] [--dry-run]\nStops and removes the services and program files. Keeps your data and accounts unless --purge.',
   status: 'Usage: cyberbaser status\nShows what is installed, which services run, and the local address.',
-  server: 'Usage: cyberbaser server setup | add\nOpen a paired server or add an existing server from the trusted installer.',
+  server: 'Usage: cyberbaser server setup | add | enrollment-profile <policy> <ticket> | enroll-link <ref> | admin-setup <policy> <host-key> <socket> | approve-registration <policy> <host-key> <socket> <code>\nOpen a paired server or add an existing server from the trusted installer.',
 };
 
 // Used by the installed services and container entrypoint, not listed in help.
-const INTERNAL = Object.freeze(['service-node', 'service-publisher', 'sync-publisher-config', 'sync-container-publisher-config', 'watch-container-publisher-config', 'validate-reach']);
+const INTERNAL = Object.freeze(['truenas-auth', 'service-node', 'service-publisher', 'sync-publisher-config', 'sync-container-publisher-config', 'watch-container-publisher-config', 'validate-reach']);
 
 function out(text) { process.stdout.write(`${text}\n`); }
 
@@ -128,7 +145,26 @@ async function runPublisherWithGroup(args) {
 
 // Signed publish administration, as the publisher account. Root re-runs itself
 // as that account, so the files stay the publisher's own.
-const OWNER_ADMIN = new Set(['enroll-code', 'reset-owners', 'ring-site', 'ring-import', 'ring-claim-open']);
+const ENROLL_ADMIN = new Set(['enroll-arm', 'enroll-window', 'enroll-link', 'enroll-status']);
+const OWNER_ADMIN = new Set([...ENROLL_ADMIN, 'enroll-code', 'reset-owners', 'ring-site', 'ring-import', 'ring-claim-open']);
+
+// Not a socket operation. The process runs under the installed publisher UID.
+export async function publisherEnrollmentCommand(options, command, parameter, env = process.env) {
+  if (!options.enrollment || !ENROLL_ADMIN.has(command) || (parameter !== undefined
+    && (command !== 'enroll-window' || !/^(?:[1-9]|[12][0-9]|30)$/u.test(parameter)))) throw new Error('invalid enrollment arguments');
+  const { createOwnerRing } = await import('../../apps/owner-alpha/src/publisher/owner-ring.js');
+  const { enrollment: gate, publisher } = await createOwnerRing(options);
+  if (command === 'enroll-arm') await gate.arm(env.CYBERBASER_SETUP_POLICY_DIGEST);
+  if (command === 'enroll-window') await gate.openWindow(parameter === undefined ? 15 : Number(parameter));
+  const status = await gate.operatorStatus();
+  if (command !== 'enroll-link') return status;
+  const { loadBootstrapPolicy } = await import('../../apps/owner-alpha/src/publisher/enrollment-policy.js');
+  const { enrollmentLinks, publicEnrollmentProfile } = await import('../../apps/owner-alpha/src/publisher/enrollment-host.js');
+  const { policy } = await loadBootstrapPolicy(options.enrollment.source, publisher);
+  if (!status.window || !['oidc-device', 'passkey'].includes(status.mode)) throw new Error('no enrollment window');
+  const { profile, fingerprint } = await publicEnrollmentProfile(policy, env.CYBERBASER_ENROLLMENT_TICKET, env.CYBERBASER_ENROLLMENT_RELAY || null);
+  return { link: enrollmentLinks(profile.ref).browser, profile, fingerprint };
+}
 
 async function runOwnerAdmin([command, parameter, ...extra]) {
   try {
@@ -140,7 +176,7 @@ async function runOwnerAdmin([command, parameter, ...extra]) {
     }
     const record = readInstallRecord();
     const ring = ownerRingInstalled(record);
-    if (ring !== command.startsWith('ring-')) throw new Error('wrong installed owner authority');
+    if (ring !== (command.startsWith('ring-') || ENROLL_ADMIN.has(command))) throw new Error('wrong installed owner authority');
     requireContainerRingCheckpoint(record);
     const { enrollCodeCli, importOwnerRingCli } = await import('../../apps/owner-alpha/bin/owner-alpha-publisher.js');
     let ringOptions = { directory: LAYOUT.publisherOwners, checkpointDirectory: LAYOUT.publisherRingCheckpoint };
@@ -149,7 +185,13 @@ async function runOwnerAdmin([command, parameter, ...extra]) {
       const layout = await addedSiteGatekeeper(site);
       ringOptions = { directory: layout.publisherOwners, checkpointDirectory: layout.publisherRingCheckpoint };
     }
-    if (command === 'ring-site' || command === 'ring-claim-open') {
+    if (ring && site === null) {
+      const { installedEnrollment } = await import('../../apps/owner-alpha/src/publisher/owner-services.js');
+      ringOptions.enrollment = installedEnrollment();
+    }
+    if (ENROLL_ADMIN.has(command)) {
+      out(JSON.stringify(await publisherEnrollmentCommand(ringOptions, command, parameter)));
+    } else if (command === 'ring-site' || command === 'ring-claim-open') {
       const { createOwnerRing } = await import('../../apps/owner-alpha/src/publisher/owner-ring.js');
       const gatekeeper = await createOwnerRing(ringOptions);
       out(command === 'ring-site' ? gatekeeper.publisher : JSON.stringify(await gatekeeper.openClaim()));
@@ -177,10 +219,59 @@ export async function main(argv) {
     return;
   }
   if (!INTERNAL.includes(mode) && (args.includes('--help') || args.includes('-h'))) { out(HELP[mode]); return; }
+  if (mode === 'truenas-auth' || mode === 'auth') {
+    try {
+      if (mode === 'truenas-auth' ? args.length || process.getuid() !== 65531 || process.getgid() !== 65531
+        : args.length !== 1 || args[0] !== 'serve') throw new Error('invalid auth service mode');
+      process.umask(0o077);
+      const { startAuthDaemon } = await import('../../apps/owner-alpha/src/auth/daemon.js');
+      const daemon = await startAuthDaemon();
+      const stop = async () => {
+        process.off('SIGINT', stop);
+        process.off('SIGTERM', stop);
+        try { await daemon.close(); } catch { process.exitCode = 1; }
+      };
+      process.once('SIGINT', stop);
+      process.once('SIGTERM', stop);
+    } catch { process.stderr.write('Private authentication service refused to start.\n'); process.exitCode = 1; }
+    return;
+  }
+  if ((mode === 'publisher' || mode === 'server') && args[0] === 'admin-setup') {
+    try {
+      if (args.length !== 4 || (mode === 'server' && args[3].startsWith('docker:'))) throw new Error('invalid setup arguments');
+      const { adminSetupOnHost } = await import('./approve-registration.js');
+      await adminSetupOnHost(...args.slice(1));
+    } catch { process.stderr.write('Administrator setup refused.\n'); process.exitCode = 1; }
+    return;
+  }
+  if (mode === 'publisher' && ['approve-registration', 'registration-exchange'].includes(args[0])) {
+    try {
+      const { approveOnHost, registrationExchange } = await import('./approve-registration.js');
+      if (args[0] === 'approve-registration' && args.length === 5) await approveOnHost(...args.slice(1));
+      else if (args[0] === 'registration-exchange' && args.length === 2) await registrationExchange(args[1]);
+      else throw new Error('invalid registration arguments');
+    } catch { process.stderr.write('Passkey registration approval refused.\n'); process.exitCode = 1; }
+    return;
+  }
   if (mode === 'server') {
     const [action, ...values] = args;
     try {
-      if (action === 'setup' && values.length === 0) {
+      if (action === 'enrollment-profile' && values.length === 2) {
+        const { loadHostAnchor } = await import('../../apps/owner-alpha/src/publisher/enrollment-policy.js');
+        const { enrollmentProfile } = await import('../../apps/owner-alpha/src/publisher/enrollment-host.js');
+        const { policy } = await loadHostAnchor(values[0]);
+        const { profile, fingerprint } = await enrollmentProfile(policy, values[1]);
+        out(JSON.stringify(profile));
+        process.stderr.write(`Convey this fingerprint independently: ${fingerprint}\n`);
+      } else if (action === 'enroll-link' && values.length === 1) {
+        const { enrollmentLinks } = await import('../../apps/owner-alpha/src/publisher/enrollment-host.js');
+        const links = enrollmentLinks(values[0]);
+        out(links.browser);
+        out(links.app);
+      } else if (action === 'approve-registration' && values.length === 4) {
+        const { approveOnHost } = await import('./approve-registration.js');
+        await approveOnHost(...values);
+      } else if (action === 'setup' && values.length === 0) {
         const { desktopServerSetup } = await import('./setup-desktop.js');
         const worker = [...(isCompiled() ? [process.execPath] : [process.execPath, path.join(import.meta.dir, 'cli.js')]),
           'server', 'browser-worker'];
@@ -234,6 +325,12 @@ export async function main(argv) {
       return;
     }
     const next = nodeServiceArgs({ truenas });
+    // Enrollment is for a provisioned node, never the first-run pairing wizard.
+    if (next.mode === 'setup' && process.env.CYBERBASER_NODE_ENROLLMENT_PINS) {
+      process.stderr.write('Administrator enrollment requires an existing Site 1 configuration.\n');
+      process.exitCode = 1;
+      return;
+    }
     return guarded(next.mode, next.args);
   }
   if (mode === 'service-publisher') {
@@ -309,8 +406,13 @@ export async function main(argv) {
     const group = groupEntry(DEFAULT_ACCOUNTS.group);
     if (!account || !group) { process.stderr.write('cyberbaser publisher: not installed on this machine\n'); process.exitCode = 1; return; }
     const { spawnSync } = await import('node:child_process');
+    const env = { PATH: '/usr/bin:/bin', HOME: '/var/lib/cyberbaser-publisher' };
+    for (const name of ['CYBERBASER_ENROLLMENT_POLICY', 'CYBERBASER_ENROLLMENT_TICKET', 'CYBERBASER_ENROLLMENT_RELAY', 'CYBERBASER_SETUP_POLICY_DIGEST']) {
+      if (process.env[name]) env[name] = process.env[name];
+    }
     const result = spawnSync('setpriv', ['--reuid', String(account.id), '--regid', String(group.id), '--clear-groups', '--',
-      process.execPath, 'publisher', ...args], { stdio: 'inherit', cwd: '/var/lib/cyberbaser-publisher', env: { PATH: '/usr/bin:/bin', HOME: '/var/lib/cyberbaser-publisher' } });
+      process.execPath, ...(isCompiled() ? [] : [path.join(import.meta.dir, 'cli.js')]), 'publisher', ...args],
+    { stdio: 'inherit', cwd: '/var/lib/cyberbaser-publisher', env });
     process.exitCode = result.status ?? 1;
     return;
   }

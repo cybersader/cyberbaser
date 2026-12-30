@@ -1,6 +1,6 @@
 # Cyberbaser TrueNAS Custom App: operator handoff
 
-This is a local image release for `linux/amd64`, not an instruction to install without approval. Keep the desktop install and existing datasets untouched. The `cyberbaser` application is one TrueNAS-managed app with three containers. No host unit, appliance package, persistent host script, registry, engine socket, custom security profile, or published Docker port is needed.
+This is a local image release for `linux/amd64`, not an instruction to install without approval. Keep the desktop install and existing datasets untouched. The `cyberbaser` application is one TrueNAS-managed app with three containers by default. Only the optional Better Auth recipe adds a fourth role, using the same image. No host unit, appliance package, persistent host script, registry, engine socket, custom security profile, or published Docker port is needed.
 
 ## Choose the publishing authority at install time
 
@@ -12,7 +12,7 @@ In ring mode, `publisher/checkpoint` is a separate durable bind at `/var/lib/cyb
 
 Record the results without dumping secrets or unrelated workloads. Stop and ask the owner if a gate cannot be verified. Creating the dataset or changing a host setting is separate from this inventory and requires approval.
 
-- Verify the appliance version, idle memory/disk budget, and app-name availability. Record `sysctl -n kernel.yama.ptrace_scope` (do not change it). Verify Linux Landlock ABI 6 or newer and the renderer probe under the appliance's rootful Docker **default** seccomp and `docker-default` AppArmor; do not use an unconfined profile. Verify 4517 and 4518 are free on the server and forward ports are free on the desktop; check any configured private IPv4 is assigned. The app limits total 1888 MiB excluding host overhead; measure `memory.peak` and `memory.events` during representative rendering, not just the lab note.
+- Verify the appliance version, idle memory/disk budget, and app-name availability. Record `sysctl -n kernel.yama.ptrace_scope` (do not change it). Verify Linux Landlock ABI 6 or newer and the renderer probe under the appliance's rootful Docker **default** seccomp and `docker-default` AppArmor; do not use an unconfined profile. Verify 4517 and 4518 are free on the server and forward ports are free on the desktop; check any configured private IPv4 is assigned. The three roles have limits totaling 2912 MiB excluding host overhead (3168 MiB with Better Auth); measure `memory.peak` and `memory.events` during representative rendering, not just the lab note.
 - Before creating the app, run the staged release's no-network launcher probe under the same default Docker security profile. After separately authorizing the local image load, substitute its verified image ID for `<image-id>`: `sudo -n docker run --rm --init --pull never --network none --user 65532:65530 --cap-drop ALL --security-opt no-new-privileges --read-only --tmpfs /tmp:rw,nosuid,nodev,mode=1777,size=16m --memory 64m --cpus 1 --pids-limit 32 --entrypoint /usr/bin/timeout <image-id> 20 /usr/bin/bash -euc '/opt/cyberbaser/libexec/render-offline --landlock-abi; work=$(mktemp -d /tmp/render-probe.XXXXXXXX); mkdir "$work/build" "$work/out"; /opt/cyberbaser/libexec/render-offline "$work/build" "$work/out" -- /usr/bin/true'`. Record the ABI number (at least 6) and exit status (must be 0). The version query alone does not prove ruleset enforcement. Keep the profile unchanged if either check fails.
 - Inventory host processes and all other apps, including configured start identities and effective runtime UIDs. No other process/service may use host UID 65532 or 65533; no other app may mount `/mnt/personal` or the pool root. Inspect mount source paths, not container target paths. Confirm rootful Docker uses the host UIDs in `paths.tsv`. An unknown identity, user-namespace mapping, or unresolved mount is a stop, not a pass.
 - Verify that no SMB or NFS share exposes the parent of the new dataset or any ancestor. Review recursive replication and cloud-sync task settings. `/mnt/personal/cyberbaser/publisher/state` and `/mnt/personal/cyberbaser/publisher/checkpoint` must be outside their selection or explicitly excluded. The gatekeeper timestamps recovery requests; verify the appliance clock is synchronized. For whole-dataset replication that cannot exclude a child path, exclude the entire Cyberbaser dataset; do not omit the rule. Record the exclusion, not the credentials.
@@ -23,7 +23,7 @@ Record the results without dumping secrets or unrelated workloads. Stop and ask 
 - Create only the dataset and exact `paths.tsv` paths relative to `/mnt/personal/cyberbaser` (`.` is the dataset mount root). Use TrueNAS dataset/filesystem APIs with explicit octal modes and nonrecursive ownership changes only. `create_host_path: false` prevents Docker from filling in missing sources. The runtime creates its own app-private child directories.
 - On the trusted build host, verify `sha256sum -c SHA256SUMS` and the recorded source in `build.txt`. Stream the checked archive using the existing authorized, host-key-pinned administrative SSH path into `sudo -n /usr/bin/docker load`. Verify `sudo -n /usr/bin/docker image inspect --format '{{.Id}} {{.Os}}/{{.Architecture}}' cyberbaser:<version>` reports `linux/amd64` and either the exported platform config digest (`image-id.txt`, classic image store) or the exported platform manifest digest (`build.txt`, containerd image store). The development tag's inspected index ID is recorded separately and is not the single-platform export identity. Never substitute `latest` or pull by name. Use the bundled resolved `compose.yaml`; it needs no `.env`, included file or relative mount on the appliance.
 - Use the middleware schemas on the actual appliance to confirm the YAML field before writing. For SCALE 25.10 Custom Apps this is `custom_compose_config_string`: form the JSON from the file on the build host (`jq -n --rawfile yaml compose.yaml '{app_name:"cyberbaser",custom_app:true,custom_compose_config_string:$yaml}'`), pass as a single argument to `sudo -n /usr/bin/midclt call -j app.create`, and check the job result. Stream shell work via the verified admin SSH session with `bash -s`, not a multiline command interpreted by the host's default zsh. Shell-quote any payload before transmitting; don't write an installer script on the appliance.
-- Verify app status through middleware and inspect only its three containers. Confirm image IDs, limits, mount allowlists, AppArmor and seccomp. The publisher must be on the Compose bridge, with no published port; only the node has host networking. In ring mode verify the publisher has its private checkpoint bind and **no enrollment listener**. In legacy mode verify the enrollment listener exists on the publisher's own loopback and is unreachable from the node. Check before and after setup. Do not read or print the page body. Probe the renderer launcher without added privilege. On a failure stop only this app; do not remove the dataset or weaken its protections.
+- Verify app status through middleware and inspect only its expected containers. Confirm image IDs, limits, mount allowlists, AppArmor and seccomp. The publisher must be on the Compose bridge, with no published port; only the node has host networking. In ring mode verify the publisher has its private checkpoint bind and **no TCP enrollment listener**. In legacy mode verify the enrollment listener exists on the publisher's own loopback and is unreachable from the node. Check before and after setup. Do not read or print the page body. Probe the renderer launcher without added privilege. On a failure stop only this app; do not remove the dataset or weaken its protections.
 
 ## Private setup and network inventory
 
@@ -32,6 +32,65 @@ The ordinary bundle does not opt in to managed setup. The disposable managed fix
 For the ordinary bundle, use the verified Tailscale SSH port-forward path from the owner's desktop, matching local and remote `127.0.0.1:4517` (e.g. `ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:4517:127.0.0.1:4517 <linux-user>@<tailscale-host>`). Keep that connection open through the final callback. Verify the forwarded endpoint is the expected instance before using an invitation. Use a separate browser profile/session from the desktop installation: cookies are not port-scoped. Add a same-port 4518 forward only for the authenticated private reader. Open the reader in the same browser profile after signing in to 4517; a node restart needs a fresh owner session.
 
 Use the independent administrative channel to identify the node container by its exact Compose app and service labels. Retrieve the **latest** `Cyberbaser setup: http://127.0.0.1:4517/setup/start?token=…` line from only that node's `sudo -n /usr/bin/docker logs` in a private owner-controlled terminal or desktop flow. Filter locally rather than showing all logs. Never copy the bearer link, cookies, callback URL, pairing/recovery data, or raw logs into chat, a ticket, CI or the release bundle. Opening the link does not spend it; **Start setup** does. Normal restarts use the latest `Owner alpha bootstrap:` link from the node, with the same private terminal handling.
+
+### Optional first administrator by OIDC Device Authorization
+
+Use this only for a provisioned **unpaired, unpinned** Site 1 ring installation with a stable Iroh identity and existing node configuration. It does not configure the site or replace recovery. Keep the standard bundle for helper-only installs. Do not change an already pinned installation to this mode.
+
+1. With services stopped, provision `node/enrollment-pins.json` (`65532:65530`, `0400`) with only `site`, `nodeId`, `publisher`, `installationId`. Create `publisher/enrollment` (`0:65530`, `0750`) outside state and reconciled config. Install the authenticated `oidc-device` policy anchor as `policy.json` (`0:65530`, `0440`) per the administrator enrollment design. For a confidential client, mount its secret in that same publisher-only directory with the same file permissions and reference the absolute container file path (on non-containerized native installs where node and publisher share a group, keep the secret outside any shared-group path). Never package secret values. Verify the issuer supports fresh MFA and signed ID tokens with `auth_time` for device grants — because RFC 8628 does not force re-authentication by itself, configure the IdP client to require fresh MFA or sign in using a fresh/private browser session so `auth_time` is not older than the enrollment attempt.
+2. To render the optional overlay, set `CYBERBASER_BOOTSTRAP=oidc-device`, `CYBERBASER_ENROLLMENT_TICKET` (the verified public node ticket) and `CYBERBASER_ENROLLMENT_RELAY` (the exact HTTPS relay URL in that ticket, empty only for no relay) when packaging. Inspect the rendered configuration: just the same three roles, one extra read-only bind each on node and publisher, none on the reconciler. Only the publisher contacts the pinned IdP endpoints. No new listen ports, ingress, sockets or groups. Keep the policy mount and pins available across restarts, including after pinning.
+3. In the verified publisher container as `65533:65530`, use `/opt/cyberbaser/bin/cyberbaser publisher` with `enroll-status`, `enroll-arm` once, `enroll-window` (default 15 minutes, maximum 30), then `enroll-link`. The last command returns a public profile, launch fragment and fingerprint. Deliver the profile to the plugin and verify its fingerprint independently. A link by itself is not a pin. Never use the helper commands below for an armed installation.
+4. Save the Recovery kit, open the verified issuer page from the plugin and approve only its displayed code. Return to **Pair and verify**. If interrupted after approval, retry with the saved keys. Confirm **Manage server** works and `enroll-status` reports pinned. No real appliance or issuer is implied by the synthetic tests.
+
+### Optional first administrator by embedded Better Auth
+
+Use only on an existing unpaired, unpinned Site 1 ring installation. Choose **one** bootstrap mode. `CYBERBASER_BOOTSTRAP=better-auth` adds one offline auth process, no database or proxy sidecar, port or new network. Use an existing private HTTPS proxy. If you cannot isolate its worker and Unix mount, **stop**. No direct HTTP, public DNS exposure, public tunnel or Funnel. Keep the dedicated hostname LAN/Tailscale-only, distinct from reader, editor and preview.
+
+1. With services stopped, provision the same node pins and publisher policy paths as for OIDC. Use provider `{"id":"better-auth-passkey","kind":"passkey","rpId":"admin.example.test","hostPublicKey":"<64 lowercase hex>"}` with exact `origin` `https://admin.example.test` (replace both with your private DNS name), a fresh policy epoch and short absolute `opensAt`/`closesAt` interval. Keep the independent host approval key (base64url Ed25519 PKCS#8, `0:0`, `0400`) and trusted policy copy **outside every container mount**. Never use the publisher or console key for approval.
+2. Reserve UID/GID 65531 for auth and GID 65529 for the isolated proxy worker link. Check the same ACL, backup and share exclusions as for the checkpoint. Add only these real paths beneath the dataset root, without recursive changes:
+
+| Path | UID:GID | Mode | Contents |
+| --- | --- | --- | --- |
+| `auth` | `0:0` | `0700` | Private parent, not mounted |
+| `auth/policy.json` | `0:65531` | `0440` | Independent identical copy of the authenticated policy anchor, not a link |
+| `auth/state` | `65531:65531` | `0700` | Local SQLite database and journals, `0600` |
+| `auth/secrets` | `65531:65531` | `0500` | `session` (32 random bytes) and `console.pk8` (separate 48-byte Ed25519 PKCS#8), each unpadded base64url, `65531:65531`, `0400` |
+| `shared/auth-socket` | `65533:65531` | `0750` | Publisher creates `publisher.sock` (`0660`); auth connects through a read-only mount |
+| `auth/ingress` | `65531:65529` | `0750` | Auth creates `auth.sock` (`0660`); bind only this directory read-only at `/run/cyberbaser-ingress` in the proxy |
+
+3. Set `CYBERBASER_BOOTSTRAP=better-auth`, the verified `CYBERBASER_ENROLLMENT_TICKET` and `CYBERBASER_ENROLLMENT_RELAY` as above, `CYBERBASER_AUTH_PUBLIC_KEY` (console public key, 64 lowercase hex) and `CYBERBASER_AUTH_EPOCH` (independent random 32 bytes, unpadded base64url, outside account backups) for `bundle.sh`. Verify four roles, no ports, no policy on the reconciler, no privileged mounts on auth. Only the publisher adds group 65531. Confirm its kernel UID check rejects other peers. Check the proxy's **actual worker** retains GID 65529, not just its container init. Never give the proxy group 65531. Rotate the auth epoch after a database restore and recertify.
+4. On nginx-proxy-manager, use a dedicated private Proxy Host with a trusted TLS certificate. Under **Advanced**, replace the generated proxy location with the following, adapting both hostname checks, the exact Host and the example client allowlist. Do not include the default `proxy.conf`. `proxy_pass_request_headers off` omits **all** forwarding and identity headers, including `Forwarded`, `X-Forwarded-*`, `X-Real-IP` and `Tailscale-User-*`. The backend rejects them. Do not trust a client-supplied IP for the allowlist.
+
+```nginx
+location / {
+    if ($scheme != https) { return 403; }
+    if ($ssl_server_name != admin.example.test) { return 421; }
+    if ($http_host != admin.example.test) { return 421; }
+    if ($http_x_real_ip != "") { return 400; }
+    allow 192.168.20.0/24;
+    allow 100.100.100.10/32;
+    deny all;
+    access_log off;
+    error_log /dev/null crit;
+    client_max_body_size 48k;
+    proxy_cache off;
+    proxy_pass_request_headers off;
+    proxy_set_header Host admin.example.test;
+    proxy_set_header Origin $http_origin;
+    proxy_set_header Sec-Fetch-Site $http_sec_fetch_site;
+    proxy_set_header Cookie $http_cookie;
+    proxy_set_header Content-Type $http_content_type;
+    proxy_set_header X-CSRF-Token $http_x_csrf_token;
+    proxy_pass http://unix:/run/cyberbaser-ingress/auth.sock;
+}
+```
+
+Verify `nginx -t` and the effective configuration: exactly one proxy location, no competing custom paths, request logging, HTTP exposure or inherited identity injection. If this NPM version cannot replace its location or enforce these controls, do not activate. Check valid private TLS, wrong SNI/Host rejection, access from outside the allowlist denied (including a request carrying a spoofed `X-Real-IP` header from outside the allowlist), and no direct backend reach from the node.
+
+5. Use the verified publisher container as above: `publisher enroll-status`, `publisher enroll-arm` once, then `publisher enroll-link` within the policy interval. Unlike Device Authorization there is no `enroll-window` step. Verify the profile fingerprint independently, save the Recovery kit and compare the plugin request before proceeding to the registration screen.
+6. In a private root terminal on the host, use the matching independently verified release executable, the host policy and key, and the full inspected publisher container ID: `cyberbaser publisher approve-registration <policy> <host-key> docker:<publisher-id> <16-hex-code>`. The host CLI uses local `docker exec -i` as `65533:65530` for the public grant and signed response only. **Never run the signing command inside a service.** Compare the server, genesis and device comparison directly with the plugin, then the separate registration code with the intended browser. Type `APPROVE` only on exact matches. Complete registration, the fresh assertion and confirmation in the browser. Return to **Pair and verify** and check **Manage server**. After interruption restart the ceremony, not genesis if already pinned.
+
+Passkey one is not a standing login. Only a separately ring-certified credential can sign in at `/login` and read `/console`. Certification currently has a private integration API, not a shipped plugin button. No browser administration or publishing. Keep both policy copies and pins across restarts.
 
 ### First ring device (new default)
 

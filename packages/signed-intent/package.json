@@ -12,6 +12,7 @@
     "./ring": "./src/ring.js",
     "./vectors.json": "./test/vectors.json",
     "./admin-intent": "./src/admin-intent.js",
+    "./admin-enrollment": "./src/admin-enrollment.js",
     "./admin-vectors.json": "./test/admin-vectors.json"
   },
   "scripts": {
