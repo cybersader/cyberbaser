@@ -62,6 +62,7 @@ if [ ! -d "$QUARTZ_DIR/quartz" ]; then
 fi
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+node "$SCRIPT_DIR/patches/apply-security.mjs" "$QUARTZ_DIR"
 node "$SCRIPT_DIR/patches/apply-provenance.mjs" "$QUARTZ_DIR"
 
 echo "==> content   : $CONTENT_DIR"

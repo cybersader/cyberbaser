@@ -35,6 +35,11 @@ export default ((opts: EditThisPageOptions) => {
     const relativePath = fileData.relativePath
     const link = editLinkForPage(relativePath, fileData.slug, opts, Boolean((fileData as any).sourceProvenance?.source))
     if (!link) return null
+    // Private-origin notes (outside publish.yml allowlists) must never expose
+    // their vault path in a public forge link or hover title.
+    if ((fileData as any).privateOrigin === true && opts.mode === "public" && !link.publicEdit) {
+      return null
+    }
 
     // Public editor: one plain link. No title, because it would publish the
     // page's path in the source repository.

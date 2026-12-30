@@ -1,0 +1,127 @@
+diff --git a/quartz/build.ts b/quartz/build.ts
+index f3adfe2..c1f64d5 100644
+--- a/quartz/build.ts
++++ b/quartz/build.ts
+@@ -10,6 +10,7 @@ import { filterContent } from "./processors/filter"
+ import { emitContent } from "./processors/emit"
+ import cfg from "../quartz.config"
+ import { FilePath, joinSegments, slugifyFilePath } from "./util/path"
++import { publicSlugsForFiles } from "./cyberbase/privatePathsCore"
+ import chokidar from "chokidar"
+ import { ProcessedContent } from "./plugins/vfile"
+ import { Argv, BuildCtx } from "./util/ctx"
+@@ -79,7 +80,7 @@ async function buildQuartz(argv: Argv, mut: Mutex, clientRefresh: () => void) {
+ 
+   const filePaths = markdownPaths.map((fp) => joinSegments(argv.directory, fp) as FilePath)
+   ctx.allFiles = allFiles
+-  ctx.allSlugs = allFiles.map((fp) => slugifyFilePath(fp as FilePath))
++  ctx.allSlugs = publicSlugsForFiles(argv.directory, allFiles, slugifyFilePath)
+ 
+   const parsedFiles = await parseMarkdown(ctx, filePaths)
+   const filteredContent = filterContent(ctx, parsedFiles)
+@@ -253,7 +254,7 @@ async function rebuild(changes: ChangeEvent[], clientRefresh: () => void, buildD
+ 
+   // update allFiles and then allSlugs with the consistent view of content map
+   ctx.allFiles = Array.from(contentMap.keys())
+-  ctx.allSlugs = ctx.allFiles.map((fp) => slugifyFilePath(fp as FilePath))
++  ctx.allSlugs = publicSlugsForFiles(argv.directory, ctx.allFiles, slugifyFilePath)
+   let processedFiles = filterContent(
+     ctx,
+     Array.from(contentMap.values())
+diff --git a/quartz/plugins/emitters/assets.ts b/quartz/plugins/emitters/assets.ts
+index d0da66a..43f8ed0 100644
+--- a/quartz/plugins/emitters/assets.ts
++++ b/quartz/plugins/emitters/assets.ts
+@@ -1,4 +1,5 @@
+ import { FilePath, joinSegments, slugifyFilePath } from "../../util/path"
++import { publicAssetPath } from "../../cyberbase/privatePathsCore"
+ import { QuartzEmitterPlugin } from "../types"
+ import path from "path"
+ import fs from "fs"
+@@ -14,7 +15,7 @@ const filesToCopy = async (argv: Argv, cfg: QuartzConfig) => {
+ const copyFile = async (argv: Argv, fp: FilePath) => {
+   const src = joinSegments(argv.directory, fp) as FilePath
+ 
+-  const name = slugifyFilePath(fp)
++  const name = slugifyFilePath(publicAssetPath(argv.directory, fp))
+   const dest = joinSegments(argv.output, name) as FilePath
+ 
+   // ensure dir exists
+@@ -42,7 +43,7 @@ export const Assets: QuartzEmitterPlugin = () => {
+         if (changeEvent.type === "add" || changeEvent.type === "change") {
+           yield copyFile(ctx.argv, changeEvent.path)
+         } else if (changeEvent.type === "delete") {
+-          const name = slugifyFilePath(changeEvent.path)
++          const name = slugifyFilePath(publicAssetPath(ctx.argv.directory, changeEvent.path))
+           const dest = joinSegments(ctx.argv.output, name) as FilePath
+           await fs.promises.unlink(dest)
+         }
+diff --git a/quartz/plugins/emitters/contentIndex.tsx b/quartz/plugins/emitters/contentIndex.tsx
+index 56392b3..b7e9302 100644
+--- a/quartz/plugins/emitters/contentIndex.tsx
++++ b/quartz/plugins/emitters/contentIndex.tsx
+@@ -11,7 +11,7 @@ import { i18n } from "../../i18n"
+ export type ContentIndexMap = Map<FullSlug, ContentDetails>
+ export type ContentDetails = {
+   slug: FullSlug
+-  filePath: FilePath
++  filePath?: FilePath
+   title: string
+   links: SimpleSlug[]
+   tags: string[]
+@@ -145,6 +145,7 @@ export const ContentIndex: QuartzEmitterPlugin<Partial<Options>> = (opts) => {
+           // for the RSS feed
+           delete content.description
+           delete content.date
++          delete content.filePath
+           return [slug, content]
+         }),
+       )
+diff --git a/quartz/util/ctx.ts b/quartz/util/ctx.ts
+index 80115ec..059b91c 100644
+--- a/quartz/util/ctx.ts
++++ b/quartz/util/ctx.ts
+@@ -18,7 +18,7 @@ export interface Argv {
+ export type BuildTimeTrieData = QuartzPluginData & {
+   slug: string
+   title: string
+-  filePath: string
++  filePath?: string
+ }
+ 
+ export interface BuildCtx {
+@@ -39,7 +39,7 @@ export function trieFromAllFiles(allFiles: QuartzPluginData[]): FileTrieNode<Bui
+         ...file,
+         slug: file.slug!,
+         title: file.frontmatter.title,
+-        filePath: file.filePath!,
++        filePath: (file as any).privateOrigin ? undefined : file.filePath,
+       })
+     }
+   })
+diff --git a/quartz/util/fileTrie.ts b/quartz/util/fileTrie.ts
+index 9e6706f..a5db353 100644
+--- a/quartz/util/fileTrie.ts
++++ b/quartz/util/fileTrie.ts
+@@ -4,7 +4,7 @@ import { FullSlug, joinSegments } from "./path"
+ interface FileTrieData {
+   slug: string
+   title: string
+-  filePath: string
++  filePath?: string
+ }
+ 
+ export class FileTrieNode<T extends FileTrieData = ContentDetails> {
+@@ -78,8 +78,10 @@ export class FileTrieNode<T extends FileTrieData = ContentDetails> {
+       const child =
+         this.children.find((c) => c.slugSegment === segment) ?? this.makeChild(path, undefined)
+ 
+-      const fileParts = file.filePath.split("/")
+-      child.fileSegmentHint = fileParts.at(-path.length)
++      if (file.filePath) {
++        const fileParts = file.filePath.split("/")
++        child.fileSegmentHint = fileParts.at(-path.length)
++      }
+       child.insert(path.slice(1), file)
+     }
+   }

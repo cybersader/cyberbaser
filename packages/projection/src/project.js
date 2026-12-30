@@ -32,6 +32,7 @@
  *      a path the selector denied.
  */
 
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import yaml from 'js-yaml';
@@ -49,6 +50,27 @@ const PATH_HOSTILE = ['<', '>', ':', '"', '|', '?', '*', '\\'];
 const CONTROL = /[\u0000-\u001F\u007F]/;
 
 export const REPORT_FILENAME = 'projection-report.json';
+export const PROJECTION_METADATA_FILE = '.cyberbaser/projection.json';
+
+function opaqueAssetTarget(bytes, sourcePath, occupied) {
+  const hash = crypto
+    .createHash('sha256')
+    .update('cyberbaser-private-asset-v1\0')
+    .update(bytes)
+    .digest('hex')
+    .slice(0, 24);
+  const base = sourcePath.slice(sourcePath.lastIndexOf('/') + 1);
+  const extMatch = /\.[A-Za-z0-9]{1,16}$/.exec(base);
+  const ext = extMatch ? extMatch[0].toLowerCase() : '';
+  let candidate = `_assets/${hash}${ext}`;
+  let suffix = 2;
+  while (occupied.has(candidate)) {
+    candidate = `_assets/${hash}-${suffix}${ext}`;
+    suffix += 1;
+  }
+  occupied.add(candidate);
+  return candidate;
+}
 
 // ------------------------------------------------------------------ path helpers
 
@@ -451,7 +473,12 @@ export function verifyProjection(vaultDir, outDir, selectResult, opts = {}) {
   const lowercase = opts.lowercase ?? false;
   const pages = selectResult.report.published.pages;
   const assets = selectResult.report.published.assets;
+  const privatePages = selectResult.report.privatePaths?.pages ?? [];
+  const privateAssets = selectResult.report.privatePaths?.assets ?? [];
   const expected = new Set([...pages, ...assets].map((p) => projectedPath(p, lowercase)));
+  if (privatePages.length > 0 || privateAssets.length > 0) {
+    expected.add(PROJECTION_METADATA_FILE);
+  }
   const actual = new Set(walkFiles(outDir));
 
   const unexpected = [...actual].filter((p) => !expected.has(p)).sort();
@@ -659,11 +686,14 @@ export function project(vaultDir, outDir, opts = {}) {
   if (clean) fs.rmSync(outDir, { recursive: true, force: true });
   ensureDir(outDir);
 
+  const privatePageSet = new Set(selectResult.report.privatePaths?.pages ?? []);
+  const privateAssetSet = new Set(selectResult.report.privatePaths?.assets ?? []);
+
   for (const p of pages) {
     const target = projectedPath(p, lowercase);
     const dst = path.join(outDir, target);
     ensureDir(path.dirname(dst));
-    if (target === p) {
+    if (target === p || privatePageSet.has(p)) {
       fs.copyFileSync(path.join(vaultDir, p), dst);
       continue;
     }
@@ -686,6 +716,40 @@ export function project(vaultDir, outDir, opts = {}) {
     ensureDir(path.dirname(dst));
     fs.copyFileSync(path.join(vaultDir, p), dst);
     if (target !== p) counts.caseChangedAssets += 1;
+  }
+
+  // Record which published pages and assets come from outside the allowlist so
+  // renderers never guess from frontmatter and never emit redirects, source
+  // links, or asset URLs that reveal private folder or file names.
+  if (privatePageSet.size > 0 || privateAssetSet.size > 0) {
+    const privatePathPages = {};
+    for (const p of [...privatePageSet].sort()) {
+      const slugMd = slugTarget(slugs[p]);
+      if (slugMd) {
+        privatePathPages[projectedPath(p, lowercase)] = slugMd.replace(/\.md$/i, '');
+      }
+    }
+    const reservedAssetPaths = new Set([...occupied.keys()]);
+    const privatePathAssets = {};
+    for (const p of [...privateAssetSet].sort()) {
+      const bytes = fs.readFileSync(path.join(vaultDir, p));
+      privatePathAssets[projectedPath(p, lowercase)] = opaqueAssetTarget(bytes, p, reservedAssetPaths);
+    }
+    const metadataPath = path.join(outDir, PROJECTION_METADATA_FILE);
+    ensureDir(path.dirname(metadataPath));
+    fs.writeFileSync(
+      metadataPath,
+      `${JSON.stringify(
+        {
+          schema: 'cyberbaser.projection-metadata',
+          version: 1,
+          privatePathPages,
+          privatePathAssets,
+        },
+        null,
+        2,
+      )}\n`,
+    );
   }
 
   // An asset has no frontmatter, so it has no alias mechanism: a body reference that

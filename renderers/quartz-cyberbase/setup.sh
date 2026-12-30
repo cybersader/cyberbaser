@@ -187,6 +187,7 @@ for asset in "$HERE"/vendor/source-editor.*.js; do
 done
 
 # Verify/apply only in the separate materialized checkout, never in the seed.
+node "$HERE/patches/apply-security.mjs" "$QUARTZ_DIR"
 node "$HERE/patches/apply-provenance.mjs" "$QUARTZ_DIR"
 
 # Quartz ships a sample content/ dir; build.sh replaces it with the projection.

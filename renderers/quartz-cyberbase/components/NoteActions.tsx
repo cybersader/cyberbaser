@@ -36,7 +36,7 @@ const external = { target: "_blank", rel: "noopener noreferrer" }
 export default ((opts: NoteActionsOptions) => {
   function NoteActions({ fileData, displayClass }: QuartzComponentProps) {
     const relativePath = fileData.relativePath
-    if (!relativePath || isTagSlug(fileData.slug)) return null
+    if (!relativePath || isTagSlug(fileData.slug) || (fileData as any).privateOrigin === true) return null
     const links = opts.host.linksFor(relativePath)
 
     if (opts.placement === "header") {

@@ -130,6 +130,7 @@ function emptyReport(audience) {
     config: { allow: [] },
     counts: { pages: 0, assets: 0, denied: 0, errors: 0, strippedLinks: 0, crossBoundaryEmbeds: 0 },
     published: { pages: [], assets: [] },
+    privatePaths: { pages: [], assets: [] },
     granted: {},
     slugs: {},
     assets: [],
@@ -165,6 +166,7 @@ export function selectFiles(fileMap, config, opts = {}) {
 
   const index = buildIndex(files);
   const publishedPages = new Set();
+  const privatePages = new Set();
   const deny = (path, rule, reason) => report.denied.push({ path, rule, reason });
 
   // Rules 1-4, markdown only.
@@ -175,6 +177,7 @@ export function selectFiles(fileMap, config, opts = {}) {
     if (verdict.error) errors.push({ code: verdict.error.code, path: p, message: verdict.error.message });
     if (!verdict.published) { deny(p, verdict.rule, verdict.reason); continue; }
     publishedPages.add(p);
+    if (!verdict.inAllow) privatePages.add(p);
     report.granted[p] = verdict.rule;
     if (verdict.slug) report.slugs[p] = verdict.slug;
   }
@@ -242,6 +245,7 @@ export function selectFiles(fileMap, config, opts = {}) {
   }
 
   const publishedAssets = new Set();
+  const privateAssets = new Set();
   for (const p of Object.keys(files).sort()) {
     if (isMarkdown(p)) continue;
     const refs = assetRefs.get(p);
@@ -249,6 +253,10 @@ export function selectFiles(fileMap, config, opts = {}) {
       publishedAssets.add(p);
       report.granted[p] = RULES.ASSET_REACHABLE;
       report.assets.push({ path: p, rule: RULES.ASSET_REACHABLE, referencedBy: refs });
+      const inAllow = cfg.patterns.some((r) => r.test(p));
+      if (!inAllow && refs.every((r) => privatePages.has(r.source))) {
+        privateAssets.add(p);
+      }
     } else {
       deny(p, RULES.ASSET_UNREACHABLE, 'no published page references this asset');
     }
@@ -256,6 +264,10 @@ export function selectFiles(fileMap, config, opts = {}) {
 
   report.published.pages = [...publishedPages].sort();
   report.published.assets = [...publishedAssets].sort();
+  report.privatePaths = {
+    pages: [...privatePages].sort(),
+    assets: [...privateAssets].sort(),
+  };
   report.strippedLinks.sort((a, b) => a.source.localeCompare(b.source) || a.line - b.line);
   report.denied.sort((a, b) => a.path.localeCompare(b.path));
   report.counts = {
