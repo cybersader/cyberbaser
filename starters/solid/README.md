@@ -4,7 +4,7 @@ Render a published Markdown tree as a small, read-only website. Solid components
 
 ## Build
 
-From the repository root, with Bun 1.3.14 on a case-sensitive Linux filesystem:
+From the repository root, with Bun 1.3.11 on a case-sensitive Linux filesystem:
 
 ```sh
 bun install --cwd starters/solid --frozen-lockfile --ignore-scripts

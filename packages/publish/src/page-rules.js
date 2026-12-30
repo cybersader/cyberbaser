@@ -129,10 +129,21 @@ export function resolveConfigText(text, audience = 'public') {
   return resolveConfig(config, audience);
 }
 
+const EMPTY_FRONTMATTER = /^\uFEFF?---[ \t]*\r?\n---[ \t]*(?:\r?\n|$)/;
+const UNCLOSED_FRONTMATTER_ERROR =
+  'the settings block at the top is not closed with `---`; close it with a `---` line, or move any leading horizontal rule below the first line';
+
 export function parseFrontmatter(content, { requireMapping = false } = {}) {
   if (typeof content !== 'string') return { data: {} };
   const frontmatter = findFrontmatterInText(content);
-  if (frontmatter.kind !== 'block') return { data: {} };
+  if (frontmatter.kind === 'none') return { data: {} };
+  if (frontmatter.kind === 'fence-like') {
+    if (EMPTY_FRONTMATTER.test(content)) {
+      if (requireMapping) return { data: {}, error: 'frontmatter is not a mapping' };
+      return { data: {} };
+    }
+    return { data: {}, error: UNCLOSED_FRONTMATTER_ERROR };
+  }
   try {
     const data = yaml.load(frontmatter.yamlText);
     if (requireMapping && (!data || Object.getPrototypeOf(data) !== Object.prototype)) {

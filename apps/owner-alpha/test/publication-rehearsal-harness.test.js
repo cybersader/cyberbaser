@@ -100,6 +100,8 @@ test('failure classification emits only closed labels, including hostile unknown
     [new Error('JSHandle is disposed private-url'), 'handle-disposed'],
     [Object.assign(new Error('private-assertion-text'), { name: 'AssertionError' }), 'assertion'],
     [new Error('expect(received).toBe(expected) private-value'), 'assertion'],
+    [new Error('\u001b[2mexpect(\u001b[22m\u001b[31mreceived\u001b[39m\u001b[2m).toBe(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m)\u001b[22m private-value'), 'assertion'],
+    [new Error('\u001b[31mTarget closed\u001b[39m private-url'), 'target-closed'],
     [new Error('private-unknown'), 'other'], ['private-string', 'other'], [null, 'other'],
     [new Proxy({}, { get() { throw new Error('private-getter'); } }), 'other'],
   ];

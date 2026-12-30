@@ -15,6 +15,13 @@ test('the device works out public status and address from its own publish.yml', 
     .toMatchObject({ published: false, draft: true, marker: 'draft' });
   expect(notePublicStatus({ path: 'journal/x.md', text: '# x', publishYml: PUBLISH_YML })).toMatchObject({ published: false, draft: false });
   expect(notePublicStatus({ path: 'topic/x.md', text: '# x', publishYml: null })).toMatchObject({ published: false, rule: 'config-unavailable' });
+  const unclosed = notePublicStatus({ path: 'topic/unclosed.md', text: '---\ndraft: true\nBody.\n', publishYml: PUBLISH_YML });
+  expect(unclosed).toEqual({ published: false, address: null, draft: false, marker: null, rule: 'frontmatter-unparseable' });
+  expect(newPageProblem({ status: unclosed, images: [], remote: [] })).toBe('create-outside-publication');
+  const dotClosed = notePublicStatus({ path: 'topic/dots.md', text: '---\ncb-publish: false\n...\nBody.\n', publishYml: PUBLISH_YML });
+  expect(dotClosed).toEqual({ published: false, address: null, draft: false, marker: null, rule: 'frontmatter-unparseable' });
+  expect(notePublicStatus({ path: 'topic/empty.md', text: '---\n---\nBody.\n', publishYml: PUBLISH_YML }))
+    .toEqual({ published: true, address: '/topic/empty', draft: false, marker: null, rule: 'rule-3-allowlist' });
 });
 
 test('embedded images: vault images resolved, remote ones reported', () => {
