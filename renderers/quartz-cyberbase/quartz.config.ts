@@ -6,6 +6,7 @@ import { LegacyRedirects } from "./quartz/cyberbase/LegacyRedirects"
 import { VaultAppearance } from "./quartz/cyberbase/VaultAppearance"
 import { TocPlainText } from "./quartz/cyberbase/TocPlainText"
 import { FrontmatterSlug } from "./quartz/cyberbase/FrontmatterSlug"
+import { ObsidianComments } from "./quartz/cyberbase/ObsidianComments"
 import { PrivatePaths } from "./quartz/cyberbase/PrivatePaths"
 import { GitDates } from "./quartz/cyberbase/GitDates"
 import { siteBasePath } from "./quartz/cyberbase/siteBase"
@@ -110,7 +111,8 @@ const config: QuartzConfig = {
         },
         keepBackground: false,
       }),
-      Plugin.ObsidianFlavoredMarkdown({ enableInHtmlEmbed: false }),
+      ObsidianComments(),
+      Plugin.ObsidianFlavoredMarkdown({ comments: false, enableInHtmlEmbed: false }),
       PrivatePaths(),
       Plugin.GitHubFlavoredMarkdown(),
       Plugin.TableOfContents(),

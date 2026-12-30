@@ -12,7 +12,7 @@ import {
   walk,
   wrap,
 } from "./provenanceCore";
-import { trimmedSource, mapOfm } from "./provenanceText";
+import { trimmedSource, mapObsidianComments, mapOfm } from "./provenanceText";
 import { captureSourceBlocks, renderedSourceBlocks } from "./provenanceBlocks";
 import {
   emitProvenance,
@@ -396,16 +396,25 @@ export function withSourceProvenance(
                   throw Error(
                     `missing per-file provenance before ${plugin.name}`,
                   );
-                if (plugin.name !== "ObsidianFlavoredMarkdown")
+                if (plugin.name === "ObsidianComments") {
+                  const tracked = mapObsidianComments(state.pre);
+                  if (tracked.text !== result)
+                    throw Error(
+                      "ObsidianComments preprocessing changed; source provenance fails closed",
+                    );
+                  state.pre = tracked;
+                } else if (plugin.name === "ObsidianFlavoredMarkdown") {
+                  const tracked = mapOfm(state.pre);
+                  if (tracked.text !== result)
+                    throw Error(
+                      "pinned OFM preprocessing changed; source provenance fails closed",
+                    );
+                  state.pre = tracked;
+                } else {
                   throw Error(
                     `no provenance adapter for text transformer ${plugin.name}`,
                   );
-                const tracked = mapOfm(state.pre);
-                if (tracked.text !== result)
-                  throw Error(
-                    "pinned OFM preprocessing changed; source provenance fails closed",
-                  );
-                state.pre = tracked;
+                }
               } catch (error) {
                 markProvenanceFailed(state, `text:${plugin.name}`, error);
               }
