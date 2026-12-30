@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
 import { checkAsset, hasLocation, stripLocation } from '../../../packages/media-check/src/index.js';
 import { exifTiff, GIF, jpeg, png, pngChunk, WEBP, xmpPacket } from '../../../packages/media-check/test/fixtures.js';
 import { checkPublicFile } from '../src/publisher/public-deploy/leak-check.js';
@@ -12,31 +13,32 @@ const u32le = (v) => [v & 255, (v >>> 8) & 255, (v >>> 16) & 255, (v >>> 24) & 2
 const textBytes = (s) => [...Buffer.from(s, 'latin1')];
 const segment = (marker, data) => [0xff, marker, ...u16be(data.length + 2), ...data];
 
-function pillowBuildSamples() {
-  const script = `
-import base64, io, json
-from PIL import Image, ImageCms
-im = Image.new("RGB", (32, 24))
-for y in range(24):
-    for x in range(32):
-        im.putpixel((x, y), ((x * 8) & 255, (y * 10) & 255, ((x + y) * 5) & 255))
-icc = ImageCms.ImageCmsProfile(ImageCms.createProfile("sRGB")).tobytes()
-specs = [
-    ("jpg_base", dict(format="JPEG", quality=92, icc_profile=icc)),
-    ("jpg_prog", dict(format="JPEG", quality=92, progressive=True, icc_profile=icc)),
-    ("png", dict(format="PNG", icc_profile=icc)),
-    ("webp", dict(format="WEBP", lossless=True, icc_profile=icc)),
-    ("gif", dict(format="GIF")),
-]
-out = {}
-for name, kw in specs:
-    buf = io.BytesIO()
-    im.save(buf, **kw)
-    out[name] = base64.b64encode(buf.getvalue()).decode("ascii")
-print(json.dumps(out))
-`;
-  const raw = JSON.parse(execFileSync('python3', ['-c', script], { encoding: 'utf8' }));
-  return Object.fromEntries(Object.entries(raw).map(([k, v]) => [k, new Uint8Array(Buffer.from(v, 'base64'))]));
+// Made-up pictures stored with the tests, so running them needs no image library.
+const stored = JSON.parse(readFileSync(new URL('./fixtures/image-privacy-samples.json', import.meta.url), 'utf8'));
+const samples = Object.fromEntries(Object.entries(stored).filter(([name]) => name !== '_')
+  .map(([name, text]) => [name, new Uint8Array(Buffer.from(text, 'base64'))]));
+// Decoding the pictures as well is a second opinion for computers that have Pillow.
+const hasPillow = (() => {
+  try { execFileSync('python3', ['-c', 'from PIL import Image'], { stdio: 'ignore' }); return true; } catch { return false; }
+})();
+
+/** Everything except metadata, so two files with equal results hold the same picture and colour profile. */
+function pictureBytes(ext, bytes) {
+  if (ext === 'jpg') {
+    const exifAt = Buffer.from(bytes).indexOf(Buffer.from('Exif\0\0', 'latin1'));
+    if (exifAt < 0) return Buffer.from(bytes);
+    const start = exifAt - 4;
+    const end = start + 2 + ((bytes[start + 2] << 8) | bytes[start + 3]);
+    return Buffer.concat([bytes.subarray(0, start), bytes.subarray(end)]);
+  }
+  if (ext !== 'webp') return Buffer.from(bytes);
+  const kept = [];
+  for (let i = 12; i < bytes.length;) {
+    const end = i + 8 + Buffer.from(bytes).readUInt32LE(i + 4);
+    if (Buffer.from(bytes.subarray(i, i + 4)).toString('latin1') !== 'VP8X') kept.push(bytes.subarray(i, end));
+    i = end + ((end - i) % 2);
+  }
+  return Buffer.concat(kept);
 }
 
 function pillowInspect(bytes) {
@@ -134,8 +136,6 @@ function webpWithMeta(webpBytes, { exif = null, xmp = null } = {}) {
 }
 
 describe('pixel-identical cleaning across real baseline JPEG, progressive JPEG, PNG, WebP and GIF', () => {
-  const samples = pillowBuildSamples();
-
   test('decoded pixels, orientation and ICC colour profile survive stripLocation byte-for-byte', () => {
     for (const [ext, cleanBytes] of [
       ['jpg', samples.jpg_base],
@@ -161,13 +161,17 @@ describe('pixel-identical cleaning across real baseline JPEG, progressive JPEG, 
       ['sample.gif', 'gif', insertGifBeforeTrailer(samples.gif, gifXmpExtension(xmpPacket(true))), samples.gif, false, false],
     ];
 
-    for (const [name, , dirty, cleanRef, expectOrientation, expectIcc] of dirtyCases) {
+    for (const [name, ext, dirty, cleanRef, expectOrientation, expectIcc] of dirtyCases) {
       expect(hasLocation(dirty)).toBe(true);
       expect(checkAsset(`img/${name}`, dirty)).toEqual({ ok: false, code: 'image-has-location' });
       const cleaned = stripLocation(dirty);
       expect(cleaned.changed).toBe(true);
       expect(checkAsset(`img/${name}`, cleaned.bytes)).toMatchObject({ ok: true });
 
+      expect(pictureBytes(ext, cleaned.bytes).equals(pictureBytes(ext, cleanRef))).toBe(true);
+      // The Exif block stays when it holds the orientation, so the picture is not shown sideways.
+      expect(Buffer.from(cleaned.bytes).includes('Exif\0\0', 0, 'latin1')).toBe(expectOrientation);
+      if (!hasPillow) continue;
       const before = pillowInspect(cleanRef);
       const after = pillowInspect(cleaned.bytes);
       expect(after.pixels.equals(before.pixels)).toBe(true);
