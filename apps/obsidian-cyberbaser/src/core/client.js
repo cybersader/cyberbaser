@@ -12,6 +12,7 @@ import {
 
 export const CONNECT_TIMEOUT_MS = 20_000;
 export const REQUEST_TIMEOUT_MS = 20_000;
+export const REDEPLOY_TIMEOUT_MS = 15 * 60_000;
 export const CONFIRM_TIMEOUT_MS = 7 * 60_000;
 // The node reads at most 512 KiB per request; leave room for the envelope.
 export const MAX_NOTE_BYTES = 400 * 1024;
@@ -103,7 +104,7 @@ export function createNodeClient({ carrier, random = (n) => globalThis.crypto.ge
     },
 
     // One signed command over a fresh connection, bound to it by a node challenge.
-    async request(pairing, command, input) {
+    async request(pairing, command, input, { timeoutMs = REQUEST_TIMEOUT_MS } = {}) {
       const session = await openSession(carrier, pairing.irohSecret, pairing.ticket, CMD_ALPN);
       try {
         if (session.nodeId() !== pairing.nodeId) throw new NodeError('refused');
@@ -113,7 +114,7 @@ export function createNodeClient({ carrier, random = (n) => globalThis.crypto.ge
           challenge: fromBase64(challengeReply.challenge) });
         const envelope = await signedEnvelope({ privateKey: pairing.privateKey, keyId: pairing.keyId,
           audience: pairing.audience, command, input, channelBinding: binding, now: now() });
-        const reply = await exchange(session, envelope);
+        const reply = await exchange(session, envelope, timeoutMs);
         if (reply?.ok !== true) throw new NodeError('refused', typeof reply?.reason === 'string' ? reply.reason : null);
         return reply.receipt;
       } catch (error) {

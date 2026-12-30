@@ -259,21 +259,42 @@ export class ManageServerModal extends Modal {
       if (reply?.state === 'artifact-mismatch') return `Not published: the built site is ${reply.artifactDigest} (${reply.fileCount} files), not the expected digest. The public website is unchanged.`;
       return 'This version is live on the public website.';
     };
+    const actions = contentEl.createDiv({ cls: 'cyberbaser-actions' });
+    let busy = false;
+    const controls = [expected];
+    const setBusy = (value) => {
+      busy = value;
+      for (const control of controls) control.disabled = value;
+    };
     const run = (options) => async (tap) => {
+      if (busy) return;
+      setBusy(true);
+      this.status(options.dryRun
+        ? 'Building and checking the site. This can take a few minutes.'
+        : 'Building and publishing the site. This can take a few minutes.');
       try {
         const reply = await this.server.confirmRedeploy(prepared, options, tap);
         if (reply?.state === 'checked' || reply?.state === 'artifact-mismatch') this.status(outcome(reply));
-        else await this.showSites(outcome(reply));
+        else { await this.showSites(outcome(reply)); return; }
       } catch (error) {
         if (['public-redeploy-expired', 'public-deploy-superseded', 'deploy-refused'].includes(error?.reason ?? error?.code)) {
           await this.showRedeploy(site, 'The version changed or the confirmation expired. Here is the current one.', expected.value.trim());
+          return;
+        }
+        if (error?.kind === 'unreachable') {
+          this.status(options.dryRun
+            ? 'The connection dropped while checking the site. Open Public website again to check or try again.'
+            : 'The connection dropped while waiting for the site to publish. The publish may still finish on the server. Open Public website again to check.');
         } else this.status(messageFor(error));
+      } finally {
+        if (actions.isConnected) setBusy(false);
       }
     };
-    const actions = contentEl.createDiv({ cls: 'cyberbaser-actions' });
-    this.button(actions, 'Publish', (tap) => run({ expectArtifactDigest: expected.value.trim() || null })(tap), true);
-    this.button(actions, 'Check only', run({ dryRun: true }));
-    this.button(actions, 'Back', () => this.showSites());
+    controls.push(
+      this.button(actions, 'Publish', (tap) => run({ expectArtifactDigest: expected.value.trim() || null })(tap), true),
+      this.button(actions, 'Check only', run({ dryRun: true })),
+      this.button(actions, 'Back', () => { if (!busy) void this.showSites(); }),
+    );
   }
 
   // The link lives only in this view. Closing it discards it; the

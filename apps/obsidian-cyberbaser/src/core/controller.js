@@ -217,7 +217,7 @@ export function createController({ client, store, signingStore = null, ringStore
   // Manage server: site 1's admin console, signed by this device's ring key.
   const server = ring === null ? null : createServerAdmin({ ring: { adminReady: ring.adminReady, signAdmin: ring.signAdmin, signBrowser: ring.signBrowser }, now,
     ...(gatekeeperPins === undefined ? {} : { pins: gatekeeperPins }),
-    request: async (name, payload) => client.request(await requirePairing(), name, payload) });
+    request: async (name, payload, options) => client.request(await requirePairing(), name, payload, options) });
   // Public-site editing: paired owner review, apply and publish over Iroh.
   const siteEditFor = ring === null ? null : (pin) => createSiteEditOwner({
     pin,

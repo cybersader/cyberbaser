@@ -424,8 +424,12 @@ export async function startDeployControl({ socketPath, service, ownerKeys, deplo
   });
 }
 
+export const DEPLOY_TIMEOUT_MS = 15 * 60_000;
+export const CONTROL_TIMEOUT_MS = 60_000;
+export const deployTimeoutMs = (op) => (['deploy', 'redeploy'].includes(op) ? DEPLOY_TIMEOUT_MS : CONTROL_TIMEOUT_MS);
+
 /** Ask the publisher one public deployment question. Never sends or receives a credential in the clear. */
-export function deployRequest({ socketPath, op, record, jobId, timeoutMs = op === 'deploy' ? 15 * 60_000 : 60_000 }) {
+export function deployRequest({ socketPath, op, record, jobId, timeoutMs = deployTimeoutMs(op) }) {
   const fields = { record, jobId };
   const frame = DEPLOY_OPERATIONS.includes(op) ? requestFrame(op, fields) : null;
   if (frame === null || parseRequest(frame) === null || Buffer.byteLength(frame) >= MAX_DEPLOY_REQUEST_BYTES) {
