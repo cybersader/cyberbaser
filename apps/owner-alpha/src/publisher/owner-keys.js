@@ -85,27 +85,35 @@ export async function lockOwnerFile(file, uid, task) {
   } finally { await handle.close(); }
 }
 
-export async function readPrivate(file, uid, parse = JSON.parse) {
-  let handle;
-  try {
-    handle = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-  } catch (error) {
-    if (error?.code === 'ENOENT') return null;
-    unsafe();
+const READ_SWAP_ATTEMPTS = 20;
+
+export async function readPrivate(file, uid, parse = JSON.parse, attempts = READ_SWAP_ATTEMPTS) {
+  for (let attempt = 0; attempt < attempts; attempt += 1) {
+    let handle;
+    try {
+      handle = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    } catch (error) {
+      if (error?.code === 'ENOENT') return null;
+      unsafe();
+    }
+    try {
+      const metadata = await handle.stat();
+      // No name left: a writer replaced the file between open and stat. Read
+      // the new one; every other surprise still refuses.
+      if (metadata.nlink === 0 && attempt + 1 < attempts) continue;
+      if (!metadata.isFile() || metadata.nlink !== 1 || metadata.uid !== uid || (metadata.mode & 0o077) !== 0
+        || metadata.size > MAX_FILE_BYTES) unsafe();
+      const value = parse(await handle.readFile('utf8'));
+      if (value === null) unsafe(); // Only ENOENT means absent.
+      return value;
+    } catch (error) {
+      if (error instanceof OwnerAlphaError) throw error;
+      return unsafe();
+    } finally {
+      await handle.close();
+    }
   }
-  try {
-    const metadata = await handle.stat();
-    if (!metadata.isFile() || metadata.nlink !== 1 || metadata.uid !== uid || (metadata.mode & 0o077) !== 0
-      || metadata.size > MAX_FILE_BYTES) unsafe();
-    const value = parse(await handle.readFile('utf8'));
-    if (value === null) unsafe(); // Only ENOENT means absent.
-    return value;
-  } catch (error) {
-    if (error instanceof OwnerAlphaError) throw error;
-    return unsafe();
-  } finally {
-    await handle.close();
-  }
+  return unsafe();
 }
 
 export async function writePrivate(file, value, { durable = false } = {}) {

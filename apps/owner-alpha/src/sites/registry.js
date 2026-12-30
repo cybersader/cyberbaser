@@ -205,17 +205,25 @@ export function slugFromWorkspaceRoot(root) {
   return match[1];
 }
 
-async function readRegistryFile(file) {
-  let handle;
-  try { handle = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK); }
-  catch (error) { if (error.code === 'ENOENT') return null; throw error; }
-  try {
-    const info = await handle.stat();
-    if (!info.isFile() || info.nlink !== 1 || (info.mode & 0o077) !== 0 || info.size > MAX_REGISTRY_BYTES
-      || (typeof process.getuid === 'function' && info.uid !== process.getuid())) refuse('unsafe-site-registry');
-    const text = await handle.readFile('utf8');
-    return validateRegistry(JSON.parse(text));
-  } finally { await handle.close(); }
+const READ_SWAP_ATTEMPTS = 20;
+
+async function readRegistryFile(file, attempts = READ_SWAP_ATTEMPTS) {
+  for (let attempt = 0; attempt < attempts; attempt += 1) {
+    let handle;
+    try { handle = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK); }
+    catch (error) { if (error.code === 'ENOENT') return null; throw error; }
+    try {
+      const info = await handle.stat();
+      // No name left: a writer replaced the registry between open and stat.
+      // Read the new file; every other surprise still refuses.
+      if (info.nlink === 0 && attempt + 1 < attempts) continue;
+      if (!info.isFile() || info.nlink !== 1 || (info.mode & 0o077) !== 0 || info.size > MAX_REGISTRY_BYTES
+        || (typeof process.getuid === 'function' && info.uid !== process.getuid())) refuse('unsafe-site-registry');
+      const text = await handle.readFile('utf8');
+      return validateRegistry(JSON.parse(text));
+    } finally { await handle.close(); }
+  }
+  refuse('unsafe-site-registry');
 }
 
 async function writeRegistryFile(file, registry, { createOnly = false } = {}) {
