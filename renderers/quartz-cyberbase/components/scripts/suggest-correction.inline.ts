@@ -48,6 +48,7 @@ document.addEventListener("nav", async () => {
     let busy = false
     let destroyed = false
     let validChange = false
+    let fallbackRetry: { fingerprint: string; idempotencyKey: string } | null = null
     const refresh = () => {
       try {
         validChange = editor.change() !== null
@@ -110,13 +111,14 @@ document.addEventListener("nav", async () => {
       }
       const fingerprint = intentFingerprint(input)
       const storageKey = `cyberbaser:suggest-correction:v1:${bindingDigest}:${pageId}`
-      const idempotencyKey = retryIdempotencyKey(fingerprint, readRetryState(storageKey), crypto.getRandomValues(new Uint8Array(32)))
+      const idempotencyKey = retryIdempotencyKey(fingerprint, readRetryState(storageKey) ?? fallbackRetry, crypto.getRandomValues(new Uint8Array(32)))
       let intent
       try { intent = buildCorrectionIntent({ ...input, idempotencyKey }) } catch (error) {
         setStatus(form, error instanceof Error ? error.message : "Please check this edit.", "error")
         challenge?.reset()
         return
       }
+      fallbackRetry = { fingerprint, idempotencyKey }
       writeRetryState(storageKey, fingerprint, idempotencyKey)
       busy = true
       editor.busy(true)
@@ -127,12 +129,13 @@ document.addEventListener("nav", async () => {
         const result = await submitCorrectionIntent(form.dataset.action ?? "", intent, fetch, challengeToken)
         if (destroyed) return
         if (result.accepted) {
+          fallbackRetry = null
           clearRetryState(storageKey)
           challenge?.reset()
           editor.finish(result.message)
         } else setStatus(form, result.message, "error")
       } catch {
-        if (!destroyed) setStatus(form, "The edit could not be submitted. Retry to send the same request safely.", "error")
+        if (!destroyed) setStatus(form, "Your suggestion was not confirmed. Your draft is still here, and you can send it again.", "error")
       } finally {
         busy = false
         if (!destroyed) {

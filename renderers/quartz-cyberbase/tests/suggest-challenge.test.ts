@@ -219,7 +219,16 @@ function harness(challenged = false, withForm = true, provider?: string, blockTa
   let resets = 0
   let removals = 0
   let renders = 0
-  let response: () => Promise<Response> = async () => new Response(JSON.stringify({ receipt: { state: "pending-review", queueId: "Q-inline" } }), {
+  const receiptPayload = (queueId: string) => JSON.stringify({
+    receipt: {
+      queueId,
+      state: "pending-review",
+      proposalDigest: "sha-256=:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=:",
+      receivedAt: "2026-09-30T12:00:00Z",
+      expiresAt: "2026-10-14T12:00:00Z",
+    },
+  })
+  let response: () => Promise<Response> = async () => new Response(receiptPayload("Q-inline"), {
     status: 202, headers: { "content-type": "application/json" },
   })
   const calls: RequestInit[] = []
@@ -499,7 +508,15 @@ assert.equal(new Headers(protectedForm.calls[2].headers).get("Cyberbaser-Challen
 assert.equal(String(protectedForm.calls[2].body).includes("test-single-use-token"), false)
 assert.equal(JSON.parse(String(protectedForm.calls[2].body)).rationale, "Fix the colour.")
 assert.deepEqual(JSON.parse(String(protectedForm.calls[2].body)).evidence, ["https://reference.example/"])
-resolveResponse(new Response(JSON.stringify({ receipt: { queueId: "Q-safe" } }), { status: 202, headers: { "content-type": "application/json" } }))
+resolveResponse(new Response(JSON.stringify({
+  receipt: {
+    queueId: "Q-safe",
+    state: "pending-review",
+    proposalDigest: "sha-256=:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=:",
+    receivedAt: "2026-09-30T12:00:00Z",
+    expiresAt: "2026-10-14T12:00:00Z",
+  },
+}), { status: 202, headers: { "content-type": "application/json" } }))
 await pending
 assert.equal(protectedForm.removals, 1)
 assert.equal(protectedForm.resets, 5)

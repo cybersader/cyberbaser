@@ -29,7 +29,15 @@ const server = http.createServer(async (req, res) => {
   if (req.url === "/v2/suggestions") {
     let raw = ""; for await (const chunk of req) raw += chunk
     body = JSON.parse(raw)
-    res.writeHead(202, { "content-type": "application/json" }); res.end(JSON.stringify({ receipt: { queueId: "Q-built-page" } })); return
+    res.writeHead(202, { "content-type": "application/json" }); res.end(JSON.stringify({
+      receipt: {
+        queueId: "Q-built-page",
+        state: "pending-review",
+        proposalDigest: "sha-256=:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=:",
+        receivedAt: "2026-09-30T12:00:00Z",
+        expiresAt: "2026-10-14T12:00:00Z",
+      },
+    })); return
   }
   const pathname = decodeURIComponent(new URL(req.url, "http://localhost").pathname).replace(/^\/cyberbase(?=\/)/u, "")
   let file = path.resolve(output, `.${pathname}`)

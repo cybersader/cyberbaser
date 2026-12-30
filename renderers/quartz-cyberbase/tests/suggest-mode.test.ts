@@ -89,7 +89,15 @@ assert.doesNotThrow(() => validateSuggestionIntent(intent))
 let call: RequestInit | undefined
 const receipt = await submitSuggestionIntent("https://intake.example/v2/suggestions", intent, (async (_url, init) => {
   call = init
-  return new Response(JSON.stringify({ receipt: { queueId: "Q-v2" } }), { status: 202, headers: { "content-type": "application/json" } })
+  return new Response(JSON.stringify({
+    receipt: {
+      queueId: "Q-v2",
+      state: "pending-review",
+      proposalDigest: "sha-256=:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=:",
+      receivedAt: "2026-09-30T12:00:00Z",
+      expiresAt: "2026-10-14T12:00:00Z",
+    },
+  }), { status: 202, headers: { "content-type": "application/json" } })
 }) as typeof fetch, "challenge-token")
 assert.equal(receipt.accepted, true); assert.match(receipt.message, /Receipt Q-v2/)
 assert.deepEqual(JSON.parse(call!.body as string), intent)
