@@ -28,6 +28,337 @@ index f3adfe2..c1f64d5 100644
    let processedFiles = filterContent(
      ctx,
      Array.from(contentMap.values())
+diff --git a/quartz/components/scripts/mermaid.inline.ts b/quartz/components/scripts/mermaid.inline.ts
+index 19ef24d..6f0f94f 100644
+--- a/quartz/components/scripts/mermaid.inline.ts
++++ b/quartz/components/scripts/mermaid.inline.ts
+@@ -165,7 +165,7 @@ document.addEventListener("nav", async () => {
+       node.removeAttribute("data-processed")
+       const oldText = textMapping.get(node)
+       if (oldText) {
+-        node.innerHTML = oldText
++        node.textContent = oldText
+       }
+     }
+ 
+diff --git a/quartz/components/scripts/search.inline.ts b/quartz/components/scripts/search.inline.ts
+index 6a84a50..bc8913a 100644
+--- a/quartz/components/scripts/search.inline.ts
++++ b/quartz/components/scripts/search.inline.ts
+@@ -12,6 +12,19 @@ interface Item {
+   [key: string]: any
+ }
+ 
++interface DisplayTag {
++  value: string
++  matched: boolean
++}
++
++interface DisplayItem {
++  id: number
++  slug: FullSlug
++  title: DocumentFragment
++  content: DocumentFragment
++  tags: DisplayTag[]
++}
++
+ // Can be expanded with things like "term" in the future
+ type SearchType = "basic" | "tags"
+ let searchType: SearchType = "basic"
+@@ -63,12 +76,66 @@ const tokenizeTerm = (term: string) => {
+   return tokens.sort((a, b) => b.length - a.length) // always highlight longest terms first
+ }
+ 
+-function highlight(searchTerm: string, text: string, trim?: boolean) {
++const escapeRegExp = (str: string) => str.replace(/[.*+?^$()|[\]\\{}]/g, "\\$&")
++
++// Exact single-pass inverse of quartz/util/escape.ts escapeHTML for excerpts
++// stored in contentIndex.json by Description. Never called on raw titles/tags.
++const unescapeHtmlEntities = (str: string) =>
++  str.replace(/&(?:amp|lt|gt|quot|#039);/g, (entity) => {
++    switch (entity) {
++      case "&amp;":
++        return "&"
++      case "&lt;":
++        return "<"
++      case "&gt;":
++        return ">"
++      case "&quot;":
++        return '"'
++      case "&#039;":
++        return "'"
++      default:
++        return entity
++    }
++  })
++
++function createHighlightSpan(text: string): HTMLSpanElement {
++  const span = document.createElement("span")
++  span.className = "highlight"
++  span.textContent = text
++  return span
++}
++
++function appendHighlightedToken(target: DocumentFragment, tok: string, tokenizedTerms: string[]) {
++  for (const searchTok of tokenizedTerms) {
++    if (searchTok && tok.toLowerCase().includes(searchTok.toLowerCase())) {
++      const regex = new RegExp(escapeRegExp(searchTok), "gi")
++      let lastIndex = 0
++      let match: RegExpExecArray | null
++      while ((match = regex.exec(tok)) !== null) {
++        if (match[0].length === 0) break
++        if (match.index > lastIndex) {
++          target.appendChild(document.createTextNode(tok.slice(lastIndex, match.index)))
++        }
++        target.appendChild(createHighlightSpan(match[0]))
++        lastIndex = match.index + match[0].length
++      }
++      if (lastIndex < tok.length) {
++        target.appendChild(document.createTextNode(tok.slice(lastIndex)))
++      }
++      return
++    }
++  }
++  target.appendChild(document.createTextNode(tok))
++}
++
++function highlight(searchTerm: string, text: string, trim?: boolean): DocumentFragment {
++  const fragment = document.createDocumentFragment()
+   const tokenizedTerms = tokenizeTerm(searchTerm)
+   let tokenizedText = text.split(/\s+/).filter((t) => t !== "")
++  const originalLen = tokenizedText.length
+ 
+   let startIndex = 0
+-  let endIndex = tokenizedText.length - 1
++  let endIndex = originalLen - 1
+   if (trim) {
+     const includesCheck = (tok: string) =>
+       tokenizedTerms.some((term) => tok.toLowerCase().startsWith(term.toLowerCase()))
+@@ -90,40 +157,36 @@ function highlight(searchTerm: string, text: string, trim?: boolean) {
+     tokenizedText = tokenizedText.slice(startIndex, endIndex)
+   }
+ 
+-  const slice = tokenizedText
+-    .map((tok) => {
+-      // see if this tok is prefixed by any search terms
+-      for (const searchTok of tokenizedTerms) {
+-        if (tok.toLowerCase().includes(searchTok.toLowerCase())) {
+-          const regex = new RegExp(searchTok.toLowerCase(), "gi")
+-          return tok.replace(regex, `<span class="highlight">$&</span>`)
+-        }
+-      }
+-      return tok
+-    })
+-    .join(" ")
++  if (startIndex !== 0) {
++    fragment.appendChild(document.createTextNode("..."))
++  }
++  tokenizedText.forEach((tok, idx) => {
++    if (idx > 0) fragment.appendChild(document.createTextNode(" "))
++    appendHighlightedToken(fragment, tok, tokenizedTerms)
++  })
++  if (trim && originalLen > 0 && endIndex < originalLen - 1) {
++    fragment.appendChild(document.createTextNode("..."))
++  }
++
++  return fragment
++}
+ 
+-  return `${startIndex === 0 ? "" : "..."}${slice}${
+-    endIndex === tokenizedText.length - 1 ? "" : "..."
+-  }`
++function plainTextFragment(text: string): DocumentFragment {
++  const fragment = document.createDocumentFragment()
++  fragment.appendChild(document.createTextNode(text))
++  return fragment
+ }
+ 
+ function highlightHTML(searchTerm: string, el: HTMLElement) {
+-  const p = new DOMParser()
+   const tokenizedTerms = tokenizeTerm(searchTerm)
+-  const html = p.parseFromString(el.innerHTML, "text/html")
+-
+-  const createHighlightSpan = (text: string) => {
+-    const span = document.createElement("span")
+-    span.className = "highlight"
+-    span.textContent = text
+-    return span
+-  }
++  const clone = el.cloneNode(true) as HTMLElement
++  clone.querySelectorAll("script").forEach((s) => s.remove())
+ 
+   const highlightTextNodes = (node: Node, term: string) => {
++    if (!term) return
+     if (node.nodeType === Node.TEXT_NODE) {
+       const nodeText = node.nodeValue ?? ""
+-      const regex = new RegExp(term.toLowerCase(), "gi")
++      const regex = new RegExp(escapeRegExp(term), "gi")
+       const matches = nodeText.match(regex)
+       if (!matches || matches.length === 0) return
+       const spanContainer = document.createElement("span")
+@@ -137,16 +200,18 @@ function highlightHTML(searchTerm: string, el: HTMLElement) {
+       spanContainer.appendChild(document.createTextNode(nodeText.slice(lastIndex)))
+       node.parentNode?.replaceChild(spanContainer, node)
+     } else if (node.nodeType === Node.ELEMENT_NODE) {
++      const tag = (node as HTMLElement).tagName
++      if (tag === "SCRIPT" || tag === "STYLE") return
+       if ((node as HTMLElement).classList.contains("highlight")) return
+       Array.from(node.childNodes).forEach((child) => highlightTextNodes(child, term))
+     }
+   }
+ 
+   for (const term of tokenizedTerms) {
+-    highlightTextNodes(html.body, term)
++    highlightTextNodes(clone, term)
+   }
+ 
+-  return html.body
++  return clone
+ }
+ 
+ async function setupSearch(searchElement: Element, currentSlug: FullSlug, data: ContentIndex) {
+@@ -269,30 +334,29 @@ async function setupSearch(searchElement: Element, currentSlug: FullSlug, data:
+     }
+   }
+ 
+-  const formatForDisplay = (term: string, id: number) => {
++  const formatForDisplay = (term: string, id: number): DisplayItem => {
+     const slug = idDataMap[id]
++    const rawTitle = data[slug].title ?? ""
++    const rawContent = unescapeHtmlEntities(data[slug].content ?? "")
+     return {
+       id,
+       slug,
+-      title: searchType === "tags" ? data[slug].title : highlight(term, data[slug].title ?? ""),
+-      content: highlight(term, data[slug].content ?? "", true),
+-      tags: highlightTags(term.substring(1), data[slug].tags),
++      title: searchType === "tags" ? plainTextFragment(rawTitle) : highlight(term, rawTitle),
++      content: highlight(term, rawContent, true),
++      tags: highlightTags(term, data[slug].tags),
+     }
+   }
+ 
+-  function highlightTags(term: string, tags: string[]) {
++  function highlightTags(term: string, tags: string[]): DisplayTag[] {
+     if (!tags || searchType !== "tags") {
+       return []
+     }
+ 
+     return tags
+-      .map((tag) => {
+-        if (tag.toLowerCase().includes(term.toLowerCase())) {
+-          return `<li><p class="match-tag">#${tag}</p></li>`
+-        } else {
+-          return `<li><p>#${tag}</p></li>`
+-        }
+-      })
++      .map((tag) => ({
++        value: tag,
++        matched: tag.toLowerCase().includes(term.toLowerCase()),
++      }))
+       .slice(0, numTagResults)
+   }
+ 
+@@ -300,17 +364,35 @@ async function setupSearch(searchElement: Element, currentSlug: FullSlug, data:
+     return new URL(resolveRelative(currentSlug, slug), location.toString())
+   }
+ 
+-  const resultToHTML = ({ slug, title, content, tags }: Item) => {
+-    const htmlTags = tags.length > 0 ? `<ul class="tags">${tags.join("")}</ul>` : ``
++  const resultToHTML = ({ slug, title, content, tags }: DisplayItem) => {
+     const itemTile = document.createElement("a")
+     itemTile.classList.add("result-card")
+     itemTile.id = slug
+     itemTile.href = resolveUrl(slug).toString()
+-    itemTile.innerHTML = `
+-      <h3 class="card-title">${title}</h3>
+-      ${htmlTags}
+-      <p class="card-description">${content}</p>
+-    `
++
++    const titleEl = document.createElement("h3")
++    titleEl.className = "card-title"
++    titleEl.appendChild(title)
++    itemTile.appendChild(titleEl)
++
++    if (tags.length > 0) {
++      const ul = document.createElement("ul")
++      ul.className = "tags"
++      for (const tag of tags) {
++        const li = document.createElement("li")
++        const p = document.createElement("p")
++        if (tag.matched) p.className = "match-tag"
++        p.textContent = `#${tag.value}`
++        li.appendChild(p)
++        ul.appendChild(li)
++      }
++      itemTile.appendChild(ul)
++    }
++
++    const descEl = document.createElement("p")
++    descEl.className = "card-description"
++    descEl.appendChild(content)
++    itemTile.appendChild(descEl)
+     itemTile.addEventListener("click", (event) => {
+       if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
+       hideSearch()
+@@ -335,13 +417,17 @@ async function setupSearch(searchElement: Element, currentSlug: FullSlug, data:
+     return itemTile
+   }
+ 
+-  async function displayResults(finalResults: Item[]) {
++  async function displayResults(finalResults: DisplayItem[]) {
+     removeAllChildren(results)
+     if (finalResults.length === 0) {
+-      results.innerHTML = `<a class="result-card no-match">
+-          <h3>No results.</h3>
+-          <p>Try another search term?</p>
+-      </a>`
++      const emptyCard = document.createElement("a")
++      emptyCard.className = "result-card no-match"
++      const h3 = document.createElement("h3")
++      h3.textContent = "No results."
++      const desc = document.createElement("p")
++      desc.textContent = "Try another search term?"
++      emptyCard.append(h3, desc)
++      results.append(emptyCard)
+     } else {
+       results.append(...finalResults.map(resultToHTML))
+     }
+@@ -392,7 +478,7 @@ async function setupSearch(searchElement: Element, currentSlug: FullSlug, data:
+ 
+     // scroll to longest
+     const highlights = [...preview.getElementsByClassName("highlight")].sort(
+-      (a, b) => b.innerHTML.length - a.innerHTML.length,
++      (a, b) => (b.textContent?.length ?? 0) - (a.textContent?.length ?? 0),
+     )
+     highlights[0]?.scrollIntoView({ block: "start" })
+   }
+diff --git a/quartz/plugins/emitters/aliases.ts b/quartz/plugins/emitters/aliases.ts
+index 9cb9bd5..7d5bb8e 100644
+--- a/quartz/plugins/emitters/aliases.ts
++++ b/quartz/plugins/emitters/aliases.ts
+@@ -1,4 +1,5 @@
+ import { FullSlug, isRelativeURL, resolveRelative, simplifySlug } from "../../util/path"
++import { escapeHTML } from "../../util/escape"
+ import { QuartzEmitterPlugin } from "../types"
+ import { write } from "./helpers"
+ import { BuildCtx } from "../../util/ctx"
+@@ -22,11 +23,11 @@ async function* processFile(ctx: BuildCtx, file: VFile) {
+         <!DOCTYPE html>
+         <html lang="en-us">
+         <head>
+-        <title>${ogSlug}</title>
+-        <link rel="canonical" href="${redirUrl}">
++        <title>${escapeHTML(ogSlug)}</title>
++        <link rel="canonical" href="${escapeHTML(redirUrl)}">
+         <meta name="robots" content="noindex">
+         <meta charset="utf-8">
+-        <meta http-equiv="refresh" content="0; url=${redirUrl}">
++        <meta http-equiv="refresh" content="0; url=${escapeHTML(redirUrl)}">
+         </head>
+         </html>
+         `,
 diff --git a/quartz/plugins/emitters/assets.ts b/quartz/plugins/emitters/assets.ts
 index d0da66a..43f8ed0 100644
 --- a/quartz/plugins/emitters/assets.ts

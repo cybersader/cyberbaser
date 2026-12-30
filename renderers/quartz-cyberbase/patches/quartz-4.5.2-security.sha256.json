@@ -1,25 +1,37 @@
 {
   "quartzCommit": "4923affa7722dfc751f1074348e6dad214fe0c08",
   "files": {
+    "quartz/build.ts": {
+      "pristine": "9de81eea106f666ace218162c91b75bb1ab3529bd06d9c337351c44f06920a32",
+      "patched": "3303e72e0dac795ee60205c5e634dcd7f538fa3b3edaf76811c9fa017771f212"
+    },
+    "quartz/components/scripts/mermaid.inline.ts": {
+      "pristine": "847d627ec315783bab81ffce2f9a544b8bb0f8849de35dc35c830c949319c403",
+      "patched": "ef825eddc71bc1f933b2eeca03bf3af0577790b431216ca6a4a46d180274d7a2"
+    },
+    "quartz/components/scripts/search.inline.ts": {
+      "pristine": "12a4106a98c62387726172325deb6ade862a24644ca16233b2da30c7cd6b3e88",
+      "patched": "419f67ffcb53353ec7e169fb9aaf97a3287cfa666818954b5e20af9e35895e77"
+    },
+    "quartz/plugins/emitters/aliases.ts": {
+      "pristine": "ecc7f50a1002968eedd40cd945df26c769788d97d77b36b5916ff28ec89b8a5a",
+      "patched": "c15e20f636d4df19022b2b74afbb0949e383b8f3327d63e6503e1f8fd184aabc"
+    },
+    "quartz/plugins/emitters/assets.ts": {
+      "pristine": "8cf627506704125d7f71cfd9bff76e15e68abc2173724141bd091edd4d6dfe5b",
+      "patched": "1c44e0bbbc549fe9ff33f17401413943456a0a030dd4bda98936fcab3c9c3f6b"
+    },
     "quartz/plugins/emitters/contentIndex.tsx": {
       "pristine": "60d0d5644866537c6e8280d7df10bcca0043caf3f71367a07faf25ef8c062082",
       "patched": "5b136413957f5c4a28c394c1130fcb567b9ce60e9efa20d39392827ca608b0ec"
-    },
-    "quartz/util/fileTrie.ts": {
-      "pristine": "ec5e1f3816ec56bc1978ad9b0380d3bc437940d3bf963d2b22aed2693cff3d2c",
-      "patched": "9fc575883450bf76da0570544c23e42e45fc34a6aa0397e0f2d38c60071a1fde"
     },
     "quartz/util/ctx.ts": {
       "pristine": "d7473d00d0b62cf852f3bc5afa8699b86f8ee19bb5115cc9260887b58ff653fe",
       "patched": "22ed8eb2a500f2055380db9bea4a116fcc3bcf986ea65a7b5a7232ac8ae4d27a"
     },
-    "quartz/build.ts": {
-      "pristine": "9de81eea106f666ace218162c91b75bb1ab3529bd06d9c337351c44f06920a32",
-      "patched": "3303e72e0dac795ee60205c5e634dcd7f538fa3b3edaf76811c9fa017771f212"
-    },
-    "quartz/plugins/emitters/assets.ts": {
-      "pristine": "8cf627506704125d7f71cfd9bff76e15e68abc2173724141bd091edd4d6dfe5b",
-      "patched": "1c44e0bbbc549fe9ff33f17401413943456a0a030dd4bda98936fcab3c9c3f6b"
+    "quartz/util/fileTrie.ts": {
+      "pristine": "ec5e1f3816ec56bc1978ad9b0380d3bc437940d3bf963d2b22aed2693cff3d2c",
+      "patched": "9fc575883450bf76da0570544c23e42e45fc34a6aa0397e0f2d38c60071a1fde"
     }
   }
 }
