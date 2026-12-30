@@ -19,6 +19,8 @@ bun "$HERE/suggest-history.test.ts"
 bun "$HERE/suggest-source-editor.test.ts"
 bun "$HERE/suggest-viewport.test.ts"
 bun "$HERE/provenance-contract.test.ts"
+bun "$HERE/private-paths.test.ts"
+bun "$HERE/obsidian-comments.test.ts"
 for provider_test in "$HERE"/*-provider.test.ts; do
   bun "$provider_test"
 done

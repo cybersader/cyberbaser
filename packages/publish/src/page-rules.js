@@ -209,9 +209,9 @@ export function classifyPage(path, text, resolved) {
       return { published: false, rule: RULES.MISSING_SLUG, reason: 'published out of a non-allowlisted folder without a slug', slug: null,
         error: { code: RULES.MISSING_SLUG, message: `\`cb-publish: true\` outside the allowlist requires an explicit \`slug:\`; the generated URL would name the folder "${dirOf(p) || '/'}"` } };
     }
-    return { published: true, rule: RULES.PUBLISH_FLAG, slug };
+    return { published: true, rule: RULES.PUBLISH_FLAG, slug, inAllow };
   }
-  if (inAllow) return { published: true, rule: RULES.ALLOWLIST, slug };
+  if (inAllow) return { published: true, rule: RULES.ALLOWLIST, slug, inAllow: true };
   return { published: false, rule: RULES.DEFAULT_DENY, reason: 'no allowlist match and no `publish: true`', slug: null };
 }
 

@@ -6,6 +6,8 @@ import { LegacyRedirects } from "./quartz/cyberbase/LegacyRedirects"
 import { VaultAppearance } from "./quartz/cyberbase/VaultAppearance"
 import { TocPlainText } from "./quartz/cyberbase/TocPlainText"
 import { FrontmatterSlug } from "./quartz/cyberbase/FrontmatterSlug"
+import { ObsidianComments } from "./quartz/cyberbase/ObsidianComments"
+import { PrivatePaths } from "./quartz/cyberbase/PrivatePaths"
 import { GitDates } from "./quartz/cyberbase/GitDates"
 import { siteBasePath } from "./quartz/cyberbase/siteBase"
 import { loadSiteConfig } from "./quartz/cyberbase/siteConfigFile"
@@ -40,7 +42,7 @@ const config: QuartzConfig = {
     baseUrl: SITE.baseUrl,
     // Backstop only. Globs are case-sensitive in Quartz, and the projection
     // lowercases paths, so both cases are listed where it matters.
-    ignorePatterns: [".obsidian", ".git", "templates", "Templates"],
+    ignorePatterns: [".obsidian", ".git", ".cyberbaser", "templates", "Templates"],
     defaultDateType: "modified",
     // Theme: "slate + emerald". Family resemblance to the cyberbaser docs site
     // (silver + emerald) without sharing any code with it — different renderer.
@@ -109,7 +111,9 @@ const config: QuartzConfig = {
         },
         keepBackground: false,
       }),
-      Plugin.ObsidianFlavoredMarkdown({ enableInHtmlEmbed: false }),
+      ObsidianComments(),
+      Plugin.ObsidianFlavoredMarkdown({ comments: false, enableInHtmlEmbed: false }),
+      PrivatePaths(),
       Plugin.GitHubFlavoredMarkdown(),
       Plugin.TableOfContents(),
       // Headings with inline icons: TOC shows visible text and links to the real ids.

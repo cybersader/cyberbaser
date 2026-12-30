@@ -54,6 +54,18 @@ test('rule 2: publish:true outside the allowlist with an explicit slug publishes
   expect(report.slugs['journal/one-shareable-entry.md']).toBe('notes/one-shareable-entry');
 });
 
+test('private paths: the vault README keeps its source links, but its images from other folders stay hidden', () => {
+  const { report } = run(vault({
+    'README.md': fm({ 'cb-publish': true, slug: 'index' }, '![[journal/photo.png]]\n'),
+    'journal/README.md': fm({ 'cb-publish': true, slug: 'about' }),
+    'Client list.md': fm({ 'cb-publish': true, slug: 'clients' }),
+    'journal/photo.png': null,
+  }));
+  expect(report.published.pages).toContain('README.md');
+  expect(report.privatePaths.pages).toEqual(['Client list.md', 'journal/README.md']);
+  expect(report.privatePaths.assets).toEqual(['journal/photo.png']);
+});
+
 test('rule 2: publish:true outside the allowlist without a slug is an error and does not publish', () => {
   const files = vault({ 'journal/leaky.md': fm({ 'cb-publish': true, title: 'Leaky' }) });
   const { published, errors, report } = run(files);
