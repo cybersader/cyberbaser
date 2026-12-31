@@ -52,7 +52,7 @@ export function makeRunner(repository, environment) {
     GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', GIT_ATTR_NOSYSTEM: '1',
     GIT_TERMINAL_PROMPT: '0', GIT_NO_REPLACE_OBJECTS: '1', GIT_NO_LAZY_FETCH: '1',
   });
-  return async function run(args, { encoding = 'buffer', objects, input, credential = null } = {}) {
+  return async function run(args, { encoding = 'buffer', objects, input, credential = null, timeoutMs = null } = {}) {
     const transport = args[0] === 'ls-remote' || args[0] === 'push' || args[0] === 'fetch';
     // A ForgeAccess credential reaches only this one transport child, through
     // its environment, never its arguments; the inline helper answers "get" only.
@@ -65,6 +65,7 @@ export function makeRunner(repository, environment) {
       ...(transport && helper ? ['-c', `credential.helper=${helper}`] : []), ...args,
     ], {
       cwd: repository, encoding, maxBuffer: 64 * 1024 * 1024, env: childEnv,
+      ...(timeoutMs === null ? {} : { timeout: timeoutMs }),
     });
     invocation.child.stdin.on('error', () => {}); // report the Git failure, not an EPIPE
     invocation.child.stdin.end(input);

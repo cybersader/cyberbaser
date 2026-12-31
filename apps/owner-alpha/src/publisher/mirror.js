@@ -131,7 +131,7 @@ export async function createMirror({ directory, uid = process.getuid(), forgeAcc
       }
       if (wantBranch !== null) {
         await run(['fetch', '--quiet', '--no-tags', '--no-write-fetch-head', '--', bound.remoteUrl,
-          `+refs/heads/${wantBranch}:refs/heads/${wantBranch}`], { credential: bound });
+          `+refs/heads/${wantBranch}:refs/heads/${wantBranch}`], { credential: bound, timeoutMs: 90_000 });
         const head = await branchHead(wantBranch);
         if (head === null) throw new OwnerAlphaError('publication-evidence-missing', 'the configured branch has no commit');
         const current = await currentBranch();
@@ -140,11 +140,11 @@ export async function createMirror({ directory, uid = process.getuid(), forgeAcc
         }
         return { repository: bound.repository, remoteUrl: bound.remoteUrl, branch: wantBranch, head };
       }
-      const listed = await run(['ls-remote', '--symref', '--', bound.remoteUrl, 'HEAD'], { encoding: 'utf8', credential: bound });
+      const listed = await run(['ls-remote', '--symref', '--', bound.remoteUrl, 'HEAD'], { encoding: 'utf8', credential: bound, timeoutMs: 15_000 });
       const match = /^ref: refs\/heads\/(\S+)\tHEAD$/mu.exec(listed);
       const branch = match && validBranch(match[1]) ? match[1] : null;
       await run(['fetch', '--quiet', '--no-tags', '--prune', '--no-write-fetch-head', '--', bound.remoteUrl,
-        '+refs/heads/*:refs/heads/*'], { credential: bound });
+        '+refs/heads/*:refs/heads/*'], { credential: bound, timeoutMs: 90_000 });
       if (branch !== null && await branchHead(branch) !== null) await run(['symbolic-ref', 'HEAD', `refs/heads/${branch}`]);
       const chosen = await currentBranch();
       const head = chosen === null ? null : await branchHead(chosen);
