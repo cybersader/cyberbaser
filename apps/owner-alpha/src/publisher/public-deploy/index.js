@@ -165,7 +165,7 @@ export function createFetchHttp({ timeoutMs = 60_000, maxBytes = MAX_LIVE_BYTES,
  * for the leak check, plus publicEdit: { editorOrigin, site } when this site's
  * pages link to its public editor. http, sleep and now are injectable (tests use fakes only).
  */
-export async function createPublicDeploy({ directory, providerName, providers = PUBLIC_DEPLOY_PROVIDERS, policy = {}, http = createFetchHttp(),
+export async function createPublicDeploy({ directory, providerName, providers = PUBLIC_DEPLOY_PROVIDERS, policy = {}, expectedBaseUrl = null, http = createFetchHttp(),
   sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)), now = Date.now, uid = typeof process.getuid === 'function' ? process.getuid() : null,
   liveAttempts = 5, liveDelayMs = 6_000 }) {
   const provider = providers.get(providerName);
@@ -381,7 +381,9 @@ export async function createPublicDeploy({ directory, providerName, providers = 
     async saveCredential({ token, target, publicBaseUrl }) {
       return exclusive(async () => {
         const saved = { token: provider.validateToken(token), target: provider.validateTarget(target), publicBaseUrl };
-        if (!validPublicBaseUrl(publicBaseUrl)) fail('public-deploy-address-mismatch', 'the public address must be one https:// address ending in /');
+        if (!validPublicBaseUrl(publicBaseUrl) || (expectedBaseUrl !== null && publicBaseUrl !== expectedBaseUrl)) {
+          fail('public-deploy-address-mismatch', 'the public address must match this site\'s configured address');
+        }
         await client(saved).verify();
         const previous = await credential().catch(() => null);
         await writePrivate(credentialFile, { v: 1, provider: provider.name, ...saved, savedAt: now() });

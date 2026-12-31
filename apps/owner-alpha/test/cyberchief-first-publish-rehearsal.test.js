@@ -212,6 +212,7 @@ async function buildTwoSiteFixture({ publicBaseUrl = 'https://cyberchief.example
   const deployService = await createPublicDeploy({
     directory: path.join(root, 's2-deploy'),
     providerName: 'cloudflare-workers-assets',
+    expectedBaseUrl: publicBaseUrl,
     http: fakeCf.http,
     sleep: async () => {},
     liveDelayMs: 0,
@@ -480,7 +481,7 @@ test('Question 1: Site 1 admin connects Cloudflare, runs Check only and Publish 
   expect(afterClaim.ownerFingerprint).toBe(shortFingerprint(ownerState.head.ringId));
 }, 30_000);
 
-test('Faults: missing renderer-pin.json is masked as public-website-unavailable; publicBaseUrl mismatch passes Connect & Check only and fails on Publish', async () => {
+test('Fixed faults: missing renderer-pin.json passes through; publicBaseUrl mismatch is refused on Connect before saving', async () => {
   // Fault 1: missing renderer-pin.json
   const f1 = await buildTwoSiteFixture({ withRender: false });
   const admin1 = await f1.makeVault('vault:admin1');
@@ -495,21 +496,15 @@ test('Faults: missing renderer-pin.json is masked as public-website-unavailable;
   // Publisher throws renderer-pin-missing, which passes through to the plugin.
   await expectRejected(admin1.controller.server.confirmRedeploy(prep1, { dryRun: true }, { tap: true }), { reason: 'renderer-pin-missing' });
 
-  // Fault 2: publicBaseUrl mismatch vs config.live.baseUrl
+  // Fault 2: publicBaseUrl mismatch vs config.live.baseUrl is refused on Connect before saving.
   const f2 = await buildTwoSiteFixture({ publicBaseUrl: 'https://cyberchief.example/' });
   const admin2 = await f2.makeVault('vault:admin2');
   await f2.enrollSite1Admin(admin2);
-  // Connect accepts a different https://... URL than config.live.baseUrl without warning.
-  await admin2.controller.server.connectPublicWebsite('cyberchief', {
+  await expectRejected(admin2.controller.server.connectPublicWebsite('cyberchief', {
     provider: 'cloudflare-workers-assets',
     target: f2.fakeCf.target,
     publicBaseUrl: 'https://wrong-address.example/',
     token: f2.fakeCf.token,
-  }, { tap: true });
-  // Check only ALSO succeeds without checking config.live.baseUrl!
-  const prep2 = await admin2.controller.server.prepareRedeploy('cyberchief');
-  expect((await admin2.controller.server.confirmRedeploy(prep2, { dryRun: true }, { tap: true })).state).toBe('checked');
-  // Only Publish catches public-deploy-address-mismatch.
-  const prep2b = await admin2.controller.server.prepareRedeploy('cyberchief');
-  await expectRejected(admin2.controller.server.confirmRedeploy(prep2b, {}, { tap: true }), { reason: 'public-deploy-address-mismatch' });
+  }, { tap: true }), { reason: 'public-deploy-address-mismatch' });
+  expect(f2.fakeCf.calls).toEqual([]);
 }, 30_000);
