@@ -346,7 +346,19 @@ describe('setup pages', () => {
     expect(config.forgeAccess.clientId).toBe(finished.forgeApp.clientId);
 
     // Nothing secret on the node side, and no private key on either side.
-    const nodeText = (await Promise.all((await filesUnder(path.join(directory, 'state'))).map((file) => readFile(file, 'utf8')))).join('\n');
+    // Notes are being prepared in the background, so a save can rename its
+    // temporary file between listing and reading. List again when that happens.
+    const readState = async (attempts = 20) => {
+      try {
+        const files = await filesUnder(path.join(directory, 'state'));
+        return (await Promise.all(files.map((file) => readFile(file, 'utf8')))).join('\n');
+      } catch (error) {
+        if (error?.code === 'ENOENT' && attempts > 1) return readState(attempts - 1);
+        throw error;
+      }
+    };
+    const nodeText = await readState();
+    expect(nodeText).toContain('"step"');
     expect(nodeText).not.toMatch(/cbsCANARY|gh[ur]_CANARY/u);
     expect(nodeText).not.toMatch(PEM);
     for (const file of await filesUnder(path.join(directory, 'forge'))) expect(await readFile(file, 'utf8')).not.toMatch(PEM);
