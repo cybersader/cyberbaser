@@ -16,7 +16,7 @@
 // repository has none. Anything else is refused.
 import { randomBytes } from 'node:crypto';
 import { constants } from 'node:fs';
-import { chmod, copyFile, lstat, mkdir, mkdtemp, readdir } from 'node:fs/promises';
+import { chmod, copyFile, lstat, mkdir, mkdtemp, readdir, unlink } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { OwnerAlphaError, fail } from '../errors.js';
@@ -29,6 +29,7 @@ import { removeTree } from '../safe-remove.js';
 const OID = /^[0-9a-f]{40}$/u;
 const BRANCH = /^[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)*$/u;
 const ALLOWED_CONFIG = new Set(['core.repositoryformatversion', 'core.filemode', 'core.bare', 'cyberbaser.repository']);
+const STALE_TOP_LOCKS = new Set(['HEAD.lock', 'config.lock', 'packed-refs.lock']);
 const MIRROR_KEY = 'cyberbaser.repository';
 
 function unsafeMirror() {
@@ -279,6 +280,35 @@ export async function createMirror({ directory, uid = process.getuid(), forgeAcc
     }
   }
 
+  // After a power cut or SIGKILL during git fetch/update-ref, Git can leave
+  // .lock files in notes.git. Clear only regular, publisher-owned Git lock
+  // files at startup (when no mirror command is running). Symlinks and any
+  // other unexpected files are left untouched so prepare() still refuses them.
+  async function clearStaleLockFile(target) {
+    const info = await lstat(target).catch(() => null);
+    if (info === null || info.isSymbolicLink() || !info.isFile() || info.uid !== uid || info.nlink !== 1) return;
+    await unlink(target).catch((error) => { if (error?.code !== 'ENOENT') throw error; });
+  }
+  async function clearStaleRefLocks(rootDir, depth = 0) {
+    if (depth > 8) return;
+    const info = await lstat(rootDir).catch(() => null);
+    if (info === null || info.isSymbolicLink() || !info.isDirectory() || info.uid !== uid) return;
+    for (const name of await readdir(rootDir)) {
+      const target = path.join(rootDir, name);
+      if (name.endsWith('.lock')) await clearStaleLockFile(target);
+      else await clearStaleRefLocks(target, depth + 1);
+    }
+  }
+  async function clearStaleLocks() {
+    const entry = await lstat(directory).catch(() => null);
+    if (entry === null || entry.isSymbolicLink() || !entry.isDirectory() || entry.uid !== uid) return;
+    for (const name of await readdir(directory)) {
+      if (STALE_TOP_LOCKS.has(name)) await clearStaleLockFile(path.join(directory, name));
+    }
+    await clearStaleRefLocks(path.join(directory, 'refs', 'heads'));
+  }
+
+  await clearStaleLocks();
   await prepare();
   return Object.freeze({
     directory,
