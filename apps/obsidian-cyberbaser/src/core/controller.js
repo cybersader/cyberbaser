@@ -475,7 +475,7 @@ export function createController({ client, store, signingStore = null, ringStore
       const address = Array.isArray(receipt?.publicAdditions) ? receipt.publicAdditions.find((entry) => entry.path === file.path)?.address : null;
       return receipt?.state === 'signing'
         ? { kind: 'publishing', bundleId: receipt.bundleId, address,
-          text: 'Waiting for approval. Approve it on your signing device; it goes live after that.' }
+          text: 'Waiting for your approval. Approve it here or on your other paired device; it goes live after that.' }
         : { kind: 'proposed', bundleId: receipt?.bundleId, address, text: 'Sent for review. It waits for the owner.' };
     },
 
