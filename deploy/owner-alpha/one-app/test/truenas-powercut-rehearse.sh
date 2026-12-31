@@ -39,13 +39,13 @@ security=$(docker info --format '{{json .SecurityOptions}}')
 mode=all
 env_file=
 if [[ ${1:-} == --phase ]]; then
-  mode=${2:?missing phase name (build|setup|rounds12|rounds34|final)}
+  mode=${2:?missing phase name (build|setup|rounds12|rounds34|commitcuts|round5clock|final|offline)}
   env_file=${3:?missing env file path}
 fi
 
 keep_built_images=0
 keep_state_on_exit=0
-if [[ $mode == rounds12 || $mode == rounds34 || $mode == final ]]; then
+if [[ $mode == rounds12 || $mode == rounds34 || $mode == commitcuts || $mode == round5clock || $mode == final ]]; then
   # shellcheck disable=SC1090
   source "$env_file"
   [[ $scratch =~ ^/tmp/cb-rehearse\.[a-zA-Z0-9]{8}$ && -d $scratch ]]
@@ -225,7 +225,8 @@ if [[ $mode == all || $mode == setup || $mode == offline ]]; then
 # Build node-side durable-job helper (bundled outside image, mounted read-only into node).
 cat > "$scratch/node-job-src.mjs" <<EOF
 process.umask(0o007);
-import { readFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { loadOwnerAlphaConfig } from '$repo/apps/owner-alpha/src/config.js';
 import { loadDurableJob, transitionDurableJob } from '$repo/apps/owner-alpha/src/job-state.js';
@@ -282,6 +283,49 @@ if (cmd === 'stage-edit') {
     }
   }
   console.log(JSON.stringify({ ok: true, result }));
+} else if (cmd === 'stage-commit-cut') {
+  const cutPoint = process.argv[5];
+  const text = readFileSync(path.join(config.repository.checkout, note), 'utf8');
+  const prevLine = text.trim().split('\n').pop() || 'Synthetic initial content.';
+  const nextText = \`# Lab note\n\nSynthetic round \${marker} content.\n\`;
+  const gitDir = path.join(config.repository.checkout, '.git');
+  const save = createSaveHandler({
+    config,
+    projectRoot,
+    dependencies: {
+      async runPreApplyChecks() { return { ok: true, rendered: { witnesses: { old: prevLine, new: \`Synthetic round \${marker} content.\` } } }; },
+      async commitAppliedCandidate({ checkout, application, branch, commitMessagePrefix }) {
+        if (cutPoint === 'after-index-lock') {
+          writeFileSync(path.join(gitDir, 'index.lock'), '', { mode: 0o600 });
+        } else if (cutPoint === 'before-commit-written') {
+          execFileSync('git', ['-C', checkout, 'add', '--', application.sourcePath]);
+          writeFileSync(path.join(gitDir, 'HEAD.lock'), '', { mode: 0o600 });
+          writeFileSync(path.join(gitDir, 'refs', 'heads', \`\${branch}.lock\`), '', { mode: 0o600 });
+        } else if (cutPoint === 'after-commit-written') {
+          execFileSync('git', ['-C', checkout, 'add', '--', application.sourcePath]);
+          execFileSync('git', ['-C', checkout, 'commit', '--no-gpg-sign', '-qm', \`\${commitMessagePrefix} \${application.sourcePath}\`]);
+          writeFileSync(path.join(gitDir, 'HEAD.lock'), '', { mode: 0o600 });
+        } else {
+          throw new Error(\`unknown cutPoint: \${cutPoint}\`);
+        }
+        process.kill(process.pid, 'SIGKILL');
+      },
+    },
+  });
+  for (let attempt = 0; attempt < 60; attempt += 1) {
+    try {
+      const pending = save.startEdit({ jobId, renderer: { relativePath: note, slug: 'Garden/Note' }, editedText: nextText });
+      await pending.accepted;
+      await pending.completion;
+      break;
+    } catch (error) {
+      if (error?.code === 'lock-busy' && attempt + 1 < 60) {
+        await new Promise((r) => setTimeout(r, 250));
+        continue;
+      }
+      throw error;
+    }
+  }
 } else if (cmd === 'job-state') {
   const job = await loadDurableJob(context, jobId);
   console.log(JSON.stringify({ state: job.state, failure: job.failure ?? null }));
@@ -627,6 +671,14 @@ run_round() {
     done
     kill_all_sigkill
     wait "$push_pid" 2>/dev/null || true
+  elif [[ $mode == cut-after-index-lock || $mode == cut-before-commit-written || $mode == cut-after-commit-written ]]; then
+    pre_pushes=$(push_count)
+    cut_job="OA-powercut-r${num}"
+    local cut_kind=${mode#cut-}
+    # Run the real save pipeline inside node up to the exact commit cut point,
+    # where the helper creates the real Git .lock file(s) and terminates via SIGKILL.
+    docker exec --user 65532:65530 "$(cid node)" /opt/fixture-bun /fixture/node-job.mjs stage-commit-cut "$cut_job" "r${num}-${cut_kind}" "$cut_kind" >/dev/null 2>&1 || true
+    kill_all_sigkill
   elif [[ $mode == cut-during-state-write ]]; then
     # Start a real auth SQLite write and drop a stale Git HEAD.lock in notes.git, then SIGKILL!
     docker exec --user 65532:65529 "$(cid auth)" curl -sS --max-time 3 --unix-socket /run/cyberbaser-ingress/auth.sock http://auth.example.test/browser >/dev/null 2>&1 &
@@ -684,6 +736,32 @@ run_round() {
     remote_head=$(docker exec "$forge_name" git -C /tmp/forge/lab-owner/lab-notes.git rev-parse refs/heads/main)
     [[ $remote_head == "$cut_commit" ]] || { echo "Round $num remote head mismatch after cut recovery" >&2; exit 1; }
     printf '  cut-during-publish settled (initial_recovery=%s) with EXACTLY 1 push (commit=%s total_pushes=%d)\n' "$jstate" "${cut_commit:0:12}" "$post_pushes"
+  elif [[ $mode == cut-after-index-lock || $mode == cut-before-commit-written || $mode == cut-after-commit-written ]]; then
+    # Verify node cleared stale checkout .lock files and recovered `committing` -> `awaiting-approval`.
+    local settled=0 jjson="" jstate=""
+    for ((w=0;w<50;w++)); do
+      jjson=$(docker exec --user 65532:65530 "$(cid node)" cat "/opt/cyberbaser/.workspace/owner-alpha/store/jobs/$cut_job/state.json" 2>/dev/null || true)
+      jstate=$(jq -r '.state // empty' <<< "$jjson" 2>/dev/null || true)
+      if [[ $jstate == awaiting-approval || $jstate == manual-intervention || $jstate == failed ]]; then settled=1; break; fi
+      sleep 0.25
+    done
+    [[ $settled == 1 && $jstate == awaiting-approval ]] || { echo "Round $num ($mode) expected awaiting-approval, got: $jjson" >&2; exit 1; }
+    docker exec --user 65532:65530 "$(cid node)" bash -euc '
+      for f in index.lock HEAD.lock config.lock packed-refs.lock refs/heads/main.lock; do
+        test ! -e "/var/lib/cyberbaser-shared/notes/notes/.git/$f"
+      done'
+    [[ $(push_count) == "$pre_pushes" ]] || { echo "Round $num ($mode) pushed before owner approval!" >&2; exit 1; }
+    local recovered_commit
+    recovered_commit=$(docker exec --user 65532:65530 "$(cid node)" cat "/opt/cyberbaser/.workspace/owner-alpha/store/jobs/$cut_job/effects/committed.json" | jq -er '.result.commit')
+    fixture sign-commit "$pod" "$(cid node)" "$recovered_commit" > "$work/approval-r${num}.json"
+    docker exec -i --user 65532:65530 "$(cid node)" /opt/fixture-bun /fixture/node-job.mjs attach-and-push "$cut_job" < "$work/approval-r${num}.json" | jq -e '.ok == true' >/dev/null
+    local post_pushes
+    post_pushes=$(push_count)
+    [[ $((post_pushes - pre_pushes)) == 1 ]] || { echo "Round $num ($mode) expected +1 push, got $((post_pushes - pre_pushes))" >&2; exit 1; }
+    local remote_head
+    remote_head=$(docker exec "$forge_name" git -C /tmp/forge/lab-owner/lab-notes.git rev-parse refs/heads/main)
+    [[ $remote_head == "$recovered_commit" ]] || { echo "Round $num ($mode) remote head mismatch" >&2; exit 1; }
+    printf '  %s recovered to awaiting-approval and published EXACTLY 1 push (commit=%s total_pushes=%d)\n' "$mode" "${recovered_commit:0:12}" "$post_pushes"
   else
     publish_approved_round "r${num}"
   fi
@@ -705,9 +783,57 @@ if [[ $mode == all || $mode == rounds34 ]]; then
   if [[ $mode == rounds34 ]]; then keep_state_on_exit=1; exit 0; fi
 fi
 
-if [[ $mode == all || $mode == final ]]; then
-run_round 5 70 normal                 auth publisher config-reconciler node
+if [[ $mode == all || $mode == commitcuts ]]; then
+  run_round 6 84  cut-after-index-lock      node auth publisher config-reconciler
+  run_round 7 98  cut-before-commit-written auth publisher node config-reconciler
+  run_round 8 112 cut-after-commit-written  publisher config-reconciler auth node
+  if [[ $mode == commitcuts ]]; then keep_state_on_exit=1; exit 0; fi
+fi
 
+if [[ $mode == all || $mode == round5clock ]]; then
+  run_round 5 70 normal auth publisher config-reconciler node
+
+  # ============================================================================
+  # CHECK 8: Clock behind at boot recovers automatically via restart policy
+  # ============================================================================
+  stage='check-8: publisher clock-behind automatic recovery via restart: unless-stopped'
+  kill_all_sigkill
+  # Set admin-clock.json.at 3500 ms ahead with its real synthetic HMAC so the
+  # container's real wall clock starts behind admin-clock.json, then start all 4
+  # roles using only restart: unless-stopped and wait for self-recovery.
+  docker run --rm --name "${pod}-clock-ahead" --init --pull never --network none --read-only --cap-drop ALL \
+    --user 65533:65530 --security-opt no-new-privileges --memory 128m --memory-swap 128m --cpus 1 --pids-limit 32 \
+    --mount "type=bind,src=$data/publisher/state,dst=$state,readonly" \
+    --mount "type=bind,src=$data/publisher/checkpoint,dst=$checkpoint" \
+    --mount "type=bind,src=$bun_bin,dst=/opt/fixture-bun,readonly" \
+    --entrypoint /opt/fixture-bun "$cand_tag" -e '
+      import { createHmac } from "node:crypto";
+      import { readFileSync, writeFileSync } from "node:fs";
+      const key = JSON.parse(readFileSync("/var/lib/cyberbaser-publisher/owners/publisher-key.json", "utf8"));
+      const seed = Buffer.from(key.seed, "base64url");
+      const clockPath = "/var/lib/cyberbaser-publisher-checkpoint/admin-clock.json";
+      const cur = JSON.parse(readFileSync(clockPath, "utf8"));
+      const data = { at: Date.now() + 3500, epoch: cur.data.epoch };
+      const canonical = JSON.stringify({ at: data.at, epoch: data.epoch });
+      const mac = createHmac("sha256", seed).update(`admin-enrollment/v1/clock\n${canonical}`).digest("hex");
+      writeFileSync(clockPath, JSON.stringify({ data, mac }) + "\n", { mode: 0o600 });
+    '
+  clock_restarts_before=$(docker inspect -f '{{.RestartCount}}' "$(cid publisher)")
+  t_clock=$(date +%s%3N)
+  start_in_order publisher auth node config-reconciler
+  sleep 1.2
+  clock_restarts_during=$(docker inspect -f '{{.RestartCount}}' "$(cid publisher)")
+  [[ $clock_restarts_during -gt $clock_restarts_before ]] || { echo "Expected publisher to refuse while clock behind (before=$clock_restarts_before during=$clock_restarts_during)" >&2; exit 1; }
+  wait_sockets
+  clock_ms=$(( $(date +%s%3N) - t_clock ))
+  fixture webauthn "$pod" "$(cid auth)" signin >/dev/null
+  publish_approved_round "after-clock-catchup"
+  check_single_publisher
+  printf 'CHECK_8 PASS: publisher refused while clock behind (restarts +%d) and recovered automatically via restart: unless-stopped in %dms\n' "$((clock_restarts_during - clock_restarts_before))" "$clock_ms"
+  if [[ $mode == round5clock ]]; then keep_state_on_exit=1; exit 0; fi
+fi
+
+if [[ $mode == all || $mode == final ]]; then
 # ==============================================================================
 # CHECK 6: Downgrade compatibility (HEAD -> 7b42122 on same data directory)
 # ==============================================================================
@@ -729,14 +855,16 @@ fi
 stage='check-7: missing network at boot on HEAD'
 compose down --timeout 2 >/dev/null
 active_file=$scratch/cand.json
-# Stop fake-github process inside forge container temporarily (keep netns alive with sleep? No, pause forge!).
+# Stop fake-github process inside forge container temporarily (keep netns alive).
 docker pause "$forge_name" >/dev/null
+t_offline=$(date +%s%3N)
 compose up -d >/dev/null
 wait_sockets
+offline_ms=$(( $(date +%s%3N) - t_offline ))
 # Auth sign-in still works even while upstream forge is unreachable!
 fixture webauthn "$pod" "$(cid auth)" signin >/dev/null
 docker unpause "$forge_name" >/dev/null
 publish_approved_round "after-offline-boot"
-printf 'CHECK_7 PASS: all 4 roles booted cleanly with unreachable upstream forge and published once forge returned\n'
+printf 'CHECK_7 PASS: all 4 roles booted cleanly with unreachable upstream forge in %dms and published once forge returned\n' "$offline_ms"
 
 printf 'ALL_POWERCUT_CHECKS_PASSED\n'
