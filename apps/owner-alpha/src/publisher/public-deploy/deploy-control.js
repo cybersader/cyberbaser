@@ -105,7 +105,7 @@ export async function startDeployControl({ socketPath, service, ownerKeys, deplo
     if (challenges.size >= MAX_SEAL_KEYS) throw new OwnerAlphaError('deploy-busy', 'too many requests are waiting');
     const status = await service.status();
     if (status.connection !== 'connected' || status.target === null) throw new OwnerAlphaError('public-deploy-not-connected', 'no public website is connected');
-    const head = typeof deployJob?.head === 'function' ? await deployJob.head() : null;
+    const head = typeof deployJob?.head === 'function' ? await deployJob.head({ fetchIfEmpty: true }) : null;
     if (typeof head !== 'string') throw new OwnerAlphaError('publication-evidence-missing', 'this publisher holds no branch head');
     const body = { v: 1, kind: 'public-redeploy-challenge', publisher: ownerKeys.publisher, site, provider: service.provider,
       target: status.target, publicBaseUrl: status.publicBaseUrl, commit: head,

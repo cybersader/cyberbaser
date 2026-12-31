@@ -114,13 +114,30 @@ export async function createMirror({ directory, uid = process.getuid(), forgeAcc
     return bound;
   }
 
-  async function fetchBound() {
+  async function fetchBound({ expectedRemoteUrl = null, branch: wantBranch = null } = {}) {
     await prepare();
     const bound = await credential();
     try {
+      if (expectedRemoteUrl !== null && bound.remoteUrl !== expectedRemoteUrl) {
+        throw new OwnerAlphaError('publication-evidence-missing', 'the publisher access is bound to a different repository');
+      }
+      if (wantBranch !== null && !validBranch(wantBranch)) {
+        throw new OwnerAlphaError('publication-evidence-missing', 'the configured branch name is invalid');
+      }
       if (await holding() !== bound.repository) {
         await reset();
         await run(['config', MIRROR_KEY, bound.repository]);
+      }
+      if (wantBranch !== null) {
+        await run(['fetch', '--quiet', '--no-tags', '--no-write-fetch-head', '--', bound.remoteUrl,
+          `+refs/heads/${wantBranch}:refs/heads/${wantBranch}`], { credential: bound });
+        const head = await branchHead(wantBranch);
+        if (head === null) throw new OwnerAlphaError('publication-evidence-missing', 'the configured branch has no commit');
+        const current = await currentBranch();
+        if (current === null || await branchHead(current) === null) {
+          await run(['symbolic-ref', 'HEAD', `refs/heads/${wantBranch}`]);
+        }
+        return { repository: bound.repository, remoteUrl: bound.remoteUrl, branch: wantBranch, head };
       }
       const listed = await run(['ls-remote', '--symref', '--', bound.remoteUrl, 'HEAD'], { encoding: 'utf8', credential: bound });
       const match = /^ref: refs\/heads\/(\S+)\tHEAD$/mu.exec(listed);
@@ -265,11 +282,11 @@ export async function createMirror({ directory, uid = process.getuid(), forgeAcc
   await prepare();
   return Object.freeze({
     directory,
-    refresh: () => exclusive(fetchBound),
-    head: () => exclusive(async () => {
+    refresh: (options) => exclusive(() => fetchBound(options)),
+    head: (wantBranch = null) => exclusive(async () => {
       await prepare();
       const repository = await holding();
-      const branch = await currentBranch();
+      const branch = wantBranch === null ? await currentBranch() : (validBranch(wantBranch) ? wantBranch : null);
       const head = branch === null ? null : await branchHead(branch);
       return repository && head ? { repository, branch, head } : null;
     }),

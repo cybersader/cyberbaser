@@ -109,15 +109,48 @@ export function createPublicJobDeployer({ config, context, service, mirror, owne
   const gitDirectory = config.publisher?.mirror ?? null;
   const run = () => git ?? mirrorGit(gitDirectory);
 
-  async function head() {
+  function verifiedHeld(held) {
+    if (held === null || held === undefined || typeof held.head !== 'string' || !COMMIT.test(held.head)) {
+      fail('publication-evidence-missing', 'this publisher\'s mirror has no branch head');
+    }
+    if (held.branch !== undefined && held.branch !== config.repository.branch) {
+      fail('publication-evidence-missing', 'this publisher\'s mirror is on a different branch');
+    }
+    if (typeof held.remoteUrl === 'string' && held.remoteUrl !== config.repository.remote.url) {
+      fail('publication-evidence-missing', 'this publisher\'s mirror is bound to a different repository');
+    }
+    if (typeof held.repository === 'string' && `https://github.com/${held.repository}.git` !== config.repository.remote.url) {
+      fail('publication-evidence-missing', 'this publisher\'s mirror is bound to a different repository');
+    }
+    return held.head;
+  }
+
+  async function head({ fetchIfEmpty = false } = {}) {
     if (mirror === null || mirror === undefined || typeof gitDirectory !== 'string') {
       fail('publication-evidence-missing', 'this publisher holds no mirror to build the public site from');
     }
-    const held = await mirror.head().catch(() => null);
-    if (typeof held?.head !== 'string' || (held.branch !== undefined && held.branch !== config.repository.branch)) {
+    const held = await mirror.head(config.repository.branch).catch(() => null);
+    if (held !== null) return verifiedHeld(held);
+    if (!fetchIfEmpty || typeof mirror.refresh !== 'function') {
       fail('publication-evidence-missing', 'this publisher\'s mirror has no branch head');
     }
-    return held.head;
+    const fetched = await mirror.refresh({
+      expectedRemoteUrl: config.repository.remote.url,
+      branch: config.repository.branch,
+    }).catch((error) => {
+      if (error instanceof OwnerAlphaError && error.code === 'publication-evidence-missing') throw error;
+      fail('publication-evidence-missing', 'this publisher could not fetch the configured branch into its mirror');
+    });
+    const commit = verifiedHeld(fetched);
+    const stored = await mirror.head(config.repository.branch).catch(() => null);
+    if (verifiedHeld(stored) !== commit) {
+      fail('publication-evidence-missing', 'this publisher\'s mirror did not retain the fetched branch head');
+    }
+    const type = (await run()(['cat-file', '-t', commit]).catch(() => null))?.stdout?.trim?.() ?? '';
+    if (type !== 'commit') {
+      fail('publication-evidence-missing', 'the fetched branch head is not a valid commit in this mirror');
+    }
+    return commit;
   }
   const newest = (commit) => async () => {
     if (await head() !== commit) fail('public-deploy-superseded', 'a newer commit is on the branch; it deploys instead');
