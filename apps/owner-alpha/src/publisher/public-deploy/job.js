@@ -173,7 +173,12 @@ export function createPublicJobDeployer({ config, context, service, mirror, owne
       return await renderPublicSnapshot({ config: buildConfig, sourceRoot: source, workRoot: path.join(scratch, 'work'),
         ...(render ? { render } : {}), ...(byteBudget === null ? {} : { byteBudget }) });
     } catch (error) {
-      if (error instanceof OwnerAlphaError) throw error;
+      if (error instanceof OwnerAlphaError) {
+        if (['site-render-failed', 'quartz-setup-failed', 'quartz-build-failed'].includes(error.code)) {
+          fail('renderer-build-failed', 'the public site build failed');
+        }
+        throw error;
+      }
       fail('public-deploy-failed', 'the public site could not be built here');
     } finally {
       await removeTree(scratch);

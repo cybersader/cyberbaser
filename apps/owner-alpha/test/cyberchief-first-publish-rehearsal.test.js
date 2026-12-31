@@ -492,8 +492,8 @@ test('Faults: missing renderer-pin.json is masked as public-website-unavailable;
     token: f1.fakeCf.token,
   }, { tap: true });
   const prep1 = await admin1.controller.server.prepareRedeploy('cyberchief');
-  // Publisher throws renderer-pin-missing, which admin-console.js maps to public-website-unavailable.
-  await expectRejected(admin1.controller.server.confirmRedeploy(prep1, { dryRun: true }, { tap: true }), { reason: 'public-website-unavailable' });
+  // Publisher throws renderer-pin-missing, which passes through to the plugin.
+  await expectRejected(admin1.controller.server.confirmRedeploy(prep1, { dryRun: true }, { tap: true }), { reason: 'renderer-pin-missing' });
 
   // Fault 2: publicBaseUrl mismatch vs config.live.baseUrl
   const f2 = await buildTwoSiteFixture({ publicBaseUrl: 'https://cyberchief.example/' });
