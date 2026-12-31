@@ -5,7 +5,7 @@ import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
 import { fileURLToPath } from "node:url";
-import { execFileSync } from "node:child_process";
+import { applyUnifiedPatch } from "./apply-unified.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 try {
@@ -42,19 +42,10 @@ try {
       "mixed pristine/patched Quartz security files; re-materialize the pinned checkout",
     );
   if (states[0] === "pristine") {
-    execFileSync(
-      "patch",
-      [
-        "--batch",
-        "--forward",
-        "--fuzz=0",
-        "-p1",
-        "--directory",
-        root,
-        "--input",
-        path.join(here, "quartz-4.5.2-security.patch"),
-      ],
-      { stdio: "inherit" },
+    applyUnifiedPatch(
+      root,
+      fs.readFileSync(path.join(here, "quartz-4.5.2-security.patch"), "utf8"),
+      Object.keys(manifest.files),
     );
   }
   for (const [relative, hashes] of Object.entries(manifest.files)) {
