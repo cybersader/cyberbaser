@@ -241,8 +241,10 @@ async function inspectCheckout(configInput, git, matchesPendingCommit) {
     );
   }
   const remoteHead = exactCommit(remoteMatch[1], `${remote.name}/${branch}`);
-  const pendingApproval = head !== remoteHead && matchesPendingCommit !== null
-    && await matchesPendingCommit({ root: checkoutReal, head, remoteHead }) === true;
+  const status = await runGit(git, checkoutReal, ['status', '--porcelain=v1', '--untracked-files=all']);
+  const pendingApproval = matchesPendingCommit !== null
+    && (head !== remoteHead || status !== '')
+    && await matchesPendingCommit({ root: checkoutReal, head, remoteHead, status }) === true;
   if (head !== remoteHead && !pendingApproval) {
     fail('checkout-not-at-origin-branch', 'checkout HEAD must exactly equal the actual configured remote branch', {
       head,
@@ -250,8 +252,7 @@ async function inspectCheckout(configInput, git, matchesPendingCommit) {
     });
   }
 
-  const status = await runGit(git, checkoutReal, ['status', '--porcelain=v1', '--untracked-files=all']);
-  if (status !== '') {
+  if (status !== '' && !pendingApproval) {
     fail('checkout-not-clean', 'configured checkout must have an empty tracked and untracked status', {
       status: status.split('\n').slice(0, 20),
     });

@@ -19,6 +19,7 @@ import { ensureOwnerSite } from './site.js';
 import { createEditSession as createSourceEditSession, hasPendingStartupCheckout, liveUrlForSlug } from './source.js';
 import { configuredSiteBase, readSiteBase } from './site-base.js';
 import { readSiteFile } from './site-files.js';
+import { clearStaleCheckoutLocks } from './git-locks.js';
 import { createUpstream } from './upstream.js';
 import { prepareStore, storeContextFromConfig } from './store.js';
 import { startSuggestionIntake, suggestionFormOrigin, suggestionChallengeOrigin } from './suggestions.js';
@@ -2874,6 +2875,9 @@ export async function runOwnerAlphaServer({
   }
   const storeContext = storeContextFromConfig(config, projectRoot);
   await prepareStore(storeContext);
+  // Clear stale Git lock files in a node-owned checkout at startup only, under
+  // the job store's exclusive mutation flock, before syncing or recovering jobs.
+  await clearStaleCheckoutLocks({ config, storeContext });
   // With a publisher mirror: ask the publisher for GitHub's latest and bring a
   // clean checkout up to it. Unreachable GitHub is a state, not a failure.
   const upstream = config.publisher?.mirror ? createUpstreamStatus({ config }) : null;
@@ -2892,7 +2896,7 @@ export async function runOwnerAlphaServer({
     if (!(error instanceof OwnerAlphaError)) throw error;
     if (error.code === 'site-publication-empty') {
       console.error('Owner alpha: nothing is published yet, so the private preview waits until publish.yml lists notes.');
-    } else if (error.code === 'checkout-not-at-origin-branch' && config.publisher) {
+    } else if (['checkout-not-at-origin-branch', 'checkout-not-clean'].includes(error.code) && config.publisher) {
       const { matchesPendingPublication } = await import('./pipeline.js');
       const pending = await hasPendingStartupCheckout(config, (checkout) => matchesPendingPublication({
         ...checkout, config, context: storeContext, listJobs,
@@ -2900,7 +2904,7 @@ export async function runOwnerAlphaServer({
       if (!pending) throw error;
       // Leave the published reader untouched. Normal recovery exposes the
       // pending job again, and its signed publication rebuilds the site.
-      console.error('Owner alpha: a saved change waits for approval; keeping the last published preview.');
+      console.error('Owner alpha: a saved change waits for commit or approval; keeping the last published preview.');
     } else {
       throw error;
     }
