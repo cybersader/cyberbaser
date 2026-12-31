@@ -333,25 +333,17 @@ body{margin:24px;font:16px system-ui}main{max-width:540px}button{padding:6px 10p
   assert.equal(await title(), 'Publish cyberchief');
   await page.getByText('Initial Cyberchief starter posts').waitFor();
 
-  // Step 11: Click "Check only" -> shows digest, stays on screen
+  // Step 11: Click "Check only" -> shows digest, fills Expected digest, and refreshes challenge
   await button('Check only').click();
   await page.getByText(/Checked: 2 files, digest sha256:/).waitFor();
-
-  // Step 12 (Fault rehearsal): paste digest and click "Publish" immediately on the SAME screen.
-  // Because Check only consumed the one-use challenge, the first Publish click hits deploy-refused
-  // and ManageServerModal refreshes the challenge with "The version changed or the confirmation expired."
   const digest = await page.evaluate(() => window.state.artifactDigest);
-  await page.getByLabel('Expected digest (optional)').fill(digest);
-  await button('Publish').click();
-  await page.getByText('The version changed or the confirmation expired. Here is the current one.').waitFor();
-  // Notice expected digest is preserved across the refresh!
   assert.equal(await page.getByLabel('Expected digest (optional)').inputValue(), digest);
 
-  // Step 13: Click "Publish" again on the refreshed challenge -> live!
+  // Step 12: One click on "Publish" immediately publishes the exact checked digest!
   await button('Publish').click();
   await page.getByText('This version is live on the public website.').waitFor();
 
-  console.log('Cyberchief Chromium rehearsal passed: all screens from Add server to live verified, including Check-only -> Publish double-click fault.');
+  console.log('Cyberchief Chromium rehearsal passed: all screens from Add server to live verified, including one-click Publish after Check only.');
 } finally {
   await browser.close();
 }
