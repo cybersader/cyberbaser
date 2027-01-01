@@ -76,9 +76,16 @@ export async function startForgeControl({ socketPath, forgeAccess, uid = process
     await unlink(address);
   } catch (error) { if (error?.code !== 'ENOENT') throw error; }
   let open = 0;
+  const sockets = new Set();
   const server = net.createServer((socket) => {
+    sockets.add(socket);
+    socket.once('close', () => sockets.delete(socket));
     socket.on('error', () => socket.destroy());
-    const reply = (value) => socket.end(`${JSON.stringify(value)}\n`, () => socket.destroy());
+    socket.once('end', () => socket.destroy());
+    const reply = (value) => {
+      if (socket.destroyed || socket.writableEnded) { socket.destroy(); return; }
+      socket.end(`${JSON.stringify(value)}\n`, () => socket.destroy());
+    };
     if (open >= 4) return reply({ ok: false, code: 'forge-busy' });
     open += 1;
     socket.once('close', () => { open -= 1; });
@@ -138,6 +145,7 @@ export async function startForgeControl({ socketPath, forgeAccess, uid = process
   return Object.freeze({
     address,
     async close() {
+      for (const socket of sockets) socket.destroy();
       await new Promise((resolve) => server.close(resolve));
       try { await unlink(address); } catch (error) { if (error?.code !== 'ENOENT') throw error; }
     },
@@ -163,9 +171,13 @@ export function forgeRequest({ socketPath, op, repository, commit, origin, code,
       socket.destroy();
       action(value);
     };
+    let connected = false;
     const unavailable = () => settle(reject, new OwnerAlphaError('publisher-unavailable', 'the publisher is not running'));
+    const timedOut = () => settle(reject, connected
+      ? new OwnerAlphaError('github-unreachable', 'the forge request timed out')
+      : new OwnerAlphaError('publisher-unavailable', 'the publisher is not running'));
     const invalid = () => settle(reject, new OwnerAlphaError('forge-failed', 'publisher forge response was invalid'));
-    const timer = setTimeout(unavailable, timeoutMs);
+    const timer = setTimeout(timedOut, timeoutMs);
     const stopReading = readFrame(socket, (text) => {
       let value;
       try { value = JSON.parse(text); } catch { return invalid(); }
@@ -175,7 +187,7 @@ export function forgeRequest({ socketPath, op, repository, commit, origin, code,
       }
       return invalid();
     }, invalid, { maxBytes: MAX_FORGE_RESPONSE_BYTES });
-    socket.once('connect', () => socket.write(`${requestFrame(op, fields)}\n`));
+    socket.once('connect', () => { connected = true; socket.write(`${requestFrame(op, fields)}\n`); });
     socket.once('error', unavailable);
     socket.once('end', unavailable);
     socket.once('close', unavailable);

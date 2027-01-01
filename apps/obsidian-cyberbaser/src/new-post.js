@@ -401,6 +401,7 @@ export class NewPostModal extends Modal {
       await leaf.openFile(file, { active: true, state: { mode: 'source' } });
       const editor = leaf.view?.editor;
       if (editor) { const end = editor.lastLine(); editor.setCursor({ line: end, ch: editor.getLine(end).length }); editor.focus(); }
+      new Notice('Post created. When you finish writing, open Send to Cyberbaser to publish it.');
     }
   }
 

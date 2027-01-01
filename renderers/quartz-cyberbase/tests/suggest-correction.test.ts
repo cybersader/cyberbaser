@@ -214,10 +214,20 @@ const formNames = [...componentSource.matchAll(/name="([^"]+)"/gu)].map((match) 
 assert.deepEqual(formNames, ["edited", "rationale", "evidence"])
 assert.doesNotMatch(componentSource, /Text to replace|Context immediately (?:before|after)/u)
 
+const sampleReceipt = (queueId = "Q-test") => ({
+  receipt: {
+    queueId,
+    state: "pending-review",
+    proposalDigest: "sha-256=:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=:",
+    receivedAt: "2026-09-30T12:00:00Z",
+    expiresAt: "2026-10-14T12:00:00Z",
+  },
+})
+
 const acceptedCalls: Array<{ input: RequestInfo | URL; init?: RequestInit }> = []
 const acceptedFetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   acceptedCalls.push({ input, init })
-  return new Response(JSON.stringify({ receipt: { state: "pending-review", queueId: "Q-test" } }), {
+  return new Response(JSON.stringify(sampleReceipt("Q-test")), {
     status: 202,
     headers: { "content-type": "application/json" },
   })
@@ -241,7 +251,7 @@ assert.deepEqual(acceptedCalls[0].init?.headers, {
 })
 
 const replayed = await submitCorrectionIntent(`${intakeOrigin}${ACCOUNT_FREE_INTAKE_PATH}`, intent, (async () =>
-  new Response(JSON.stringify({ status: "pending-review", queueId: "Q-test" }), {
+  new Response(JSON.stringify(sampleReceipt("Q-test")), {
     status: 200,
     headers: { "content-type": "application/json" },
   })) as typeof fetch)

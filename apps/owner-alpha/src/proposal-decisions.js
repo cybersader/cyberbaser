@@ -194,11 +194,16 @@ async function prepareDecisionLayout(context) {
   return { root, decisions };
 }
 
-export async function readPrivateFile(file, label, maximum, { oversizeAsNull = false } = {}) {
+export async function readPrivateFile(file, label, maximum, { oversizeAsNull = false, attempts = 20 } = {}) {
   let handle;
   try {
     handle = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
     const metadata = await handle.stat();
+    // No name left: a writer replaced the file between open and stat. Read the
+    // new one. Every other surprise still refuses.
+    if (metadata.nlink === 0 && attempts > 1) {
+      return await readPrivateFile(file, label, maximum, { oversizeAsNull, attempts: attempts - 1 });
+    }
     if (!metadata.isFile()
       || metadata.nlink !== 1
       || (metadata.mode & 0o777) !== 0o600

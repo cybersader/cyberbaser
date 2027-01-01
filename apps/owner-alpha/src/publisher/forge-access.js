@@ -72,22 +72,30 @@ async function privateDirectory(directory, uid) {
   }
 }
 
+const READ_SWAP_ATTEMPTS = 20;
+
 export function createForgeStateFile({ directory, name, uid = process.getuid() }) {
   const file = path.join(directory, name);
   return Object.freeze({
-    async read() {
+    async read(attempts = READ_SWAP_ATTEMPTS) {
       await privateDirectory(directory, uid);
-      let handle;
-      try { handle = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW); }
-      catch (error) { if (error?.code === 'ENOENT') return null; throw error; }
-      try {
-        const entry = await handle.stat();
-        if (!entry.isFile() || entry.nlink !== 1 || entry.uid !== uid || (entry.mode & 0o077) !== 0 || entry.size > 64 * 1024) {
-          fail('forge-unsafe-state', 'forge state file must be a private regular file');
-        }
-        const value = JSON.parse(await handle.readFile('utf8'));
-        return value?.v === STATE_VERSION ? value : null;
-      } finally { await handle.close(); }
+      for (let attempt = 0; attempt < attempts; attempt += 1) {
+        let handle;
+        try { handle = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW); }
+        catch (error) { if (error?.code === 'ENOENT') return null; throw error; }
+        try {
+          const entry = await handle.stat();
+          // No name left: another writer replaced the file between open and
+          // stat. Read the new one; every other surprise still refuses.
+          if (entry.nlink === 0 && attempt + 1 < attempts) continue;
+          if (!entry.isFile() || entry.nlink !== 1 || entry.uid !== uid || (entry.mode & 0o077) !== 0 || entry.size > 64 * 1024) {
+            fail('forge-unsafe-state', 'forge state file must be a private regular file');
+          }
+          const value = JSON.parse(await handle.readFile('utf8'));
+          return value?.v === STATE_VERSION ? value : null;
+        } finally { await handle.close(); }
+      }
+      fail('forge-unsafe-state', 'forge state file must be a private regular file');
     },
     async write(value) {
       await privateDirectory(directory, uid);

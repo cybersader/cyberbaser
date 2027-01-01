@@ -5,6 +5,7 @@ import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { fail } from './errors.js';
 import { validatePrivateNetworkHttpOrigin } from './network.js';
+import { renderModeEnvironment } from './renderer-slot.js';
 import { containerRendererIsolation, rendererLauncher, withIsolatedRenderer } from './renderer-isolation.js';
 import { readSiteFile } from './site-files.js';
 import { removeTree } from './safe-remove.js';
@@ -159,7 +160,7 @@ export async function readProvenanceReport(environment) {
 }
 
 export async function renderPinnedQuartz({ contentDir, outputDir, workspaceDir, ownerOrigin, suggestions = null, siteConfigPath = null, sourceCheckout = null,
-  mode = 'owner' }) {
+  mode = 'owner', publicEdit = null }) {
   // A public build (design/public-deployment.mdx) has no owner origin, no
   // provenance and no suggestion form: nothing that names this server.
   const publicMode = mode === 'public';
@@ -167,6 +168,7 @@ export async function renderPinnedQuartz({ contentDir, outputDir, workspaceDir, 
   if (publicMode && (suggestions !== null || (ownerOrigin !== undefined && ownerOrigin !== null))) {
     fail('invalid-render-input', 'a public build takes no owner origin and no suggestion form');
   }
+  const modeEnv = renderModeEnvironment(mode, ownerOrigin, publicEdit);
   // The vault's own site settings (.cyberbaser/site.yml), when it has one.
   if (sourceCheckout !== null && (typeof sourceCheckout !== 'string' || !path.isAbsolute(sourceCheckout) || path.normalize(sourceCheckout) !== sourceCheckout)) {
     fail('invalid-render-path', 'sourceCheckout must be null or one normalized absolute path');
@@ -242,8 +244,7 @@ export async function renderPinnedQuartz({ contentDir, outputDir, workspaceDir, 
         env: commandEnvironment({
           COPY_CONTENT: '1',
           OUTPUT_DIR: output,
-          ...(publicMode ? { CYBERBASER_EDIT_LINK_MODE: 'public' }
-            : { CYBERBASER_EDIT_LINK_MODE: 'owner', CYBERBASER_OWNER_ORIGIN: ownerOrigin }),
+          ...modeEnv,
           ...(stagedSiteConfig ? { CYBERBASER_SITE_CONFIG: stagedSiteConfig } : {}),
           // Read-only: dates for notes without frontmatter dates come from its git history.
           ...(sourceCheckout ? { CYBERBASER_SOURCE_CHECKOUT: sourceCheckout } : {}),

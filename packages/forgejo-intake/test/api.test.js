@@ -91,6 +91,22 @@ describe('createForgejoApi', () => {
       jsonResponse({ version: '16.0.5' }),
       jsonResponse([{ number: 1, head: { sha: 'not-a-sha' }, base: { sha: '1'.repeat(40), ref: 'main' } }]),
     ]) }).listOpenPullRequests({ config: CONFIG }), 'invalid-git-sha');
+
+    const pagedCalls = [];
+    const pagedApi = createForgejoApi({ fetch: queueFetch([
+      jsonResponse([pullRequestPayload({ number: 51 })]),
+    ], pagedCalls) });
+    const page2 = await pagedApi.listOpenPullRequests({
+      config: CONFIG,
+      page: 2,
+      sort: 'recentupdate',
+      skipVersionCheck: true,
+    });
+    expect(pagedCalls.map((call) => call.url)).toEqual([
+      'https://forge.example:8443/api/v1/repos/owner/wiki/pulls?state=open&sort=recentupdate&page=2&limit=50',
+    ]);
+    expect(page2.pullRequests.map((item) => item.number)).toEqual([51]);
+    await expectCode(() => pagedApi.listOpenPullRequests({ config: CONFIG, sort: 'bad' }), 'invalid-list-sort');
   });
 
   test('preflights Forgejo major before repository requests', async () => {

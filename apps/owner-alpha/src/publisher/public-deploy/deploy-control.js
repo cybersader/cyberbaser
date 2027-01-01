@@ -105,7 +105,7 @@ export async function startDeployControl({ socketPath, service, ownerKeys, deplo
     if (challenges.size >= MAX_SEAL_KEYS) throw new OwnerAlphaError('deploy-busy', 'too many requests are waiting');
     const status = await service.status();
     if (status.connection !== 'connected' || status.target === null) throw new OwnerAlphaError('public-deploy-not-connected', 'no public website is connected');
-    const head = typeof deployJob?.head === 'function' ? await deployJob.head() : null;
+    const head = typeof deployJob?.head === 'function' ? await deployJob.head({ fetchIfEmpty: true }) : null;
     if (typeof head !== 'string') throw new OwnerAlphaError('publication-evidence-missing', 'this publisher holds no branch head');
     const body = { v: 1, kind: 'public-redeploy-challenge', publisher: ownerKeys.publisher, site, provider: service.provider,
       target: status.target, publicBaseUrl: status.publicBaseUrl, commit: head,
@@ -424,8 +424,12 @@ export async function startDeployControl({ socketPath, service, ownerKeys, deplo
   });
 }
 
+export const DEPLOY_TIMEOUT_MS = 15 * 60_000;
+export const CONTROL_TIMEOUT_MS = 60_000;
+export const deployTimeoutMs = (op) => (['deploy', 'redeploy'].includes(op) ? DEPLOY_TIMEOUT_MS : CONTROL_TIMEOUT_MS);
+
 /** Ask the publisher one public deployment question. Never sends or receives a credential in the clear. */
-export function deployRequest({ socketPath, op, record, jobId, timeoutMs = op === 'deploy' ? 15 * 60_000 : 60_000 }) {
+export function deployRequest({ socketPath, op, record, jobId, timeoutMs = deployTimeoutMs(op) }) {
   const fields = { record, jobId };
   const frame = DEPLOY_OPERATIONS.includes(op) ? requestFrame(op, fields) : null;
   if (frame === null || parseRequest(frame) === null || Buffer.byteLength(frame) >= MAX_DEPLOY_REQUEST_BYTES) {

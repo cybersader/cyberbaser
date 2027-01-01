@@ -48,11 +48,17 @@ describe('bounded injected GitHub API reads', () => {
     expect(calls[0].options.redirect).toBe('error');
   });
 
-  test('follows bounded HTTPS redirects only when explicitly requested', async () => {
+  test('follows bounded HTTPS redirects manually without sending the token to another host', async () => {
     const calls = [];
     const client = createGithubApi({
       fetch: async (url, options) => {
-        calls.push({ url, options });
+        calls.push({ url: url.href, options });
+        if (calls.length === 1) {
+          return new Response(null, {
+            status: 302,
+            headers: { location: 'https://artifacts.example.test/capture.zip' },
+          });
+        }
         return Object.defineProperty(new Response('zip'), 'url', {
           value: 'https://artifacts.example.test/capture.zip',
         });
@@ -61,7 +67,12 @@ describe('bounded injected GitHub API reads', () => {
       apiBaseUrl: 'https://api.example.test',
     });
     expect(await client.getBytes('/artifact', { redirect: 'follow' })).toEqual(Buffer.from('zip'));
-    expect(calls[0].options.redirect).toBe('follow');
+    expect(calls).toHaveLength(2);
+    expect(calls[0].options.redirect).toBe('manual');
+    expect(calls[0].options.headers.Authorization).toBe('Bearer test-token');
+    expect(calls[1].url).toBe('https://artifacts.example.test/capture.zip');
+    expect(calls[1].options.redirect).toBe('manual');
+    expect(calls[1].options.headers.Authorization).toBeUndefined();
   });
 
   test('rejects unsafe or invalid redirect behavior', async () => {

@@ -83,6 +83,10 @@ test('a draft is never sent: publishNewPage refuses before any request', async (
   expect(calls).toEqual([]);
   expect(messageFor(new NodeError('refused', 'note-is-draft'))).toContain('draft');
   expect(messageFor(new NodeError('refused', 'image-has-location'))).toContain('where it was taken');
+  const namedPhotoMsg = messageFor(new NodeError('refused', 'image-has-location', 'topic/beach.jpg'));
+  expect(namedPhotoMsg).toContain('topic/beach.jpg');
+  expect(namedPhotoMsg).toContain('where it was taken');
+  expect(namedPhotoMsg).toContain('publish again');
 });
 
 test('images go in 256 KiB chunks, then one bundle; the status reads Waiting for approval until published', async () => {

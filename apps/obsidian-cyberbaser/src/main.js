@@ -56,7 +56,7 @@ class PairModal extends Modal {
     this.modalEl.addClass('cyberbaser-modal');
     this.setTitle?.('Pair with your Cyberbaser node');
     contentEl.createEl('p', { text: this.code ? 'Add this device to the site whose code you scanned.'
-      : 'Enter the pairing code shown on your Cyberbaser Devices page.' });
+      : 'If your site administrator sent you a setup link, open that link instead. Otherwise enter the pairing code from your server.' });
     const input = this.code ? null : contentEl.createEl('textarea', { cls: 'cyberbaser-code', attr: { rows: '3', placeholder: 'cb1.…', 'aria-label': 'Pairing code' } });
     const words = contentEl.createDiv({ cls: 'cyberbaser-words' });
     const message = contentEl.createEl('p', { cls: 'cyberbaser-message' });
@@ -113,6 +113,8 @@ class SendModal extends Modal {
     const result = contentEl.createEl('p', { cls: 'cyberbaser-result' });
     if (!(await this.plugin.controller.paired())) {
       statusLine.setText(`Status: ${STATUS.notPaired}`);
+      contentEl.createEl('p', { cls: 'cyberbaser-muted',
+        text: 'This workspace is not connected to your site yet. Open the setup link your site administrator sent you, or pair with a code below.' });
       actions.createEl('button', { text: 'Pair with your Cyberbaser node', cls: 'mod-cta' })
         .addEventListener('click', () => { this.close(); new PairModal(this.plugin).open(); });
       return;
@@ -124,7 +126,9 @@ class SendModal extends Modal {
       result.setText('Sending…');
       try {
         const outcome = await action(file, this.view.editor.getValue());
-        result.setText(outcome.text);
+        result.setText(outcome.kind === 'publishing' && this.plugin.signingEnrolled
+          ? 'Sent. Opening your approval now…'
+          : outcome.text);
         if (outcome.kind === 'publishing') {
           this.plugin.watchPublication();
           this.plugin.offerWaitingApproval(this);
@@ -155,8 +159,8 @@ class SendModal extends Modal {
       const list = contentEl.createEl('ul', { cls: 'cyberbaser-images' });
       for (const image of images) {
         const size = `${Math.max(1, Math.round(image.size / 1024))} KB`;
-        const note = image.refused ? messageFor(Object.assign(new Error(), { kind: 'refused', reason: image.refused }))
-          : image.cleaned ? 'location removed' : '';
+        const note = image.refused ? messageFor(new NodeError('refused', image.refused))
+          : image.cleaned ? 'photo location removed' : '';
         list.createEl('li', { text: `${image.path} (${image.type ?? 'not allowed'}, ${size})${note ? `: ${note}` : ''}` });
       }
       for (const raw of remote) list.createEl('li', { cls: 'cyberbaser-warning', text: `${raw}: from another site, not allowed` });
@@ -178,8 +182,10 @@ class SendModal extends Modal {
       const publish = actions.createEl('button', { text: 'Publish to your site', cls: 'mod-cta' });
       publish.addEventListener('click', () => run(publish, (f, text) => this.plugin.controller.publish(f, text, reply)));
     }
-    const propose = actions.createEl('button', { text: 'Send for review', cls: this.plugin.controller.canPublish(reply) ? '' : 'mod-cta' });
-    propose.addEventListener('click', () => run(propose, (f, text) => this.plugin.controller.propose(f, text)));
+    if (!newPage) {
+      const propose = actions.createEl('button', { text: 'Send for review', cls: this.plugin.controller.canPublish(reply) ? '' : 'mod-cta' });
+      propose.addEventListener('click', () => run(propose, (f, text) => this.plugin.controller.propose(f, text)));
+    }
   }
 
   onClose() { this.progress?.close(); this.contentEl.empty(); }
@@ -424,7 +430,7 @@ class ApprovalModal extends Modal {
       result.setText('Approving…');
       try {
         await this.plugin.controller.approve(prepared, event);
-        result.setText('Approved. Your node is publishing it now.');
+        result.setText('Approved. Your site is updating now.');
         actions.empty();
         actions.createEl('button', { text: 'Done', cls: 'mod-cta' }).addEventListener('click', () => this.close());
       } catch (error) {

@@ -4,7 +4,9 @@ import { validateChangeSetCorrection } from './change-set-operation.js';
 import { randomUUID } from 'node:crypto';
 import { applyAcceptedOperation } from './apply.js';
 import { createJsonArtifactOnce, readJsonArtifact, replaceJsonArtifactAtomic } from './artifacts.js';
-import { rm } from 'node:fs/promises';
+import { constants } from 'node:fs';
+import { open, realpath, rm } from 'node:fs/promises';
+import path from 'node:path';
 import { runPreApplyChecks } from './checks.js';
 import { computePolicyRevision, hasPublicSite, isPrivateSite, validateOwnerAlphaConfig } from './config.js';
 import {
@@ -319,29 +321,86 @@ async function loadRecord(context, relativePath, artifactType, jobId, options) {
 // Read-only startup exception. A commit ID binds the entire tree; re-prove
 // the recorded one-file effect against that immutable object and its sole
 // parent rather than trusting the job's status or the checkout's bytes alone.
-export async function matchesPendingPublication({ config, context, listJobs, root, head, remoteHead }) {
+// Also recognizes an exact uncommitted single-file edit or an unrecorded exact
+// commit left by a power cut in `source-applied` or `committing`.
+export async function matchesPendingPublication({ config, context, listJobs, root, head, remoteHead, status = '' }) {
   const options = artifactOptions(config);
   const policyRevision = computePolicyRevision(config);
   const jobs = await listJobs(context, options);
   const git = (checkout, args, opts) => defaultGitRunner(checkout, ['--no-replace-objects', ...args], { encoding: 'buffer', ...opts });
+  const parseNul = (bytes) => {
+    const records = Buffer.from(bytes).toString('utf8').split('\0');
+    if (records.at(-1) === '') records.pop();
+    return records;
+  };
   let matched = false;
   for (const job of jobs) {
-    if (job.state !== 'awaiting-approval' || job.policyRevision !== policyRevision) continue;
+    if (job.policyRevision !== policyRevision) continue;
     const paths = pipelineArtifactPaths(job.jobId);
-    const committed = await loadRecord(context, paths.committed, 'owner-alpha-committed-effect', job.jobId, options);
-    if (committed?.status !== 'committed' || committed.commit !== head || typeof committed.message !== 'string'
-      || committed.verification?.commit !== head || committed.verification.parentCommit !== remoteHead) continue;
+    if (await optionalArtifact(context, paths.pushed, options) !== null) continue;
     const durable = await loadRecord(context, paths.sourceApplied, 'owner-alpha-source-applied-effect', job.jobId, options);
-    if (durable?.checkout !== root || durable.baseCommit !== remoteHead
-      || await optionalArtifact(context, paths.pushed, options) !== null) continue;
-    // Read the object's actual parent, not a synthetic history from local Git grafts.
-    const object = await git(root, ['cat-file', 'commit', head], { encoding: 'utf8' });
-    const parents = object.split('\n\n', 1)[0].split('\n').filter((line) => line.startsWith('parent '));
-    if (parents.length !== 1 || parents[0] !== `parent ${remoteHead}`) continue;
-    await verifyExactCommit({ checkout: root, commit: head, application: deserializeApplication(durable),
-      expectedMessage: committed.message }, { git });
-    if (matched) return false; // One local commit must belong to exactly one pending job.
-    matched = true;
+    if (durable?.checkout !== root || durable.baseCommit !== remoteHead) continue;
+
+    if (head !== remoteHead && status === '') {
+      if (!['awaiting-approval', 'committing', 'committed', 'pushing'].includes(job.state)) continue;
+      const committed = await loadRecord(context, paths.committed, 'owner-alpha-committed-effect', job.jobId, options);
+      let expectedMessage;
+      if (committed !== null) {
+        if (committed.status !== 'committed' || committed.commit !== head || typeof committed.message !== 'string'
+          || committed.verification?.commit !== head || committed.verification.parentCommit !== remoteHead) continue;
+        expectedMessage = committed.message;
+      } else if (job.state === 'committing') {
+        expectedMessage = `${config.git.commitMessagePrefix} ${durable.sourcePath}`;
+      } else {
+        continue;
+      }
+      // Read the object's actual parent, not a synthetic history from local Git grafts.
+      const object = await git(root, ['cat-file', 'commit', head], { encoding: 'utf8' });
+      const parents = object.split('\n\n', 1)[0].split('\n').filter((line) => line.startsWith('parent '));
+      if (parents.length !== 1 || parents[0] !== `parent ${remoteHead}`) continue;
+      try {
+        await verifyExactCommit({ checkout: root, commit: head, application: deserializeApplication(durable),
+          expectedMessage }, { git });
+      } catch {
+        continue;
+      }
+      if (matched) return false; // One local commit must belong to exactly one pending job.
+      matched = true;
+    } else if (head === remoteHead && status !== '') {
+      if (!['source-applied', 'committing'].includes(job.state)) continue;
+      if (await loadRecord(context, paths.committed, 'owner-alpha-committed-effect', job.jobId, options) !== null) continue;
+      const application = deserializeApplication(durable);
+      const statusRecords = parseNul(await git(root, ['status', '--porcelain=v1', '-z', '--untracked-files=all', '--', '.']));
+      const allowedStatus = [` M ${application.sourcePath}`, `M  ${application.sourcePath}`];
+      if (statusRecords.length !== 1 || !allowedStatus.includes(statusRecords[0])) continue;
+      const target = path.join(root, ...application.sourcePath.split('/'));
+      const realTarget = await realpath(target).catch(() => null);
+      if (realTarget !== target) continue;
+      let handle;
+      let fileBytes;
+      try {
+        handle = await open(target, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+        const info = await handle.stat();
+        if (!info.isFile() || info.nlink !== 1 || info.size !== application.candidateBytes.length) continue;
+        fileBytes = await handle.readFile();
+      } catch {
+        continue;
+      } finally {
+        await handle?.close();
+      }
+      if (!fileBytes.equals(application.candidateBytes)) continue;
+      if (statusRecords[0].startsWith('M ')) {
+        const staged = parseNul(await git(root, ['diff', '--cached', '--name-only', '-z', '--']));
+        if (staged.length !== 1 || staged[0] !== application.sourcePath) continue;
+        const stageRaw = parseNul(await git(root, ['ls-files', '--stage', '-z', '--', application.sourcePath]));
+        const match = stageRaw.length === 1 ? stageRaw[0].match(/^(100644|100755) ([0-9a-f]{40}) 0\t([\s\S]+)$/u) : null;
+        if (!match || match[3] !== application.sourcePath) continue;
+        const stagedBytes = await git(root, ['cat-file', 'blob', match[2]]);
+        if (!stagedBytes.equals(application.candidateBytes)) continue;
+      }
+      if (matched) return false; // One dirty edit must belong to exactly one pending job.
+      matched = true;
+    }
   }
   return matched;
 }

@@ -37,12 +37,16 @@ async function fixture() {
   const request = (url, { method = 'GET', cookie, requestOrigin, body, type = 'application/json' } = {}) => handler(new Request(`${origin}${url}`, { method, headers: { Host: new URL(origin).host, ...(cookie ? { Cookie: cookie } : {}), ...(requestOrigin ? { Origin: requestOrigin } : {}), ...(body ? { 'Content-Type': type } : {}) }, body }));
   const bootstrap = await request(`/owner/bootstrap?token=${handler.bootstrapToken}`);
   const cookie = bootstrap.headers.get('set-cookie').split(';')[0];
-  const stage = async (value = handoff) => request('/owner/stage', { method: 'POST', requestOrigin: 'https://hostile.example', type: 'application/x-www-form-urlencoded', body: new URLSearchParams({ changeSet: JSON.stringify(value) }).toString() });
+  const readerOrigin = `http://${config.listen.host}:${config.listen.readerPort}`;
+  const stage = async (value = handoff) => request('/owner/stage', { method: 'POST', requestOrigin: readerOrigin, type: 'application/x-www-form-urlencoded', body: new URLSearchParams({ changeSet: JSON.stringify(value) }).toString() });
   return { root, context, config, session, handoff, handler, request, cookie, stage, calls: () => calls };
 }
 
-test('inert cross-origin staging needs an authenticated owner review and exact Origin plus CSRF to Save', async () => {
+test('inert reader-origin staging needs an authenticated owner review and exact Origin plus CSRF to Save', async () => {
   const f = await fixture();
+  const body = new URLSearchParams({ changeSet: JSON.stringify(f.handoff) }).toString();
+  expect((await f.request('/owner/stage', { method: 'POST', requestOrigin: 'https://hostile.example', type: 'application/x-www-form-urlencoded', body })).status).toBe(403);
+  expect((await f.request('/owner/stage', { method: 'POST', type: 'application/x-www-form-urlencoded', body })).status).toBe(403);
   const staged = await f.stage(); expect(staged.status).toBe(303); expect(f.calls()).toBe(0);
   const location = staged.headers.get('location');
   expect((await f.request(location)).status).toBe(403);

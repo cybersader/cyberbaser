@@ -530,14 +530,84 @@ describe('deriveContiguousCorrection', () => {
     }
   });
 
-  test('derives CRLF changes as primitive byte edits and never normalizes other lines', () => {
+  test('derives CRLF changes without splitting CRLF pairs or normalizing other lines', () => {
     const base = bytes('one\r\ntwo\r\nthree\r\n');
     const edited = 'one\r\ntwo\nthree\r\n';
     const correction = deriveContiguousCorrection(base, edited);
 
-    expect(correction.expectedOldBytes.equals(bytes('\r'))).toBe(true);
-    expect(correction.replacementBytes.length).toBe(0);
+    expect(correction.expectedOldBytes.equals(bytes('\r\n'))).toBe(true);
+    expect(correction.replacementBytes.equals(bytes('\n'))).toBe(true);
     expect(applyCorrection(base, correction).equals(bytes(edited))).toBe(true);
+  });
+
+  test('seeded fuzz: mixed CR, LF, CRLF, multi-byte and emoji never split CRLF or UTF-8 and leave CR-free results unchanged', () => {
+    let seed = 0x20261229;
+    const next = (n) => {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+      return seed % n;
+    };
+    const isUtf8 = (buf, at) => at === 0 || at === buf.length || (buf[at] & 0xc0) !== 0x80;
+    const isCrlf = (buf, at) => at > 0 && at < buf.length && buf[at - 1] === 0x0d && buf[at] === 0x0a;
+    const mixedTokens = ['a', 'b', '\r', '\n', '\r\n', 'é', '漢', '😀', '👩🏽‍💻', 'é'];
+    const crFreeTokens = ['a', 'b', '\n', 'é', '漢', '😀', '👩🏽‍💻', 'é'];
+
+    const makeText = (pool, maxLen) => {
+      const len = next(maxLen + 1);
+      let out = '';
+      for (let i = 0; i < len; i += 1) out += pool[next(pool.length)];
+      return out;
+    };
+
+    for (let trial = 0; trial < 500; trial += 1) {
+      const source = makeText(mixedTokens, 10);
+      const edited = makeText(mixedTokens, 10);
+      if (source === edited) continue;
+      const base = bytes(source);
+      const editedBytes = bytes(edited);
+      const correction = deriveContiguousCorrection(base, edited);
+      const editedEnd = correction.start + correction.replacementBytes.length;
+
+      expect(isUtf8(base, correction.start)).toBe(true);
+      expect(isUtf8(base, correction.end)).toBe(true);
+      expect(isUtf8(editedBytes, correction.start)).toBe(true);
+      expect(isUtf8(editedBytes, editedEnd)).toBe(true);
+      expect(isCrlf(base, correction.start)).toBe(false);
+      expect(isCrlf(base, correction.end)).toBe(false);
+      expect(isCrlf(editedBytes, correction.start)).toBe(false);
+      expect(isCrlf(editedBytes, editedEnd)).toBe(false);
+      expect(base.subarray(0, correction.start).equals(editedBytes.subarray(0, correction.start))).toBe(true);
+      expect(base.subarray(correction.end).equals(editedBytes.subarray(editedEnd))).toBe(true);
+      expect(applyCorrection(base, correction).equals(editedBytes)).toBe(true);
+    }
+
+    // Without any CR byte, boundaries match pure UTF-8 prefix/suffix matching exactly.
+    for (let trial = 0; trial < 200; trial += 1) {
+      const source = makeText(crFreeTokens, 10);
+      const edited = makeText(crFreeTokens, 10);
+      if (source === edited) continue;
+      const base = bytes(source);
+      const editedBytes = bytes(edited);
+      let start = 0;
+      const limit = Math.min(base.length, editedBytes.length);
+      while (start < limit && base[start] === editedBytes[start]) start += 1;
+      while (start > 0 && (!isUtf8(base, start) || !isUtf8(editedBytes, start))) start -= 1;
+      let end = base.length;
+      let editedEnd = editedBytes.length;
+      while (end > start && editedEnd > start && base[end - 1] === editedBytes[editedEnd - 1]) {
+        end -= 1;
+        editedEnd -= 1;
+      }
+      while (end < base.length && editedEnd < editedBytes.length
+        && (!isUtf8(base, end) || !isUtf8(editedBytes, editedEnd))) {
+        end += 1;
+        editedEnd += 1;
+      }
+      const correction = deriveContiguousCorrection(base, edited);
+      expect(correction.start).toBe(start);
+      expect(correction.end).toBe(end);
+      expect(correction.expectedOldBytes.equals(base.subarray(start, end))).toBe(true);
+      expect(correction.replacementBytes.equals(editedBytes.subarray(start, editedEnd))).toBe(true);
+    }
   });
 
   test('rejects an unchanged editor value', () => {

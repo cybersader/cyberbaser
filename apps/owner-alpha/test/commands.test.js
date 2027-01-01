@@ -225,3 +225,119 @@ test('page bundles: only the device that sent a bundle reads its progress or wit
   expect(listed).toBe(1);
   expect(await expectRejected(commands.withdrawPageBundle({ bundleId: 'x' }, device('phone')))).toHaveProperty('code', 'bundle-not-found');
 });
+
+test('public-site edit commands refuse non-owner, propose-only, disabled and wrong-site calls', async () => {
+  const siteEditCommands = [
+    ['listSiteEditInbox', { site: 'cyberchief' }],
+    ['inspectSiteEditProposal', { site: 'cyberchief', queueId }],
+    ['readSiteEditChallenge', { queueId, act: 'decision' }],
+    ['recordSiteEditDecision', { queueId, body: {}, signature: 'sig' }],
+    ['applySiteEditProposal', { queueId, body: {}, decisionBody: {}, signature: 'sig' }],
+    ['prepareSiteEditPublication', { queueId, keyId: 'k'.repeat(64) }],
+    ['publishSiteEditCommit', { queueId, publishIntent: {}, publishSignature: 'sig' }],
+  ];
+  const device = (keyId, kind, grants) => ({
+    method: 'device-key',
+    keyId,
+    id: kind === 'owner-device' ? example.owner.identity : 'agent-1',
+    actor: { kind, id: kind === 'owner-device' ? example.owner.identity : 'agent-1', label: keyId },
+    grants,
+  });
+  const devicePrincipalAdapter = {
+    ownerId: example.owner.identity,
+    isVerified: () => true,
+    consumeRequest: () => true,
+    hasGrant: (p, grant) => p.grants.includes(grant),
+  };
+  const ownerDevice = device('phone', 'owner-device', ['publish', 'propose']);
+  const proposeDevice = device('tablet', 'owner-device', ['propose']);
+  const agentDevice = device('agent', 'agent', ['propose']);
+
+  // Disabled by default (siteEdit omitted -> site-edit-unavailable).
+  const disabled = fixtureCommands({ devicePrincipalAdapter });
+  for (const [name, input] of siteEditCommands) {
+    expect(await expectRejected(disabled[name](input, ownerDevice))).toHaveProperty('code', 'site-edit-unavailable');
+  }
+
+  // Enabled: refuse bootstrap sessions, propose-only devices and agents before reading input.
+  let called = 0;
+  const siteEdit = {
+    pin: { site: 'cyberchief' },
+    listInbox: () => { called += 1; return [queueId]; },
+    inspectProposal: () => { called += 1; return { ok: true }; },
+    issueChallenge: () => { called += 1; return { ok: true, queueId, act: 'decision', challenge: 'A'.repeat(43), issuedAt: 1, expiresAt: 60_001 }; },
+    recordOwnerDecision: () => { called += 1; return { ok: true }; },
+    applyApprovedProposal: () => { called += 1; return { ok: true }; },
+    preparePublication: () => { called += 1; return { ok: true }; },
+    publishAppliedCommit: () => { called += 1; return { ok: true }; },
+  };
+  const active = fixtureCommands({ devicePrincipalAdapter, siteEdit });
+  const untouchable = new Proxy({}, { get() { throw new Error('input read before authorization'); } });
+  for (const [name] of siteEditCommands) {
+    for (const rejected of [principal, proposeDevice, agentDevice, ...unverified]) {
+      expect(await expectRejected(active[name](untouchable, rejected))).toHaveProperty('code', 'invalid-session');
+    }
+  }
+  expect(await expectRejected(active.listSiteEditInbox({ site: 'cyberbase' }, ownerDevice))).toHaveProperty('code', 'site-edit-refused');
+  expect(await expectRejected(active.inspectSiteEditProposal({ site: 'cyberbase', queueId }, ownerDevice))).toHaveProperty('code', 'site-edit-refused');
+  expect(await expectRejected(active.readSiteEditChallenge({ queueId, act: 'publish' }, ownerDevice))).toHaveProperty('code', 'site-edit-refused');
+  expect(called).toBe(0);
+  expect(await active.listSiteEditInbox({ site: 'cyberchief' }, ownerDevice)).toEqual([queueId]);
+  expect(await active.readSiteEditChallenge({ queueId, act: 'decision' }, ownerDevice)).toMatchObject({ ok: true, queueId, act: 'decision' });
+  expect(called).toBe(2);
+});
+
+test('recordSiteEditDecision and applySiteEditProposal refuse expectedChallenge in closed input and pass no caller challenge through', async () => {
+  const seen = [];
+  const devicePrincipalAdapter = {
+    ownerId: example.owner.identity,
+    isVerified: () => true,
+    consumeRequest: () => true,
+    hasGrant: (p, grant) => p.grants.includes(grant),
+  };
+  const ownerDevice = {
+    method: 'device-key',
+    keyId: 'phone',
+    id: example.owner.identity,
+    actor: { kind: 'owner-device', id: example.owner.identity, label: 'phone' },
+    grants: ['publish', 'propose'],
+  };
+  const siteEdit = {
+    pin: { site: 'cyberchief' },
+    recordOwnerDecision: (input) => { seen.push(['decision', input]); return { ok: false, code: 'decision-refused' }; },
+    applyApprovedProposal: (input) => { seen.push(['apply', input]); return { ok: false, code: 'apply-refused' }; },
+  };
+  const commands = fixtureCommands({ devicePrincipalAdapter, siteEdit });
+  const clientChallenge = 'A'.repeat(43);
+  for (const extra of [{ expectedChallenge: clientChallenge }, { expectedChallenge: undefined }]) {
+    expect(await expectRejected(commands.recordSiteEditDecision({
+      queueId,
+      body: { challenge: clientChallenge },
+      signature: 'sig',
+      ...extra,
+    }, ownerDevice))).toHaveProperty('code', 'invalid-command-input');
+    expect(await expectRejected(commands.applySiteEditProposal({
+      queueId,
+      body: { challenge: clientChallenge },
+      decisionBody: { challenge: 'B'.repeat(43) },
+      signature: 'sig',
+      ...extra,
+    }, ownerDevice))).toHaveProperty('code', 'invalid-command-input');
+  }
+  expect(seen).toEqual([]);
+  expect(await commands.recordSiteEditDecision({
+    queueId,
+    body: { challenge: clientChallenge },
+    signature: 'sig',
+  }, ownerDevice)).toEqual({ ok: false, code: 'decision-refused' });
+  expect(await commands.applySiteEditProposal({
+    queueId,
+    body: { challenge: clientChallenge },
+    decisionBody: { challenge: 'B'.repeat(43) },
+    signature: 'sig',
+  }, ownerDevice)).toEqual({ ok: false, code: 'apply-refused' });
+  expect(seen.map(([act, input]) => [act, Object.keys(input).sort()])).toEqual([
+    ['decision', ['body', 'queueId', 'signature']],
+    ['apply', ['body', 'decisionBody', 'queueId', 'signature']],
+  ]);
+});

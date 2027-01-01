@@ -19,7 +19,7 @@ export const ROUTES = ['auto-merge', 'quick-review', 'full-review', 'reject'];
 export const DEFAULT_CAPS = {
   lines: 60, // changed (added + removed) non-blank lines across the whole change
   files: 5,
-  proseWords: 25, // net new prose words above which a source citation is expected
+  proseWords: 25, // new prose words above which a source citation is expected
   typoLines: 6, // human typo-class ceiling
   typoWords: 10,
 };
@@ -84,9 +84,28 @@ function diffLines(before, after) {
 }
 
 const countable = (ls) => ls.filter((l) => l.text.trim() !== '');
-const words = (ls) =>
-  ls.filter((l) => !l.inFence && l.text.trim() !== '' && !/^\s*\|/.test(l.text))
-    .reduce((n, l) => n + (l.text.trim().match(/[\p{L}\p{N}][\p{L}\p{N}'’-]*/gu) ?? []).length, 0);
+function wordTokens(ls) {
+  const out = [];
+  for (const l of ls) {
+    if (!l.inFence && l.text.trim() !== '' && !/^\s*\|/.test(l.text)) {
+      const m = l.text.trim().match(/[\p{L}\p{N}][\p{L}\p{N}'’-]*/gu);
+      if (m) out.push(...m);
+    }
+  }
+  return out;
+}
+const words = (ls) => wordTokens(ls).length;
+function addedNewWords(removed, added) {
+  const pool = new Map();
+  for (const w of wordTokens(removed)) pool.set(w, (pool.get(w) ?? 0) + 1);
+  let count = 0;
+  for (const w of wordTokens(added)) {
+    const c = pool.get(w) ?? 0;
+    if (c > 0) pool.set(w, c - 1);
+    else count++;
+  }
+  return count;
+}
 
 // --- document-level analysis -------------------------------------------------
 
@@ -136,6 +155,18 @@ function linkTargets(src) {
   const out = [];
   for (const m of s.matchAll(/!?\[\[([^\]]+)\]\]/g)) out.push(`wiki:${m[1].split('|')[0].trim()}`);
   for (const m of s.matchAll(/\]\(([^)\s]+)/g)) out.push(`md:${m[1]}`);
+  for (const m of s.matchAll(/\]\(\s*<([^>\n]+)>/gu)) out.push(`md-angle:${m[1].trim()}`);
+  for (const m of s.matchAll(/^[ \t]{0,3}\[([^\]]+)\]:[ \t]*(?:\r?\n[ \t]*)?(?:<([^>\n]+)>|([^\s]+))/gmu)) {
+    out.push(`ref:${m[1].trim().toLowerCase()}:${(m[2] ?? m[3]).trim()}`);
+  }
+  for (const m of s.matchAll(/(?<!\[)\[[^\]]+\]\[([^\]]+)\]/gu)) out.push(`ref-use:${m[1].trim().toLowerCase()}`);
+  for (const m of s.matchAll(/<([a-zA-Z][a-zA-Z0-9+.-]{1,31}:[^\s<>]+)>/gu)) out.push(`auto:${m[1]}`);
+  for (const m of s.matchAll(/<([a-zA-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)*)>/gu)) out.push(`auto:${m[1]}`);
+  for (const tag of s.matchAll(/<[a-zA-Z][^>]*>/gu)) {
+    for (const attr of tag[0].matchAll(/(?:^|\s)(href|src|xlink:href)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/giu)) {
+      out.push(`html:${attr[1].toLowerCase()}:${(attr[2] ?? attr[3] ?? attr[4] ?? '').trim()}`);
+    }
+  }
   return out.sort();
 }
 
@@ -214,6 +245,8 @@ export function classify(change, config) {
     else if (checks.ofm.verdict === 'suspect') { reasons.push('ofm-suspect'); route = worse(route, 'quick-review'); }
     if (checks.deletions.length) { reasons.push(`file-deleted:${checks.deletions.length}`); route = worse(route, 'full-review'); }
     if (checks.newFiles.disallowed.length) { reasons.push(`new-file-outside-allowed-folders:${checks.newFiles.disallowed[0]}`); route = worse(route, 'full-review'); }
+    if (checks.frontmatter.unparseable) { reasons.push('frontmatter-unparseable'); route = worse(route, 'full-review'); }
+    for (const k of checks.frontmatter.disallowed) { reasons.push(`frontmatter-key-not-allowlisted:${k}`); route = worse(route, 'full-review'); }
   } else {
     route = 'full-review';
     reasons.push(
@@ -230,7 +263,7 @@ export function classify(change, config) {
 
 function runChecks(files, cfg) {
   const perFile = [];
-  let changedLines = 0, addedWords = 0, removedWords = 0, hasUrl = false;
+  let changedLines = 0, addedWords = 0, removedWords = 0, newWords = 0, hasUrl = false;
   const deletions = [], addedPaths = [], disallowedNew = [];
   const fmChanged = new Set(), fmDisallowed = new Set();
   let fmUnparseable = false, structural = false;
@@ -253,6 +286,7 @@ function runChecks(files, cfg) {
     changedLines += nAdded + nRemoved;
     addedWords += words(added);
     removedWords += words(removed);
+    newWords += addedNewWords(removed, added);
     if (added.some((l) => /https?:\/\/\S/.test(l.text))) hasUrl = true;
 
     // The OFM verdict only means something for an edit to an existing document.
@@ -294,7 +328,7 @@ function runChecks(files, cfg) {
     newFiles: { added: addedPaths, disallowed: disallowedNew },
     frontmatter: { changed: [...fmChanged], disallowed: [...fmDisallowed], unparseable: fmUnparseable },
     structural: { changed: structural },
-    source: { netWords, required: netWords >= caps.proseWords, hasUrl },
+    source: { netWords, newWords, required: newWords >= caps.proseWords, hasUrl },
     perFile,
   };
 
@@ -308,7 +342,7 @@ function runChecks(files, cfg) {
     !structural &&
     worstVerdict === 'clean' &&
     changedLines <= caps.typoLines &&
-    netWords <= caps.typoWords;
+    newWords <= caps.typoWords;
 
   return checks;
 }

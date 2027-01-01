@@ -334,6 +334,23 @@ describe('account-free HTTP boundary', () => {
     expect(enqueueCalls).toBe(1);
   });
 
+  // The page only thanks a visitor for a receipt it recognises, so its real
+  // client has to agree with this service's real answers, not with a stand-in.
+  test('the page\'s own client recognises a first and a repeated receipt', async () => {
+    const { submitCorrectionIntent } = await import('../../../renderers/quartz-cyberbase/components/suggestCorrectionClient.ts');
+    const { fixture, service } = await setup();
+    const intent = fixture.intent({ idempotencyKey: 'C'.repeat(32) });
+    const send = () => submitCorrectionIntent('https://intake.example/v1/corrections', intent, async (_url, init) => {
+      const answer = await service.fetch(postRequest(JSON.parse(init.body)));
+      expect([200, 202]).toContain(answer.status);
+      return answer;
+    });
+    const first = await send();
+    expect(first).toMatchObject({ accepted: true, replayed: false });
+    expect(first.message).toMatch(/Receipt Q-/u);
+    expect(await send()).toMatchObject({ accepted: true, replayed: true });
+  });
+
   test('ignores forwarded authority headers and trusts only exact Host and Origin', async () => {
     const { fixture, service } = await setup();
     const response = await service.fetch(postRequest(fixture.intent(), {

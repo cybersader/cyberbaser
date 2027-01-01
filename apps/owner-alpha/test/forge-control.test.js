@@ -74,3 +74,22 @@ test('with no provider every request is refused as unsupported', async () => {
   await expectRejected(forgeRequest({ socketPath, op: 'status' }), { code: 'forge-unsupported' });
   await control.close();
 });
+
+test('a hung upstream fetch times out as github-unreachable instead of publisher-unavailable so boot does not stall', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'oa-fc-hang-'));
+  roots.push(root);
+  await mkdir(path.join(root, 'ipc'), { mode: 0o700 });
+  const socketPath = path.join(root, 'ipc', 'p.sock');
+  let release;
+  const control = await startForgeControl({
+    socketPath,
+    forgeAccess: provider,
+    mirror: { refresh: () => new Promise((resolve) => { release = resolve; }) },
+  });
+  try {
+    await expectRejected(forgeRequest({ socketPath, op: 'fetch', timeoutMs: 80 }), { code: 'github-unreachable' });
+  } finally {
+    release?.({ repository: 'a/b', branch: 'main', head: 'a'.repeat(40) });
+    await control.close();
+  }
+});

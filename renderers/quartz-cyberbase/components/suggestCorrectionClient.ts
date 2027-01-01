@@ -13,6 +13,8 @@ const MAX_URL_BYTES = 2 * 1024
 const IDEMPOTENCY_KEY_RE = /^[A-Za-z0-9_-]{32,128}$/u
 const DIGEST_RE = /^sha-256=:[A-Za-z0-9+/]{43}=:$/u
 const PAGE_ID_RE = /^page-v1:[A-Za-z0-9_-]{43}$/u
+const QUEUE_ID_RE = /^Q-[A-Za-z0-9_-]{1,126}$/u
+const UTC_SECOND_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/u
 
 export interface CorrectionIntentInput {
   bindingDigest: string
@@ -185,18 +187,29 @@ function safeReceiptValue(value: unknown): string | null {
   return value
 }
 
-function receiptFields(value: unknown): { status: string | null; queueId: string | null } {
-  if (value === null || typeof value !== "object" || Array.isArray(value)) {
-    return { status: null, queueId: null }
-  }
+function validUtcSecond(value: unknown): number | null {
+  if (typeof value !== "string" || !UTC_SECOND_RE.test(value)) return null
+  const ms = Date.parse(value)
+  if (!Number.isFinite(ms)) return null
+  return new Date(ms).toISOString().replace(".000Z", "Z") === value ? ms : null
+}
+
+function validReceipt(value: unknown): { queueId: string } | null {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return null
   const top = value as Record<string, unknown>
-  const receipt = top.receipt !== null && typeof top.receipt === "object" && !Array.isArray(top.receipt)
-    ? top.receipt as Record<string, unknown>
-    : top
-  return {
-    status: safeReceiptValue(receipt.state ?? receipt.status),
-    queueId: safeReceiptValue(receipt.queueId),
-  }
+  const topKeys = Object.keys(top)
+  if (topKeys.length !== 1 || topKeys[0] !== "receipt") return null
+  const raw = top.receipt
+  if (raw === null || typeof raw !== "object" || Array.isArray(raw)) return null
+  const receipt = raw as Record<string, unknown>
+  const queueId = safeReceiptValue(receipt.queueId)
+  if (queueId === null || !QUEUE_ID_RE.test(queueId)) return null
+  if (receipt.state !== "pending-review") return null
+  if (typeof receipt.proposalDigest !== "string" || !DIGEST_RE.test(receipt.proposalDigest)) return null
+  const receivedAt = validUtcSecond(receipt.receivedAt)
+  const expiresAt = validUtcSecond(receipt.expiresAt)
+  if (receivedAt === null || expiresAt === null || expiresAt <= receivedAt) return null
+  return { queueId }
 }
 
 export function errorCodeFromResponse(value: unknown): string | null {
@@ -281,11 +294,18 @@ export async function submitCorrectionIntent(
     payload = null
   }
   if (response.status === 200 || response.status === 202) {
-    const fields = receiptFields(payload)
+    const receipt = validReceipt(payload)
+    if (receipt !== null) {
+      return {
+        accepted: true,
+        replayed: response.status === 200,
+        message: `${response.status === 200 ? "Thanks — already sent for review." : "Thanks — sent for review."} Receipt ${receipt.queueId}. The page stays unchanged until the owner applies the edit.`,
+      }
+    }
     return {
-      accepted: true,
-      replayed: response.status === 200,
-      message: `${response.status === 200 ? "Thanks — already sent for review." : "Thanks — sent for review."}${fields.queueId === null ? "" : ` Receipt ${fields.queueId}.`} The page stays unchanged until the owner applies the edit.`,
+      accepted: false,
+      replayed: false,
+      message: "Your suggestion was not confirmed. Your draft is still here, and you can send it again.",
     }
   }
   const code = errorCodeFromResponse(payload)

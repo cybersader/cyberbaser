@@ -120,7 +120,7 @@ export async function replaceJsonArtifactAtomic(
 export async function readJsonArtifact(
   context,
   relativePath,
-  { maxBytes = 8 * 1024 * 1024 } = {},
+  { maxBytes = 8 * 1024 * 1024, attempts = 20 } = {},
 ) {
   await prepareStore(context);
   const file = resolveStorePath(context, relativePath);
@@ -129,6 +129,11 @@ export async function readJsonArtifact(
   try {
     handle = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
     const metadata = await handle.stat();
+    // No name left: a writer replaced the file between open and stat. Read the
+    // new one. Every other surprise still refuses.
+    if (metadata.nlink === 0 && attempts > 1) {
+      return await readJsonArtifact(context, relativePath, { maxBytes, attempts: attempts - 1 });
+    }
     if (!metadata.isFile() || metadata.nlink !== 1) {
       fail('unsafe-artifact', `${path.basename(file)} must be one regular, unlinked file`);
     }

@@ -8,6 +8,7 @@ import { draftPublishPlan, newPageProblem, notePublicStatus, withDraftOff, withF
 import { fromBase64, hex, sha256, toBase64 } from './wire.js';
 import { createOwnerRingClient } from './owner-ring.js';
 import { createServerAdmin } from './server-admin.js';
+import { createSiteEditOwner } from './site-edit-owner.js';
 import { createTapGate, LocalUnlockProblem, TapRequired } from './tap.js';
 
 export const STAGE_CHUNK_BYTES = 256 * 1024;
@@ -95,6 +96,27 @@ const MESSAGES = Object.freeze({
   'public-redeploy-expired': 'That confirmation expired. Look at the version again, then publish.',
   'public-deploy-digest-invalid': 'An expected digest is "sha256:" followed by 64 letters and digits.',
   'public-deploy-superseded': 'A newer change arrived since this was shown. Look at the version again.',
+  'renderer-pin-missing': 'No renderer is pinned on this server for the public site. Pin the site renderer on the server, then try again.',
+  'renderer-digest-mismatch': 'The installed renderer on this server no longer matches its pinned digest. Reinstall or re-pin the renderer on the server, then try again.',
+  'renderer-build-failed': 'The public site build failed on the server. Check the site notes and server logs, then try again.',
+  'publication-evidence-missing': 'The publisher does not have a branch version ready to build yet. Wait for the site to sync its repository or resume it, then try again.',
+  'deploy-busy': 'The publisher is already busy with another public website request. Wait a moment, then try again.',
+  'public-deploy-busy': 'The publisher is already running a public website update. Wait for it to finish, then try again.',
+  'public-deploy-live-mismatch': 'The upload finished, but the live website did not match the built version yet. Open Public website again in a moment to check what is live.',
+  'leak-private-address': 'The built site contained a private network address, so nothing was uploaded. Remove that address from the site notes or settings, then try again.',
+  'leak-localhost': 'The built site contained a localhost address, so nothing was uploaded. Remove that address from the site notes or settings, then try again.',
+  'leak-tailnet-name': 'The built site contained a private tailnet name, so nothing was uploaded. Remove that name from the site notes or settings, then try again.',
+  'leak-owner-origin': 'The built site contained the private owner server address, so nothing was uploaded. Check the site configuration and renderer, then try again.',
+  'leak-owner-marker': 'The built site contained private owner-only content, so nothing was uploaded. Check the site renderer settings, then try again.',
+  'leak-provenance-file': 'The built site contained a private provenance file, so nothing was uploaded. Check the site renderer settings, then try again.',
+  'leak-markdown-source': 'The built site contained raw note source files, so nothing was uploaded. Check the site renderer output, then try again.',
+  'leak-dotfile': 'The built site contained a hidden file, so nothing was uploaded. Remove hidden files from the public output, then try again.',
+  'leak-file-type': 'The built site contained an unsupported file type, so nothing was uploaded. Remove or convert that file, then try again.',
+  'leak-canonical-address': 'The built site had links pointing to the wrong public address, so nothing was uploaded. Check the configured public address and try again.',
+  'leak-private-name': 'The built site contained a private server name, so nothing was uploaded. Remove that name from the site notes or settings, then try again.',
+  'leak-unsafe-path': 'The built site contained an unsafe file path, so nothing was uploaded. Check the file names in the vault, then try again.',
+  'leak-unsafe-markup': 'The built site contained unsafe markup, so nothing was uploaded. Remove that markup from the site notes or template, then try again.',
+  'leak-invalid-public-edit-link': 'The built site contained an invalid public edit link, so nothing was uploaded. Check the site settings, then try again.',
   'public-website-unverified': "Your server could not prove which gatekeeper runs that site, so the token was not sent.",
   'public-website-key-changed': "That site's gatekeeper key changed since you last connected it, so the token was not sent. Check the server before trying again.",
   'approval-not-found': 'That approval is no longer waiting.',
@@ -123,7 +145,8 @@ const MESSAGES = Object.freeze({
   'bundle-file-count': 'A page can bring at most 4 new images.',
   'asset-unreferenced': 'An image is not shown on the page.',
   'remote-image-refused': 'The page shows an image from another site. Save it into your vault first.',
-  'image-has-location': 'A photo still records where it was taken and could not be cleaned.',
+  'image-has-location': 'A photo still records where it was taken and could not be cleaned. Re-export it without location metadata, then publish again.',
+  'leak-file-metadata': 'A file still contains hidden metadata, so the public site was not updated. Remove its metadata or re-export it without metadata, then publish again.',
   'public-set-removal-refused': 'This change would take pages off your site.',
   'address-changed': 'This change would move a page to another address.',
   'address-style-unknown': "Your site's settings (.cyberbaser/site.yml) name an address style this version does not know.",
@@ -151,7 +174,15 @@ export function messageFor(error) {
     case 'invalid-code': return "That isn't a pairing code from your node.";
     case 'words-mismatch': return 'The words did not match. Nothing was paired.';
     case 'too-large': return 'This note is too large to send from here.';
-    default: return MESSAGES[error.reason] ?? 'Your node refused this. This device may not be allowed to do it.';
+    default: {
+      if (error.reason === 'image-has-location' && typeof error.path === 'string' && error.path.length > 0) {
+        return `The photo "${error.path}" still records where it was taken and could not be cleaned. Re-export it without location metadata, then publish again.`;
+      }
+      if (error.reason === 'leak-file-metadata' && typeof error.path === 'string' && error.path.length > 0) {
+        return `The file "${error.path}" still contains hidden metadata, so the public site was not updated. Remove its metadata or re-export it without metadata, then publish again.`;
+      }
+      return MESSAGES[error.reason] ?? 'Your node refused this. This device may not be allowed to do it.';
+    }
   }
 }
 
@@ -207,7 +238,15 @@ export function createController({ client, store, signingStore = null, ringStore
   // Manage server: site 1's admin console, signed by this device's ring key.
   const server = ring === null ? null : createServerAdmin({ ring: { adminReady: ring.adminReady, signAdmin: ring.signAdmin, signBrowser: ring.signBrowser }, now,
     ...(gatekeeperPins === undefined ? {} : { pins: gatekeeperPins }),
-    request: async (name, payload) => client.request(await requirePairing(), name, payload) });
+    request: async (name, payload, options) => client.request(await requirePairing(), name, payload, options) });
+  // Public-site editing: paired owner review, apply and publish over Iroh.
+  const siteEditFor = ring === null ? null : (pin) => createSiteEditOwner({
+    pin,
+    ring: { siteEditReady: ring.siteEditReady, signSiteEdit: ring.signSiteEdit, approvalPolicy: ring.approvalPolicy, signApproval: ring.signApproval },
+    now,
+    ...(random === undefined ? {} : { random }),
+    request: async (name, payload) => client.request(await requirePairing(), name, payload),
+  });
   async function pairInHand(code) {
     const current = await client.pair(code, { requireInHand: true });
     if (!current.grants.includes('publish')) throw new NodeError('refused', 'not-paired');
@@ -218,6 +257,7 @@ export function createController({ client, store, signingStore = null, ringStore
     ring: exposedRing,
     enrollment: ring?.enrollment ?? null,
     server,
+    siteEditFor,
     async paired() {
       const current = await loaded();
       return current === null ? null : { keyId: current.keyId, grants: [...current.grants], pairedAt: current.pairedAt };
@@ -415,7 +455,10 @@ export function createController({ client, store, signingStore = null, ringStore
       const current = await loaded();
       if (current === null) throw new NodeError('refused', 'not-paired');
       const problem = newPageProblem({ status, images, remote });
-      if (problem !== null) throw new NodeError('refused', problem);
+      if (problem !== null) {
+        const refusedImage = images.find((image) => image.refused === problem);
+        throw new NodeError('refused', problem, refusedImage?.path ?? null);
+      }
       const sent = [];
       for (const image of images) {
         const sha = hex(await sha256(image.bytes));
@@ -432,7 +475,7 @@ export function createController({ client, store, signingStore = null, ringStore
       const address = Array.isArray(receipt?.publicAdditions) ? receipt.publicAdditions.find((entry) => entry.path === file.path)?.address : null;
       return receipt?.state === 'signing'
         ? { kind: 'publishing', bundleId: receipt.bundleId, address,
-          text: 'Waiting for approval. Approve it on your signing device; it goes live after that.' }
+          text: 'Waiting for your approval. Approve it here or on your other paired device; it goes live after that.' }
         : { kind: 'proposed', bundleId: receipt?.bundleId, address, text: 'Sent for review. It waits for the owner.' };
     },
 

@@ -58,7 +58,7 @@ export const PUBLIC_DEPLOY_CODES = Object.freeze(['public-deploy-not-connected',
   'leak-markdown-source', 'leak-dotfile', 'leak-file-type', 'leak-canonical-address', 'public-artifact-too-many-files',
   'public-artifact-too-large', 'public-artifact-file-too-large', 'public-artifact-not-regular', 'public-artifact-path-refused',
   'public-artifact-missing', 'public-artifact-changed', 'public-deploy-superseded', 'public-deploy-version-mismatch',
-  'leak-private-name', 'leak-unsafe-path', 'leak-file-metadata', 'leak-unsafe-markup', 'public-deploy-state-ambiguous', 'publisher-unsafe-deploy-state',
+  'leak-private-name', 'leak-unsafe-path', 'leak-file-metadata', 'leak-unsafe-markup', 'leak-invalid-public-edit-link', 'public-deploy-state-ambiguous', 'publisher-unsafe-deploy-state',
   'public-deploy-withdrawn', 'public-deploy-not-authorized', 'renderer-pin-missing', 'renderer-digest-mismatch', 'renderer-build-failed']);
 const RETRYABLE = new Set(['public-deploy-rate-limited', 'public-deploy-unavailable']);
 const RECONNECT = new Set(['public-deploy-unauthorized']);
@@ -95,12 +95,15 @@ async function privateDirectory(directory, uid) {
   }
 }
 
-async function readPrivate(file, uid) {
+export async function readPrivate(file, uid, attempts = 20) {
   let handle;
   try { handle = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW); }
   catch (error) { if (error?.code === 'ENOENT') return null; fail('publisher-unsafe-deploy-state', 'public deployment state is unreadable'); }
   try {
     const metadata = await handle.stat();
+    // No name left: a writer replaced the file between open and stat. Read the
+    // new one. Every other surprise still refuses.
+    if (metadata.nlink === 0 && attempts > 1) return await readPrivate(file, uid, attempts - 1);
     if (!metadata.isFile() || metadata.nlink !== 1 || (uid !== null && metadata.uid !== uid) || (metadata.mode & 0o077) !== 0
       || metadata.size > MAX_STATE_BYTES) fail('publisher-unsafe-deploy-state', 'public deployment state must be a private file');
     return JSON.parse(await handle.readFile('utf8'));
@@ -159,9 +162,10 @@ export function createFetchHttp({ timeoutMs = 60_000, maxBytes = MAX_LIVE_BYTES,
 /**
  * directory: the publisher's own deploy state for this site, never node config.
  * providerName: the site's configured provider. policy: { ownerOrigins, tailnetSuffixes }
- * for the leak check. http, sleep and now are injectable (tests use fakes only).
+ * for the leak check, plus publicEdit: { editorOrigin, site } when this site's
+ * pages link to its public editor. http, sleep and now are injectable (tests use fakes only).
  */
-export async function createPublicDeploy({ directory, providerName, providers = PUBLIC_DEPLOY_PROVIDERS, policy = {}, http = createFetchHttp(),
+export async function createPublicDeploy({ directory, providerName, providers = PUBLIC_DEPLOY_PROVIDERS, policy = {}, expectedBaseUrl = null, http = createFetchHttp(),
   sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)), now = Date.now, uid = typeof process.getuid === 'function' ? process.getuid() : null,
   liveAttempts = 5, liveDelayMs = 6_000 }) {
   const provider = providers.get(providerName);
@@ -275,11 +279,19 @@ export async function createPublicDeploy({ directory, providerName, providers = 
     return state;
   }
 
-  async function confirmLive(publicBaseUrl, frozen, previousFiles) {
+  const leakPolicy = (saved) => ({ publicBaseUrl: saved.publicBaseUrl, ownerOrigins: policy.ownerOrigins ?? [],
+    tailnetSuffixes: policy.tailnetSuffixes ?? [], ...(policy.publicEdit === undefined ? {} : { publicEdit: policy.publicEdit }) });
+
+  // The changed pages are sampled. requiredPaths (snapshot paths, such as the
+  // page an approved edit changed) are always checked on top of the sample. A
+  // path that is not in this build cannot be checked, so it is not in the
+  // returned list either.
+  async function confirmLive(publicBaseUrl, frozen, previousFiles, requiredPaths = []) {
     const html = frozen.files.filter((file) => /\.html?$/u.test(file.path));
     const changed = html.filter((file) => previousFiles?.[file.path] !== file.sha256);
-    const pages = (changed.length > 0 ? changed : html.filter((file) => /(^|\/)index\.html?$/u.test(file.path)).slice(0, 1).concat(html.slice(0, 1)))
+    const sampled = (changed.length > 0 ? changed : html.filter((file) => /(^|\/)index\.html?$/u.test(file.path)).slice(0, 1).concat(html.slice(0, 1)))
       .slice(0, MAX_LIVE_PAGES);
+    const pages = sampled.concat(frozen.files.filter((file) => requiredPaths.includes(file.path) && !sampled.includes(file)));
     if (pages.length === 0) return [];
     let last = 'public-deploy-live-mismatch';
     for (let attempt = 0; attempt < liveAttempts; attempt += 1) {
@@ -369,7 +381,9 @@ export async function createPublicDeploy({ directory, providerName, providers = 
     async saveCredential({ token, target, publicBaseUrl }) {
       return exclusive(async () => {
         const saved = { token: provider.validateToken(token), target: provider.validateTarget(target), publicBaseUrl };
-        if (!validPublicBaseUrl(publicBaseUrl)) fail('public-deploy-address-mismatch', 'the public address must be one https:// address ending in /');
+        if (!validPublicBaseUrl(publicBaseUrl) || (expectedBaseUrl !== null && publicBaseUrl !== expectedBaseUrl)) {
+          fail('public-deploy-address-mismatch', 'the public address must match this site\'s configured address');
+        }
         await client(saved).verify();
         const previous = await credential().catch(() => null);
         await writePrivate(credentialFile, { v: 1, provider: provider.name, ...saved, savedAt: now() });
@@ -441,16 +455,17 @@ export async function createPublicDeploy({ directory, providerName, providers = 
      * caller's own checks. Both run under the deployment lock at the start,
      * before upload, before activation and before every retry; a failure
      * stops the deploy and nothing (more) is activated.
+     * requiredPaths: snapshot paths the live check must include; compare them
+     * with confirmedPages in the result.
      */
     /** Check only: leak-check and digest the snapshot; nothing is uploaded or changed. */
     async inspect({ snapshot }) {
       const saved = await required();
-      const frozen = checkPublicSnapshot(snapshot, { publicBaseUrl: saved.publicBaseUrl, ownerOrigins: policy.ownerOrigins ?? [],
-        tailnetSuffixes: policy.tailnetSuffixes ?? [] });
+      const frozen = checkPublicSnapshot(snapshot, leakPolicy(saved));
       return Object.freeze({ state: 'checked', ...report(frozen) });
     },
     async deploy({ snapshot, commit, expectedBaseUrl, expectedTarget = null, revalidate = async () => {}, redeploy = false,
-      expectArtifactDigest = null }) {
+      expectArtifactDigest = null, requiredPaths = [] }) {
       return exclusive(async () => {
         const saved = await required();
         if (expectedBaseUrl !== saved.publicBaseUrl) fail('public-deploy-address-mismatch', 'the connected public address is not this site\'s address');
@@ -473,8 +488,7 @@ export async function createPublicDeploy({ directory, providerName, providers = 
         let attempts = 1;
         let artifactDigest = null;
         try {
-          const frozen = checkPublicSnapshot(snapshot, { publicBaseUrl: saved.publicBaseUrl, ownerOrigins: policy.ownerOrigins ?? [],
-            tailnetSuffixes: policy.tailnetSuffixes ?? [] });
+          const frozen = checkPublicSnapshot(snapshot, leakPolicy(saved));
           artifactDigest = frozen.artifactDigest;
           // expectArtifactDigest (a signed redeploy): decided before any request
           // to the host, so a mismatch never creates an upload session or a
@@ -534,7 +548,7 @@ export async function createPublicDeploy({ directory, providerName, providers = 
             await save(state);
           }
           const previousFiles = state.previous?.files ?? null;
-          const confirmed = await confirmLive(saved.publicBaseUrl, frozen, previousFiles);
+          const confirmed = await confirmLive(saved.publicBaseUrl, frozen, previousFiles, requiredPaths);
           state.live.confirmedAt = now();
           // A newer approved commit, or the administrator's redeploy, ends a restore.
           state.restoreWatermark = null;

@@ -2,6 +2,7 @@
 // Position-aware counterpart of the pinned OFM textTransform, not a parser.
 // Every call is checked against the actual transformer output before its map is used.
 import { originalMap, rewriteMap } from "./provenanceCore";
+import { findQuartzObsidianCommentSpans } from "./ObsidianComments";
 import {
   wikilinkRegex,
   tableRegex,
@@ -54,9 +55,27 @@ export function trimmedSource(raw: string): Tracked {
     map: originalMap(raw).slice(start, raw.trimEnd().length),
   };
 }
+export function mapObsidianComments(input: Tracked): Tracked {
+  const spans = findQuartzObsidianCommentSpans(input.text);
+  if (spans.length === 0) return input;
+  let text = "";
+  const map: any[] = [];
+  let cursor = 0;
+  for (const [start, end] of spans) {
+    if (start > cursor) {
+      text += input.text.slice(cursor, start);
+      map.push(...input.map.slice(cursor, start));
+    }
+    cursor = end;
+  }
+  if (cursor < input.text.length) {
+    text += input.text.slice(cursor);
+    map.push(...input.map.slice(cursor));
+  }
+  return { text, map };
+}
 export function mapOfm(input: Tracked): Tracked {
-  let out = replace(input, /%%[\s\S]*?%%/g, () => ({ text: "", map: [] }));
-  out = replace(out, /^> *\[!\w+\|?.*?\][+-]?.*$/gm, (hit) => ({
+  let out = replace(input, /^> *\[!\w+\|?.*?\][+-]?.*$/gm, (hit) => ({
     text: hit.text + "\n> ",
     map: [...hit.map, null, null, null],
   }));

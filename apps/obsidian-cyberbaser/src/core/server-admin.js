@@ -10,6 +10,7 @@
 import { consoleHandoff, enrollmentHash, parseUniqueJson } from '../../../../packages/signed-intent/src/admin-enrollment.js';
 import { adminIntentDigest, createSealKey, openSealed, publicDeploySealContext, sealFor } from '../../../../packages/signed-intent/src/admin-intent.js';
 import { verifyPublisherStatement } from '../../../../packages/signed-intent/src/webcrypto.js';
+import { REDEPLOY_TIMEOUT_MS } from './client.js';
 import { parsePairingCode } from './pairing-code.js';
 import { ApprovalProblem } from './signing.js';
 import { SETUP_ACTION } from './setup-link.js';
@@ -100,7 +101,10 @@ export function createServerAdmin({ request, ring, pins = memoryPins(), now = Da
     const intent = { v: 1, kind, admin: challenge.admin, keyId: identity.keyId, nonce: challenge.nonce,
       issuedAt: challenge.issuedAt, expiresAt: challenge.expiresAt, subject };
     const signature = await ring.signAdmin(intent, tap);
-    return { intent, reply: await request('submitAdminRequest', { intent, signature }) };
+    const reply = kind === 'public-deploy-redeploy'
+      ? await request('submitAdminRequest', { intent, signature }, { timeoutMs: REDEPLOY_TIMEOUT_MS })
+      : await request('submitAdminRequest', { intent, signature });
+    return { intent, reply };
   }
 
   return Object.freeze({

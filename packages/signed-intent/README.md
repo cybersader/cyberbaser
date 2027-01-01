@@ -101,7 +101,7 @@ Receipts and the signed key list: `Ed25519(publisher key, UTF-8("cyberbaser.publ
 
 ## Owner key ring v1 (I0)
 
-`@cyberbaser/signed-intent/ring` and `@cyberbaser/signed-intent/webcrypto` use WebCrypto and do not import Node APIs. The existing signed-intent format and synchronous API above are unchanged. No server uses the ring yet.
+`@cyberbaser/signed-intent/ring` and `@cyberbaser/signed-intent/webcrypto` use WebCrypto and do not import Node APIs. The existing signed-intent format and synchronous API above are unchanged. The owner-alpha publisher enforces this ring in `apps/owner-alpha/src/publisher/owner-ring.js`.
 
 - Unsigned entry: `{ v: 1, ringId, seq, prev, kind, body, signer }`. The signing message is UTF-8 `cyberbaser.owner-ring.v1\n` followed by canonical JSON as defined above. The signed entry adds `signature` (unpadded base64url); the chain hash is lowercase hex SHA-256 of the **signed** entry framed with the same domain. Genesis has `seq: 0`, `ringId: null`, and `prev: null`. All later entries have the genesis hash as `ringId`, the previous signed entry hash as `prev`, and an unbroken `seq`.
 - Device keys are exactly `{ type, publicKey }` with canonical unpadded base64url key bytes. `signer` is lowercase hex SHA-256 of the canonical JSON for that typed key. The built-in `ed25519` authenticator uses a 32-byte raw public key and a pure 64-byte signature over the signing message. It proves possession only. Recovery keys are always raw Ed25519, with `type: "ed25519"` included when computing their signer ID. Browser passkeys are not ring keys. The name `siteScope` is reserved for a future version; it **must be absent** in v1.

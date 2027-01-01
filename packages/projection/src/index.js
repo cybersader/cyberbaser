@@ -11,4 +11,5 @@ export {
   slugTarget,
   pageTargets,
   REPORT_FILENAME,
+  PROJECTION_METADATA_FILE,
 } from './project.js';

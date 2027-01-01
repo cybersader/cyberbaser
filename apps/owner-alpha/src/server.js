@@ -12,13 +12,14 @@ import { recordProposalDecision, recoverProposalDecisions } from './proposal-dec
 import { createOwnerProposalReviewService } from './proposal-review-service.js';
 import { createProposalReviewClient } from './proposal-review-client.js';
 import { createOwnerProposalReviewSource } from './proposal-review.js';
-import { documentProjection, segmentsWithinSpan } from '@cyberbaser/review-projection';
+import { documentProjection, exposeInvisibleText, segmentsWithinSpan } from '@cyberbaser/review-projection';
 import { fail, OwnerAlphaError } from './errors.js';
 import { listDurableJobs, loadDurableJob, validateJobId } from './job-state.js';
 import { ensureOwnerSite } from './site.js';
 import { createEditSession as createSourceEditSession, hasPendingStartupCheckout, liveUrlForSlug } from './source.js';
 import { configuredSiteBase, readSiteBase } from './site-base.js';
 import { readSiteFile } from './site-files.js';
+import { clearStaleCheckoutLocks } from './git-locks.js';
 import { createUpstream } from './upstream.js';
 import { prepareStore, storeContextFromConfig } from './store.js';
 import { startSuggestionIntake, suggestionFormOrigin, suggestionChallengeOrigin } from './suggestions.js';
@@ -484,10 +485,10 @@ function changeInspection(entry, { hiddenOperations = new Set(), hasHidden = fal
   const view = proposalView(entry);
   return `<section class="change-inspection" aria-label="Each exact change"><h2>Exact changes</h2>${view.operations.map((op, index) => {
     const position = op.startPosition ? `Line ${op.startPosition.line}, column ${op.startPosition.column}` : `Bytes ${op.start}–${op.end}`;
-    const context = (value) => hasHidden || hasHiddenProposalSource(value ?? '') ? '' : `<p class="context-note">${escapeHtml(value ?? '')}</p>`;
+    const context = (value) => hasHidden || hasHiddenProposalSource(value ?? '') ? '' : `<p class="context-note">${escapeHtml(exposeInvisibleText(value ?? ''))}</p>`;
     const hidden = hiddenOperations.has(index + 1) || hasHiddenProposalSource(op.expected + op.replacement);
     const exact = hidden ? '<p>Hidden content. Source not shown.</p>'
-      : `${context(op.context?.before ?? (index === 0 ? view.prefix : ''))}<div class="exact-change-grid"><div><h4>Before</h4><pre>${escapeHtml(op.expected)}</pre></div><div><h4>After</h4><pre>${escapeHtml(op.replacement)}</pre></div></div>${context(op.context?.after ?? (index === 0 ? view.suffix : ''))}`;
+      : `${context(op.context?.before ?? (index === 0 ? view.prefix : ''))}<div class="exact-change-grid"><div><h4>Before</h4><pre>${escapeHtml(exposeInvisibleText(op.expected))}</pre></div><div><h4>After</h4><pre>${escapeHtml(exposeInvisibleText(op.replacement))}</pre></div></div>${context(op.context?.after ?? (index === 0 ? view.suffix : ''))}`;
     return `<article class="inspected-change"><h3>Change ${index + 1}: ${escapeHtml(position)}</h3>${exact}</article>`;
   }).join('')}</section>`;
 }
@@ -2092,19 +2093,29 @@ export function createOwnerAlphaHandler({
       });
     }
 
-    // Inert cross-origin handoff only. No cookie, CSRF, edit session, durable
-    // authorization, job or source write is created here. Even a hostile reader
-    // can do no more than ask the owner to inspect an expiring bounded draft.
+    // Inert handoff from the owner's reader origin or owner origin only. No
+    // cookie, CSRF, edit session, durable authorization, job or source write is
+    // created here. A signed-in owner can still stage when the inbox is full.
     if (url.pathname === '/owner/stage') {
       if (request.method !== 'POST') return response(null, 405, { Allow: 'POST' });
       if (url.search) return errorResponse(400, 'unexpected-query');
+      const requestOrigin = request.headers.get('origin');
+      const secFetchSite = request.headers.get('sec-fetch-site');
+      // A page built before the reader named itself sends `null`. Only the browser
+      // can set Sec-Fetch-Site, so `same-site` still keeps other websites out.
+      const allowedSite = requestOrigin === expectedOrigin ? 'same-origin'
+        : requestOrigin === readerOrigin || (requestOrigin === 'null' && secFetchSite !== null) ? 'same-site' : null;
+      if (allowedSite === null || (secFetchSite !== null && secFetchSite !== allowedSite)) {
+        return errorResponse(403, 'invalid-origin');
+      }
+      const authenticated = resolveSession(requestCookie(request, cookieName)) !== null;
       try {
         const handoff = await readBoundedJson(request, 800 * 1024, text => {
           const fields = new URLSearchParams(text);
           if ([...fields.keys()].join(',') !== 'changeSet') throw Error('invalid fields');
           return JSON.parse(fields.get('changeSet'));
         }, 'application/x-www-form-urlencoded');
-        const { stageId } = await commands.stageOwnerDirect({ handoff });
+        const { stageId } = await commands.stageOwnerDirect({ handoff, authenticated });
         return response(null, 303, { Location: `/owner/staged/${stageId}` });
       } catch (error) { return errorResponse(error?.status ?? (error?.code === 'owner-handoff-capacity' ? 503 : 400), error?.code ?? 'invalid-owner-handoff'); }
     }
@@ -2864,6 +2875,9 @@ export async function runOwnerAlphaServer({
   }
   const storeContext = storeContextFromConfig(config, projectRoot);
   await prepareStore(storeContext);
+  // Clear stale Git lock files in a node-owned checkout at startup only, under
+  // the job store's exclusive mutation flock, before syncing or recovering jobs.
+  await clearStaleCheckoutLocks({ config, storeContext });
   // With a publisher mirror: ask the publisher for GitHub's latest and bring a
   // clean checkout up to it. Unreachable GitHub is a state, not a failure.
   const upstream = config.publisher?.mirror ? createUpstreamStatus({ config }) : null;
@@ -2882,7 +2896,7 @@ export async function runOwnerAlphaServer({
     if (!(error instanceof OwnerAlphaError)) throw error;
     if (error.code === 'site-publication-empty') {
       console.error('Owner alpha: nothing is published yet, so the private preview waits until publish.yml lists notes.');
-    } else if (error.code === 'checkout-not-at-origin-branch' && config.publisher) {
+    } else if (['checkout-not-at-origin-branch', 'checkout-not-clean'].includes(error.code) && config.publisher) {
       const { matchesPendingPublication } = await import('./pipeline.js');
       const pending = await hasPendingStartupCheckout(config, (checkout) => matchesPendingPublication({
         ...checkout, config, context: storeContext, listJobs,
@@ -2890,7 +2904,7 @@ export async function runOwnerAlphaServer({
       if (!pending) throw error;
       // Leave the published reader untouched. Normal recovery exposes the
       // pending job again, and its signed publication rebuilds the site.
-      console.error('Owner alpha: a saved change waits for approval; keeping the last published preview.');
+      console.error('Owner alpha: a saved change waits for commit or approval; keeping the last published preview.');
     } else {
       throw error;
     }

@@ -34,6 +34,16 @@ function fingerprint(metadata) {
   return `${metadata.dev}:${metadata.ino}:${metadata.ctimeNs}\n`;
 }
 
+// The device number belongs to the mount, not the file: it can change on every
+// reboot (ZFS numbers mounts afresh). The socket must instead be on the same
+// file system as the locked record beside it now, with the inode and the
+// creation time we recorded.
+function recordedSocket(marker, present, ownerDevice) {
+  const recorded = /^[0-9]+:([0-9]+):([0-9]+)\n$/u.exec(marker);
+  return recorded !== null && present.dev === ownerDevice
+    && recorded[1] === String(present.ino) && recorded[2] === String(present.ctimeNs);
+}
+
 async function clearStaleSocket(address, uid, ownerFile) {
   const present = await socketStat(address);
   if (present === null) return;
@@ -42,7 +52,7 @@ async function clearStaleSocket(address, uid, ownerFile) {
   // Bun reports the same ENOENT for dead, busy and access-denied sockets.
   // Recover only our recorded inode, and only while holding its lifetime lock.
   if (!present.isSocket() || present.uid !== uid || present.nlink !== 1n
-    || marker.subarray(0, bytesRead).toString('utf8') !== fingerprint(present)
+    || !recordedSocket(marker.subarray(0, bytesRead).toString('utf8'), present, (await ownerFile.stat({ bigint: true })).dev)
     || !unchanged(present, await socketStat(address))) refuseOccupied();
   await unlink(address);
 }

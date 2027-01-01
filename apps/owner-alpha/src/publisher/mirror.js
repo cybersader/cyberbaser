@@ -20,6 +20,7 @@ import { chmod, copyFile, lstat, mkdir, mkdtemp, readdir } from 'node:fs/promise
 import os from 'node:os';
 import path from 'node:path';
 import { OwnerAlphaError, fail } from '../errors.js';
+import { clearStaleGitLocks, MIRROR_TOP_LOCKS } from '../git-locks.js';
 import { STARTER_COMMIT_MESSAGE, STARTER_PATH, parseStarterPublishYml } from '../starter-publish.js';
 import { validFullName } from './forge-access.js';
 import { makeRunner, snapshotObjects } from './repository.js';
@@ -114,19 +115,36 @@ export async function createMirror({ directory, uid = process.getuid(), forgeAcc
     return bound;
   }
 
-  async function fetchBound() {
+  async function fetchBound({ expectedRemoteUrl = null, branch: wantBranch = null } = {}) {
     await prepare();
     const bound = await credential();
     try {
+      if (expectedRemoteUrl !== null && bound.remoteUrl !== expectedRemoteUrl) {
+        throw new OwnerAlphaError('publication-evidence-missing', 'the publisher access is bound to a different repository');
+      }
+      if (wantBranch !== null && !validBranch(wantBranch)) {
+        throw new OwnerAlphaError('publication-evidence-missing', 'the configured branch name is invalid');
+      }
       if (await holding() !== bound.repository) {
         await reset();
         await run(['config', MIRROR_KEY, bound.repository]);
       }
-      const listed = await run(['ls-remote', '--symref', '--', bound.remoteUrl, 'HEAD'], { encoding: 'utf8', credential: bound });
+      if (wantBranch !== null) {
+        await run(['fetch', '--quiet', '--no-tags', '--no-write-fetch-head', '--', bound.remoteUrl,
+          `+refs/heads/${wantBranch}:refs/heads/${wantBranch}`], { credential: bound, timeoutMs: 90_000 });
+        const head = await branchHead(wantBranch);
+        if (head === null) throw new OwnerAlphaError('publication-evidence-missing', 'the configured branch has no commit');
+        const current = await currentBranch();
+        if (current === null || await branchHead(current) === null) {
+          await run(['symbolic-ref', 'HEAD', `refs/heads/${wantBranch}`]);
+        }
+        return { repository: bound.repository, remoteUrl: bound.remoteUrl, branch: wantBranch, head };
+      }
+      const listed = await run(['ls-remote', '--symref', '--', bound.remoteUrl, 'HEAD'], { encoding: 'utf8', credential: bound, timeoutMs: 15_000 });
       const match = /^ref: refs\/heads\/(\S+)\tHEAD$/mu.exec(listed);
       const branch = match && validBranch(match[1]) ? match[1] : null;
       await run(['fetch', '--quiet', '--no-tags', '--prune', '--no-write-fetch-head', '--', bound.remoteUrl,
-        '+refs/heads/*:refs/heads/*'], { credential: bound });
+        '+refs/heads/*:refs/heads/*'], { credential: bound, timeoutMs: 90_000 });
       if (branch !== null && await branchHead(branch) !== null) await run(['symbolic-ref', 'HEAD', `refs/heads/${branch}`]);
       const chosen = await currentBranch();
       const head = chosen === null ? null : await branchHead(chosen);
@@ -262,14 +280,19 @@ export async function createMirror({ directory, uid = process.getuid(), forgeAcc
     }
   }
 
+  // After a power cut or SIGKILL during git fetch/update-ref, Git can leave
+  // .lock files in notes.git. Clear only regular, publisher-owned Git lock
+  // files at startup (when no mirror command is running). Symlinks and any
+  // other unexpected files are left untouched so prepare() still refuses them.
+  await clearStaleGitLocks({ gitDir: directory, uid, topLevelLocks: MIRROR_TOP_LOCKS });
   await prepare();
   return Object.freeze({
     directory,
-    refresh: () => exclusive(fetchBound),
-    head: () => exclusive(async () => {
+    refresh: (options) => exclusive(() => fetchBound(options)),
+    head: (wantBranch = null) => exclusive(async () => {
       await prepare();
       const repository = await holding();
-      const branch = await currentBranch();
+      const branch = wantBranch === null ? await currentBranch() : (validBranch(wantBranch) ? wantBranch : null);
       const head = branch === null ? null : await branchHead(branch);
       return repository && head ? { repository, branch, head } : null;
     }),

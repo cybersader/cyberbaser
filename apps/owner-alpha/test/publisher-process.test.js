@@ -435,6 +435,28 @@ test('after publisher SIGKILL, a durable receipt proves idempotent replay and ap
   await expectRejected(lstat(fx.socketPath), { code: 'ENOENT' });
 }, 15_000);
 
+test('after a power cut and reboot that renumbers the disk, the publisher starts again but still refuses another socket', async () => {
+  const fx = await fixture();
+  const record = `${fx.socketPath}.lock`;
+  const first = await runPublisher(fx);
+  await stopChild(first, 'SIGKILL');
+  const [device, inode, created] = (await readFile(record, 'utf8')).trim().split(':');
+  // Not the socket we made: another inode or another creation time.
+  for (const other of [`${device}:${BigInt(inode) + 1n}:${created}\n`, `${device}:${inode}:${BigInt(created) + 1n}\n`, `${inode}:${created}\n`, '']) {
+    await writeFile(record, other);
+    await expectCode(startPublisher({ config: fx.config, context: fx.context, socketPath: fx.socketPath, repository: fx.repository }),
+      'publisher-socket-in-use');
+    expect((await lstat(fx.socketPath)).isSocket()).toBe(true);
+  }
+  // The same file after the mount got a new device number.
+  await writeFile(record, `${BigInt(device) + 14n}:${inode}:${created}\n`);
+  const second = await runPublisher(fx);
+  // While it runs, a changed record still never evicts a live publisher.
+  await expectCode(startPublisher({ config: fx.config, context: fx.context, socketPath: fx.socketPath, repository: fx.repository }),
+    'publisher-socket-in-use');
+  expect(await stopChild(second, 'SIGINT')).toEqual({ code: 0, signal: null });
+}, 15_000);
+
 test('refuses open or symlinked parents and occupied non-stale socket paths', async () => {
   const fx = await fixture();
   const directory = path.dirname(fx.socketPath);

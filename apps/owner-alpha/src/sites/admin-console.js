@@ -24,10 +24,15 @@ const MAX_ENTRIES = 1024;
 // Site errors the plugin may name; anything else is one generic refusal.
 export const ADMIN_SITE_CODES = Object.freeze(['site-exists', 'repository-in-use', 'invalid-repository', 'invalid-site-name',
   'site-limit', 'site-has-owner', 'site-not-running', 'site-not-found', 'invitation-unavailable',
-  // Public website (design/public-deployment.mdx): the few reasons worth naming.
+  // Public website (design/public-deployment.mdx): safe, path-free reasons worth naming.
   'public-website-unavailable', 'public-deploy-unauthorized', 'public-deploy-target-missing', 'public-deploy-token-invalid',
   'public-deploy-target-invalid', 'public-deploy-address-mismatch', 'public-deploy-no-previous', 'public-deploy-version-mismatch',
-  'public-deploy-withdrawn', 'public-deploy-state-ambiguous', 'public-deploy-superseded', 'deploy-refused']);
+  'public-deploy-withdrawn', 'public-deploy-state-ambiguous', 'public-deploy-superseded', 'deploy-refused',
+  'renderer-pin-missing', 'renderer-digest-mismatch', 'renderer-build-failed', 'publication-evidence-missing',
+  'deploy-busy', 'public-deploy-busy', 'public-deploy-live-mismatch',
+  'leak-private-address', 'leak-localhost', 'leak-tailnet-name', 'leak-owner-origin', 'leak-owner-marker',
+  'leak-provenance-file', 'leak-markdown-source', 'leak-dotfile', 'leak-file-type', 'leak-canonical-address',
+  'leak-private-name', 'leak-unsafe-path', 'leak-file-metadata', 'leak-unsafe-markup', 'leak-invalid-public-edit-link']);
 const PUBLIC_STATUS_KEYS = ['provider', 'label', 'connection', 'target', 'publicBaseUrl', 'live', 'previous', 'activationUnconfirmed', 'withdrawnCommit', 'generation', 'queueFaults', 'warnings',
   'head', 'lastAttempt'];
 

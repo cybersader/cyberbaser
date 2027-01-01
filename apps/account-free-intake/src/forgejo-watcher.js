@@ -22,6 +22,17 @@ import { digestBytes, ProposalQueueError } from '@cyberbaser/proposal-queue';
 
 const execFileAsync = promisify(execFile);
 const RETAINED_REF_ROOT = 'refs/cyberbaser/lane-a/retained';
+const DEFAULT_LIST_LIMIT = 50;
+const DEFAULT_MAX_LIST_PAGES = 10;
+const DEFAULT_MAX_REQUESTS_PER_POLL = 60;
+const DEFAULT_MAX_POLL_DURATION_MS = 30_000;
+const MAX_SWEEP_PAGES = 200;
+const REQUESTS_PER_INGEST = 4;
+const TRUNCATION_MESSAGES = Object.freeze({
+  'page-limit': 'Poll stopped after reaching its page limit; the next poll will continue from the remaining open pull requests.',
+  'request-limit': 'Poll stopped after reaching its request limit; the next poll will continue from the remaining open pull requests.',
+  'time-limit': 'Poll stopped after reaching its time limit; the next poll will continue from the remaining open pull requests.',
+});
 const GIT_ENV = Object.freeze({
   GIT_TERMINAL_PROMPT: '0',
   GIT_OPTIONAL_LOCKS: '0',
@@ -117,11 +128,28 @@ export function createForgejoWatcher({
   execute = defaultExecute,
   getToken = null,
   clock = () => new Date(),
+  now = () => performance.now(),
   log = () => {},
+  pageSize = DEFAULT_LIST_LIMIT,
+  maxListPages = DEFAULT_MAX_LIST_PAGES,
+  maxRequestsPerPoll = DEFAULT_MAX_REQUESTS_PER_POLL,
+  maxPollDurationMs = DEFAULT_MAX_POLL_DURATION_MS,
 } = {}) {
   if (!config?.forgejo?.enabled) fail('watcher-disabled', 'the forge watcher requires an enabled forgejo config block');
   if (!queue || typeof queue.enqueue !== 'function' || !queue.review || typeof queue.review.list !== 'function') {
     fail('invalid-watcher-queue', 'the forge watcher requires the open proposal queue');
+  }
+  if (!Number.isSafeInteger(pageSize) || pageSize < 1 || pageSize > DEFAULT_LIST_LIMIT) {
+    fail('invalid-watcher-limit', 'pageSize must be an integer from 1 through 50');
+  }
+  if (!Number.isSafeInteger(maxListPages) || maxListPages < 1 || maxListPages > MAX_SWEEP_PAGES) {
+    fail('invalid-watcher-limit', 'maxListPages must be a positive safe integer');
+  }
+  if (!Number.isSafeInteger(maxRequestsPerPoll) || maxRequestsPerPoll < REQUESTS_PER_INGEST + 2) {
+    fail('invalid-watcher-limit', 'maxRequestsPerPoll must allow at least one list page and one pull request read');
+  }
+  if (!Number.isSafeInteger(maxPollDurationMs) || maxPollDurationMs < 1) {
+    fail('invalid-watcher-limit', 'maxPollDurationMs must be a positive safe integer');
   }
   const { forgejo } = config;
   const adapterConfig = laneAConfig(forgejo);
@@ -134,7 +162,21 @@ export function createForgejoWatcher({
   let seenLoaded = null;
   let polling = null;
   let timer = null;
-  const stats = { polls: 0, enqueued: 0, replayed: 0, skipped: 0, failures: 0, lastPollAt: null, lastError: null };
+  let nextPage = 1;
+  let probeFreshNext = false;
+  const stats = {
+    polls: 0,
+    enqueued: 0,
+    replayed: 0,
+    skipped: 0,
+    failures: 0,
+    truncatedPolls: 0,
+    lastPollTruncated: false,
+    lastNotice: null,
+    nextPage: 1,
+    lastPollAt: null,
+    lastError: null,
+  };
 
   const seenKey = (number, headSha) => `${number}:${headSha}`;
 
@@ -172,9 +214,9 @@ export function createForgejoWatcher({
     if (result.exitCode !== 0) fail('retain-base-failed', 'the watcher could not retain the base commit', { exitCode: result.exitCode });
   }
 
-  async function ingest(listed) {
+  async function ingest(listed, signal) {
     const key = seenKey(listed.number, listed.headSha);
-    const snapshot = await api.readPullRequest({ config: adapterConfig, pullRequestNumber: listed.number });
+    const snapshot = await api.readPullRequest({ config: adapterConfig, pullRequestNumber: listed.number, signal });
     const gitEvidence = await git.readPullRequest({
       config: adapterConfig,
       pullRequestNumber: listed.number,
@@ -206,39 +248,172 @@ export function createForgejoWatcher({
       stats.polls += 1;
       stats.lastPollAt = clock().toISOString();
       const outcome = { listed: 0, enqueued: [], skipped: [], failed: [] };
-      let listing;
-      try {
-        listing = await api.listOpenPullRequests({ config: adapterConfig });
-      } catch (error) {
-        stats.failures += 1;
-        stats.lastError = error?.code ?? 'list-failed';
-        log({ event: 'lane-a-list-failed', code: stats.lastError });
-        return Object.freeze(outcome);
-      }
-      for (const listed of listing.pullRequests) {
-        outcome.listed += 1;
-        if (!listed.open || listed.draft) continue;
-        const key = seenKey(listed.number, listed.headSha);
-        if (seen.has(key) || skipped.has(key)) continue;
+      const controller = new AbortController();
+      const startedAt = now();
+      const pollTimer = setTimeout(
+        () => controller.abort(new DOMException('Forgejo watcher poll time limit reached', 'TimeoutError')),
+        maxPollDurationMs,
+      );
+      if (typeof pollTimer.unref === 'function') pollTimer.unref();
+
+      let requestsUsed = 0;
+      let listPagesUsed = 0;
+      let versionChecked = false;
+      let truncatedReason = null;
+      const visitedKeys = new Set();
+      const isTimeUp = () => controller.signal.aborted || (now() - startedAt) >= maxPollDurationMs;
+
+      async function fetchPage({ page, sort }) {
+        if (isTimeUp()) {
+          truncatedReason ??= 'time-limit';
+          return null;
+        }
+        if (listPagesUsed >= maxListPages) {
+          truncatedReason ??= 'page-limit';
+          return null;
+        }
+        const cost = versionChecked ? 1 : 2;
+        if (requestsUsed + cost > maxRequestsPerPoll) {
+          truncatedReason ??= 'request-limit';
+          return null;
+        }
         try {
-          const queued = await ingest(listed);
-          outcome.enqueued.push({ pullRequestNumber: listed.number, headSha: listed.headSha, queueId: queued.receipt.queueId, replayed: queued.replayed });
+          const listing = await api.listOpenPullRequests({
+            config: adapterConfig,
+            signal: controller.signal,
+            limit: pageSize,
+            page,
+            sort,
+            skipVersionCheck: versionChecked,
+          });
+          requestsUsed += cost;
+          listPagesUsed += 1;
+          versionChecked = true;
+          return listing;
         } catch (error) {
-          if (error instanceof ForgejoIntakeError) {
-            // The adapter refused this head: it is not a version 1 suggestion.
-            // Remember it so the forge is not asked again until the head changes.
-            skipped.set(key, error.code);
-            stats.skipped += 1;
-            outcome.skipped.push({ pullRequestNumber: listed.number, headSha: listed.headSha, code: error.code });
-            log({ event: 'lane-a-skipped', pullRequestNumber: listed.number, headSha: listed.headSha, code: error.code });
-          } else {
-            stats.failures += 1;
-            stats.lastError = error?.code ?? error?.name ?? 'ingest-failed';
-            outcome.failed.push({ pullRequestNumber: listed.number, headSha: listed.headSha, code: stats.lastError });
-            log({ event: 'lane-a-ingest-failed', pullRequestNumber: listed.number, headSha: listed.headSha, code: stats.lastError });
-            if (!(error instanceof ProposalQueueError) && !(error instanceof ForgejoWatcherError)) throw error;
+          if (isTimeUp() && error?.code === 'forgejo-intake-aborted') {
+            truncatedReason ??= 'time-limit';
+            return null;
+          }
+          stats.failures += 1;
+          stats.lastError = error?.code ?? 'list-failed';
+          log({ event: 'lane-a-list-failed', code: stats.lastError });
+          return 'list-failed';
+        }
+      }
+
+      async function processPage(pullRequests, { maxIngestRequests = Infinity } = {}) {
+        let ingestRequestsUsed = 0;
+        for (const listed of pullRequests) {
+          const key = seenKey(listed.number, listed.headSha);
+          if (visitedKeys.has(key)) continue;
+          visitedKeys.add(key);
+          outcome.listed += 1;
+          if (!listed.open || listed.draft) continue;
+          if (seen.has(key) || skipped.has(key)) continue;
+          if (isTimeUp()) {
+            truncatedReason ??= 'time-limit';
+            return 'stopped';
+          }
+          if (requestsUsed + REQUESTS_PER_INGEST > maxRequestsPerPoll) {
+            truncatedReason ??= 'request-limit';
+            return 'stopped';
+          }
+          if (ingestRequestsUsed + REQUESTS_PER_INGEST > maxIngestRequests) {
+            return 'slice-budget';
+          }
+          requestsUsed += REQUESTS_PER_INGEST;
+          ingestRequestsUsed += REQUESTS_PER_INGEST;
+          try {
+            const queued = await ingest(listed, controller.signal);
+            outcome.enqueued.push({ pullRequestNumber: listed.number, headSha: listed.headSha, queueId: queued.receipt.queueId, replayed: queued.replayed });
+          } catch (error) {
+            if (isTimeUp() && error?.code === 'forgejo-intake-aborted') {
+              truncatedReason ??= 'time-limit';
+              return 'stopped';
+            }
+            if (error instanceof ForgejoIntakeError) {
+              // The adapter refused this head: it is not a version 1 suggestion.
+              // Remember it so the forge is not asked again until the head changes.
+              skipped.set(key, error.code);
+              stats.skipped += 1;
+              outcome.skipped.push({ pullRequestNumber: listed.number, headSha: listed.headSha, code: error.code });
+              log({ event: 'lane-a-skipped', pullRequestNumber: listed.number, headSha: listed.headSha, code: error.code });
+            } else {
+              stats.failures += 1;
+              stats.lastError = error?.code ?? error?.name ?? 'ingest-failed';
+              outcome.failed.push({ pullRequestNumber: listed.number, headSha: listed.headSha, code: stats.lastError });
+              log({ event: 'lane-a-ingest-failed', pullRequestNumber: listed.number, headSha: listed.headSha, code: stats.lastError });
+              if (!(error instanceof ProposalQueueError) && !(error instanceof ForgejoWatcherError)) throw error;
+            }
           }
         }
+        return 'completed';
+      }
+
+      try {
+        // When a previous poll had to stop partway through the oldest-first
+        // sweep, check one page of the most recently updated pull requests so
+        // hundreds of older pull requests cannot starve newer ones, while
+        // reserving budget so the oldest-first sweep still moves forward.
+        let listFailed = false;
+        let skipOldestThisPoll = false;
+        if (nextPage > 1) {
+          const probeNow = maxListPages >= 2 || probeFreshNext;
+          if (maxListPages === 1) probeFreshNext = !probeFreshNext;
+          if (probeNow) {
+            const fresh = await fetchPage({ page: 1, sort: 'recentupdate' });
+            if (fresh === 'list-failed') {
+              listFailed = true;
+            } else if (fresh !== null) {
+              const reservedForOldest = maxListPages >= 2 ? 1 + REQUESTS_PER_INGEST : 0;
+              const availableForFresh = Math.max(0, maxRequestsPerPoll - requestsUsed - reservedForOldest);
+              const freshBudget = maxListPages >= 2
+                ? Math.min(availableForFresh, Math.max(REQUESTS_PER_INGEST, Math.floor(availableForFresh / 2)))
+                : maxRequestsPerPoll - requestsUsed;
+              await processPage(fresh.pullRequests, { maxIngestRequests: freshBudget });
+              if (maxListPages === 1) {
+                truncatedReason ??= 'page-limit';
+                skipOldestThisPoll = true;
+              }
+            }
+          }
+        }
+
+        while (!listFailed && !skipOldestThisPoll && truncatedReason === null) {
+          const listing = await fetchPage({ page: nextPage, sort: 'oldest' });
+          if (listing === 'list-failed' || listing === null) break;
+          const step = await processPage(listing.pullRequests);
+          if (step !== 'completed') break;
+          if (!listing.truncated) {
+            nextPage = 1;
+            probeFreshNext = false;
+            break;
+          }
+          if (nextPage >= MAX_SWEEP_PAGES) {
+            nextPage = 1;
+            truncatedReason ??= 'page-limit';
+            break;
+          }
+          nextPage += 1;
+        }
+      } finally {
+        clearTimeout(pollTimer);
+      }
+
+      stats.nextPage = nextPage;
+      if (truncatedReason !== null) {
+        const message = TRUNCATION_MESSAGES[truncatedReason];
+        stats.truncatedPolls += 1;
+        stats.lastPollTruncated = true;
+        stats.lastNotice = message;
+        outcome.truncated = true;
+        outcome.truncatedReason = truncatedReason;
+        outcome.message = message;
+        log({ event: 'lane-a-poll-truncated', reason: truncatedReason, message, nextPage });
+      } else {
+        stats.lastPollTruncated = false;
+        stats.lastNotice = null;
       }
       return Object.freeze(outcome);
     })();

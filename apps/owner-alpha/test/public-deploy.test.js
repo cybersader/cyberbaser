@@ -6,7 +6,7 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
-import { chmod, mkdir, mkdtemp, readdir, readFile, rename, rm, symlink, writeFile } from 'node:fs/promises';
+import { chmod, link, mkdir, mkdtemp, readdir, readFile, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { createJsonArtifactOnce } from '../src/artifacts.js';
@@ -16,7 +16,7 @@ import { initializeDurableJob, loadDurableJob, transitionDurableJob } from '../s
 import { pipelineArtifactPaths } from '../src/pipeline.js';
 import { readPublicRecord, resumePublicPhase, runPublicPhase } from '../src/public-phase.js';
 import { artifactDigestOf, digestPublicDirectory } from '../src/public-artifact.js';
-import { createPublicDeploy } from '../src/publisher/public-deploy/index.js';
+import { createPublicDeploy, readPrivate } from '../src/publisher/public-deploy/index.js';
 import { deployRequest, startDeployControl } from '../src/publisher/public-deploy/deploy-control.js';
 import { createPublicJobDeployer, loadRendererPin } from '../src/publisher/public-deploy/job.js';
 import { checkPublicFile, checkPublicSnapshot } from '../src/publisher/public-deploy/leak-check.js';
@@ -393,7 +393,11 @@ describe('leak check', () => {
     ];
     for (const [file, bytes] of cases) expect(timed(file, bytes).ms).toBeLessThan(2000);
     // WebP: a chunk size that would run backwards or past the end, and a flood of empty chunks.
-    const riff = (body) => Buffer.concat([Buffer.from('RIFF'), Buffer.alloc(4), Buffer.from('WEBP'), body]);
+    const riff = (body) => {
+      const head = Buffer.from('RIFF\0\0\0\0WEBP', 'latin1');
+      head.writeUInt32LE(4 + body.length, 4);
+      return Buffer.concat([head, body]);
+    };
     const chunk = (type, size) => { const b = Buffer.alloc(8); b.write(type, 0, 'latin1'); b.writeUInt32LE(size, 4); return b; };
     expect(timed('img/a.webp', riff(chunk('VP8 ', 0xffffffff)))).toMatchObject({ code: 'leak-file-metadata' });
     const flood = timed('img/b.webp', riff(Buffer.concat(Array.from({ length: 20_000 }, () => chunk('JUNK', 0)))));
@@ -1143,16 +1147,16 @@ describe('publisher: sealed credential entry', () => {
     return { v: 1, kind, admin: 'e'.repeat(64), keyId: 'f'.repeat(64), nonce: randomBytes(32).toString('base64url'), issuedAt: now,
       expiresAt: now + 60_000, subject };
   }
-  async function fixture() {
+  async function fixture({ now = Date.now, deployJob = async () => { throw new Error('not here'); } } = {}) {
     const root = await temporary('seal');
     const config = validateOwnerAlphaConfig(await publicConfig(root));
     const fake = createFakeCloudflare({ publicBaseUrl: config.live.baseUrl });
     const service = await createPublicDeploy({ directory: path.join(root, 'deploy'), providerName: cloudflare.name, http: fake.http,
-      sleep: async () => {}, liveDelayMs: 0 });
+      sleep: async () => {}, liveDelayMs: 0, now });
     const keys = gatekeeper();
     await mkdir(path.dirname(config.publisher.socketPath), { recursive: true, mode: 0o700 });
     const control = await startDeployControl({ socketPath: config.publisher.socketPath, service, ownerKeys: keys, site: 'cyberchief',
-      deployJob: async () => { throw new Error('not here'); } });
+      deployJob, now });
     const ask = (op, fields = {}) => deployRequest({ socketPath: config.publisher.socketPath, op, ...fields });
     const record = async (tamper = {}) => {
       const statement = await ask('seal-key');
@@ -1191,6 +1195,26 @@ describe('publisher: sealed credential entry', () => {
       // Delivered again later, after the state moved on: refused.
       await expectCode(() => f.ask('rollback', { record: { intent: f.intent('public-deploy-rollback', subject), signature: 'signed' } }),
         'public-deploy-version-mismatch');
+    } finally { await f.control.close(); }
+  });
+
+  test('seal-key and redeploy-challenge refuse with deploy-busy at four live entries and recover after expiry', async () => {
+    let at = 1_800_000_000_000;
+    const deployJob = Object.assign(async () => { throw new Error('not here'); }, { head: async () => 'a'.repeat(40) });
+    const f = await fixture({ now: () => at, deployJob });
+    try {
+      const firstSeal = await f.ask('seal-key');
+      for (let i = 0; i < 3; i += 1) await f.ask('seal-key');
+      await expectCode(() => f.ask('seal-key'), 'deploy-busy');
+      at = firstSeal.body.expiresAt;
+      await f.ask('connect', { record: await f.record() });
+
+      const firstChallenge = await f.ask('redeploy-challenge');
+      for (let i = 0; i < 3; i += 1) await f.ask('redeploy-challenge');
+      await expectCode(() => f.ask('redeploy-challenge'), 'deploy-busy');
+      at = firstChallenge.body.expiresAt;
+      const renewed = await f.ask('redeploy-challenge');
+      expect(renewed.body.nonce).not.toBe(firstChallenge.body.nonce);
     } finally { await f.control.close(); }
   });
 });
@@ -1265,3 +1289,24 @@ describe('the node\'s public phase only asks the publisher', () => {
       deployPublic: async () => { throw new Error('must not run'); } })).toBeNull();
   });
 });
+
+test('deployment state read while a writer replaces it is the new state, not a fault', async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), 'cb-state-swap-'));
+  try {
+    const file = path.join(directory, 'state.json');
+    const swap = async (n) => { await writeFile(`${file}.next`, JSON.stringify({ n }), { mode: 0o600 }); await rename(`${file}.next`, file); };
+    await swap(0);
+    let writing = true;
+    const writer = (async () => { for (let n = 1; n <= 3000; n += 1) await swap(n); writing = false; })();
+    let last = 0;
+    while (writing) {
+      const { n } = await readPrivate(file, process.getuid());
+      expect(n).toBeGreaterThanOrEqual(last);
+      last = n;
+    }
+    await writer;
+    // A second name for the same file is still refused.
+    await link(file, path.join(directory, 'other-name.json'));
+    await expectRejected(readPrivate(file, process.getuid()), { code: 'publisher-unsafe-deploy-state' });
+  } finally { await rm(directory, { recursive: true }); }
+}, 30_000);

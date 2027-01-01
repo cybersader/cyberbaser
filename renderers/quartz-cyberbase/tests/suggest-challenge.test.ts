@@ -2,6 +2,7 @@ import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
 import { runInNewContext } from "node:vm"
+import { resolvePublicEditOptions } from "../components/editLink"
 import { suggestionBindingForPage } from "../components/suggestCorrectionConfig"
 
 const source = (name: string) => readFileSync(join(import.meta.dir, "../components", name), "utf8")
@@ -49,6 +50,7 @@ function disabledLayoutBytes(layoutSource: string): Buffer {
     LegacyUrlFallback: () => { throw new Error("legacy fallback must stay off without a snapshot") }, siteBasePath: () => "",
     loadSiteConfig: () => ({ title: "Notes", baseUrl: "example.com", source: { provider: "github", repository: "example/vault", branch: "main" } }), isOwnRepositoryBuild: () => false,
     resolveEditEntry: () => "auto", resolveEditLinkMode: () => "public", resolveOwnerOrigin: () => { throw new Error("unexpected owner origin") },
+    resolvePublicEditOptions,
     resolveSuggestCorrectionOptions: () => ({ enabled: false }),
     SuggestCorrection: () => { throw new Error("a disabled layout must not collect suggestion CSS/scripts") },
   }
@@ -217,7 +219,16 @@ function harness(challenged = false, withForm = true, provider?: string, blockTa
   let resets = 0
   let removals = 0
   let renders = 0
-  let response: () => Promise<Response> = async () => new Response(JSON.stringify({ receipt: { state: "pending-review", queueId: "Q-inline" } }), {
+  const receiptPayload = (queueId: string) => JSON.stringify({
+    receipt: {
+      queueId,
+      state: "pending-review",
+      proposalDigest: "sha-256=:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=:",
+      receivedAt: "2026-09-30T12:00:00Z",
+      expiresAt: "2026-10-14T12:00:00Z",
+    },
+  })
+  let response: () => Promise<Response> = async () => new Response(receiptPayload("Q-inline"), {
     status: 202, headers: { "content-type": "application/json" },
   })
   const calls: RequestInit[] = []
@@ -497,7 +508,15 @@ assert.equal(new Headers(protectedForm.calls[2].headers).get("Cyberbaser-Challen
 assert.equal(String(protectedForm.calls[2].body).includes("test-single-use-token"), false)
 assert.equal(JSON.parse(String(protectedForm.calls[2].body)).rationale, "Fix the colour.")
 assert.deepEqual(JSON.parse(String(protectedForm.calls[2].body)).evidence, ["https://reference.example/"])
-resolveResponse(new Response(JSON.stringify({ receipt: { queueId: "Q-safe" } }), { status: 202, headers: { "content-type": "application/json" } }))
+resolveResponse(new Response(JSON.stringify({
+  receipt: {
+    queueId: "Q-safe",
+    state: "pending-review",
+    proposalDigest: "sha-256=:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=:",
+    receivedAt: "2026-09-30T12:00:00Z",
+    expiresAt: "2026-10-14T12:00:00Z",
+  },
+}), { status: 202, headers: { "content-type": "application/json" } }))
 await pending
 assert.equal(protectedForm.removals, 1)
 assert.equal(protectedForm.resets, 5)

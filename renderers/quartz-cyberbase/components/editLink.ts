@@ -1,8 +1,20 @@
 import type { EditEntryPlacement } from "./editEntryConfig"
 export type EditLinkMode = "public" | "owner"
 
+/** The site's public editor (design/public-site-editing.mdx). Off unless set. */
+export interface PublicEditOptions {
+  /** Exact public HTTPS origin of the editor, e.g. `https://edit.example.com`. */
+  editorOrigin: string
+  /** Public site slug. */
+  site: string
+  /** Path prefix the public site is served under, e.g. `/docs`. */
+  basePath?: string
+}
+
 export interface PublicEditThisPageOptions {
   mode: "public"
+  /** Link to the public editor instead of the forge editor. */
+  publicEdit?: PublicEditOptions
   /** Repo base URL, no trailing slash, e.g. `https://github.com/cybersader/cyberbase`. */
   repoUrl: string
   /** Branch the GitHub web editor should open against. */
@@ -27,6 +39,8 @@ export type EditThisPageOptions = PublicEditThisPageOptions | OwnerEditThisPageO
 export interface EditLink {
   href: string
   external: boolean
+  /** Set only for a link to the public editor. */
+  publicEdit?: true
 }
 
 /**
@@ -94,6 +108,72 @@ export function resolveOwnerOrigin(value: string | undefined): string {
   return url.origin
 }
 
+const PRIVATE_HOST_SUFFIXES = [".localhost", ".local", ".internal", ".home.arpa", ".ts.net"]
+
+/**
+ * The exact public DNS origin of the editor. This name goes on every public
+ * page, so ports, IP addresses, single-label names and private-network names
+ * are refused. The leak check holds the same rule for the finished build.
+ */
+export function resolvePublicEditorOrigin(value: string): string {
+  let url: URL | undefined
+  try {
+    url = new URL(value)
+  } catch {
+    // Refused below.
+  }
+  const labels = url?.hostname.split(".") ?? []
+  if (url === undefined
+    || url.protocol !== "https:"
+    || url.origin !== value
+    || url.port !== ""
+    || url.hostname.length > 253
+    || labels.length < 2
+    || !labels.every((label) => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label))
+    || !/[a-z]/.test(labels[labels.length - 1])
+    || PRIVATE_HOST_SUFFIXES.some((suffix) => `.${url!.hostname}`.endsWith(suffix))) {
+    throw new Error("publicEdit.editorOrigin must be an exact public HTTPS origin without a port")
+  }
+  return value
+}
+
+/** The editor's own slug rule (packages/signed-intent); `site-1` is never editable. */
+export function resolvePublicEditSite(value: string): string {
+  if (typeof value !== "string" || value === "site-1" || !/^[a-z](?:[a-z0-9-]{0,30}[a-z0-9])?$/.test(value)) {
+    throw new Error("publicEdit.site must be a lowercase public site slug other than site-1")
+  }
+  return value
+}
+
+/**
+ * Canonical public pathname for a page, or null when the editor would refuse
+ * it. Renderer-local copy of canonicalPublicPagePath in packages/signed-intent
+ * (this file cannot import it); owner-alpha's tests keep the two in agreement.
+ */
+export function publicPagePath(slug: string, basePath = ""): string | null {
+  const encode = (path: string): string | null => {
+    const segments = path.split("/")
+    if (segments.some((text) => text === "" || text === "." || text === ".."
+      || /[\\%?#:\p{Cc}\p{Cf}\p{Cs}]/u.test(text))) return null
+    return segments.map((text) => `/${encodeURIComponent(text)}`).join("")
+  }
+  const base = basePath.replace(/\/$/, "")
+  let decodedBase: string | undefined
+  try {
+    decodedBase = decodeURIComponent(base.slice(1))
+  } catch {
+    // Refused below.
+  }
+  if (base !== "" && (decodedBase === undefined || encode(decodedBase) !== base)) {
+    throw new Error("publicEdit.basePath must be a canonical rooted path")
+  }
+  const route = slug.replace(/(^|\/)index$/, "")
+  const encoded = route === "" ? "" : encode(route)
+  if (encoded === null) return null
+  const path = base + encoded || "/"
+  return path.length <= 512 ? path : null
+}
+
 /** Build the edit target for a real source-backed page. */
 export function editLinkForPage(
   relativePath: string | undefined,
@@ -117,6 +197,19 @@ export function editLinkForPage(
     return {
       href: `${opts.ownerOrigin}/owner/${route}?relativePath=${encodeURIComponent(relativePath)}&slug=${encodeURIComponent(slug)}`,
       external: false,
+    }
+  }
+
+  if (opts.publicEdit !== undefined) {
+    const editorOrigin = resolvePublicEditorOrigin(opts.publicEdit.editorOrigin)
+    const site = resolvePublicEditSite(opts.publicEdit.site)
+    const pagePath = slug ? publicPagePath(slug, opts.publicEdit.basePath) : null
+    if (pagePath === null) return null
+    // Public site and public path only: never the repository path or a revision.
+    return {
+      href: `${editorOrigin}/edit?${new URLSearchParams({ site, pagePath }).toString()}`,
+      external: false,
+      publicEdit: true,
     }
   }
 
@@ -146,4 +239,30 @@ export function resolveEditLinkMode(
   }
 
   return mode
+}
+
+/**
+ * Resolve optional build-time public-site editing from environment variables.
+ * Off (undefined) unless configured. Refuses partial configuration, owner mode,
+ * private or inexact origins, `site-1`, and non-canonical base paths.
+ */
+export function resolvePublicEditOptions(
+  env: Record<string, string | undefined>,
+  mode: EditLinkMode,
+  fallbackBasePath = "",
+): PublicEditOptions | undefined {
+  const rawOrigin = env.CYBERBASER_PUBLIC_EDIT_ORIGIN ?? ""
+  const rawSite = env.CYBERBASER_PUBLIC_EDIT_SITE ?? ""
+  const rawBasePath = env.CYBERBASER_PUBLIC_EDIT_BASE_PATH ?? ""
+  if (rawOrigin === "" && rawSite === "" && rawBasePath === "") return undefined
+  if (mode !== "public") {
+    throw new Error("CYBERBASER_PUBLIC_EDIT_* is allowed only in public edit-link mode")
+  }
+  const editorOrigin = resolvePublicEditorOrigin(rawOrigin)
+  const site = resolvePublicEditSite(rawSite)
+  const basePath = rawBasePath !== "" ? rawBasePath : fallbackBasePath
+  if (basePath !== "" && publicPagePath("index", basePath) === null) {
+    throw new Error("publicEdit.basePath must be a canonical rooted path")
+  }
+  return basePath !== "" ? { editorOrigin, site, basePath } : { editorOrigin, site }
 }

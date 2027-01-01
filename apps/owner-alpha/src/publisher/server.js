@@ -172,6 +172,7 @@ export async function startPublisher({ config, context, socketPath, repository, 
     if (publicDeploy !== null && config.publicSite) {
       const listen = config.listen;
       const service = publicService = await createPublicDeploy({ directory: publicDeploy.directory, providerName: config.publicSite.provider,
+        expectedBaseUrl: config.live.baseUrl,
         policy: { ownerOrigins: [`http://${listen.host}:${listen.port}`, `http://${listen.host}:${listen.readerPort}`],
           tailnetSuffixes: publicDeploy.tailnetSuffixes ?? [] },
         uid: Number(uid), ...(publicDeploy.http ? { http: publicDeploy.http } : {}), ...(publicDeploy.sleep ? { sleep: publicDeploy.sleep } : {}),
